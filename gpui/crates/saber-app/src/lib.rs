@@ -37,6 +37,7 @@ use saber_core::node_edit::{
     sync_callable_reference, sync_variable_node, update_literal_value,
 };
 use saber_core::order::default_node_order;
+use saber_core::tests_file::tests_path_for_catalog;
 use saber_core::validation::{
     CanvasGraphVarsContext, SeverityMaps, severity_map_for_graph, validate_canvas_graph,
 };
@@ -44,6 +45,7 @@ use saber_core::wiring::{
     build_wire, find_best_effort_wire_pairs, normalize_connection, validate_connection_pins,
 };
 use saber_host::config::{AppConfig, EdgeStyle, config_path, load_config, save_config};
+use saber_host::opencode::OpenCodeConnection;
 use saber_host::workspace::{
     BackendStatus, backend_status, read_text_file, scan_workspace, write_text_file,
 };
@@ -270,6 +272,41 @@ enum PendingAction {
     OpenProject(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsField {
+    Executable,
+    ServerUrl,
+    Password,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentField {
+    Title,
+    Prompt,
+    Editable,
+    Protected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentSessionState {
+    PromptSubmitted,
+    Waiting,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+struct AgentSessionEntry {
+    title: String,
+    session_id: String,
+    server_url: Option<String>,
+    frontend_url: Option<String>,
+    state: AgentSessionState,
+    outcome: Option<String>,
+    message: Option<String>,
+    connection: OpenCodeConnection,
+}
+
 enum Modal {
     Confirm {
         message: String,
@@ -286,6 +323,17 @@ enum Modal {
         error: Option<String>,
     },
     Settings,
+    AgentSession {
+        title: TextField,
+        prompt: TextField,
+        editable_paths: TextField,
+        protected_paths: TextField,
+        focus: AgentField,
+        autonomous: bool,
+        target_title: String,
+        error: Option<String>,
+    },
+    Sessions,
     Output {
         title: String,
         ok: bool,
@@ -321,6 +369,14 @@ pub struct SaberApp {
     diagnostics_open: bool,
     modal: Option<Modal>,
     job_running: bool,
+    settings_executable: TextField,
+    settings_server_url: TextField,
+    settings_password: TextField,
+    settings_focus: SettingsField,
+    settings_testing: bool,
+    settings_status: Option<(bool, String)>,
+    agent_sessions: Vec<AgentSessionEntry>,
+    agent_creating: bool,
 }
 
 fn fixture_root() -> String {
@@ -548,6 +604,195 @@ fn recompute_graph_diagnostics(
     diagnostics
 }
 
+fn apply_text_field_key(
+    field: &mut TextField,
+    key: &str,
+    key_char: Option<&str>,
+    ctrl: bool,
+    alt: bool,
+) -> bool {
+    match key {
+        "backspace" => field.backspace(),
+        "delete" => field.delete(),
+        "left" => field.left(),
+        "right" => field.right(),
+        "home" => field.home(),
+        "end" => field.end(),
+        _ => {
+            if let Some(text) = key_char {
+                if !ctrl && !alt && !text.is_empty() {
+                    field.insert(text);
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+    true
+}
+
+fn split_agent_paths(value: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for item in value.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() || paths.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        paths.push(trimmed.to_string());
+    }
+    paths
+}
+
+/// Default agent-session fields for the active graph and optional selected node.
+/// Script nodes edit the script plus tests sidecar and protect the catalog
+/// contract; graph nodes edit their graph file and protect the catalog contract.
+fn agent_defaults_for_graph(
+    graph_path: &str,
+    node: Option<&CanvasNode>,
+) -> (String, Vec<String>, Vec<String>) {
+    if let Some(node) = node {
+        match node.kind {
+            CanvasNodeKind::Script => {
+                if let Some(definition) = &node.definition {
+                    let title = format!("Saber · edit node {}", definition.name);
+                    let mut editable = Vec::new();
+                    if let Some(script) = definition.script.as_deref() {
+                        editable.push(script.to_string());
+                    }
+                    if let Some(catalog) = definition.catalog_path.as_deref() {
+                        let tests = tests_path_for_catalog(catalog);
+                        if !editable.contains(&tests) {
+                            editable.push(tests);
+                        }
+                    }
+                    if editable.is_empty() {
+                        editable.push(graph_path.to_string());
+                    }
+                    let mut protected = Vec::new();
+                    if let Some(contract) = definition
+                        .fragment_path
+                        .as_deref()
+                        .or(definition.catalog_path.as_deref())
+                    {
+                        if !editable.iter().any(|path| path == contract) {
+                            protected.push(contract.to_string());
+                        }
+                    }
+                    return (title, editable, protected);
+                }
+            }
+            CanvasNodeKind::Graph => {
+                if let Some(definition) = &node.definition {
+                    let title = format!("Saber · edit graph {}", definition.name);
+                    let mut editable: Vec<String> = definition.graph.iter().cloned().collect();
+                    if editable.is_empty() {
+                        editable.push(graph_path.to_string());
+                    }
+                    let mut protected = Vec::new();
+                    if let Some(contract) = definition
+                        .fragment_path
+                        .as_deref()
+                        .or(definition.catalog_path.as_deref())
+                    {
+                        if !editable.iter().any(|path| path == contract) {
+                            protected.push(contract.to_string());
+                        }
+                    }
+                    return (title, editable, protected);
+                }
+            }
+            _ => {}
+        }
+    }
+    (
+        format!("Saber · edit graph {}", basename(graph_path)),
+        vec![graph_path.to_string()],
+        Vec::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_agent_session_prompt(
+    root: &str,
+    context: &str,
+    editable: &[String],
+    protected: &[String],
+    prompt: &str,
+    autonomous: bool,
+) -> String {
+    let editable_text = if editable.is_empty() {
+        "(none — read-only session)".to_string()
+    } else {
+        editable
+            .iter()
+            .map(|path| format!("- {path}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let protected_text = if protected.is_empty() {
+        "(none)".to_string()
+    } else {
+        protected
+            .iter()
+            .map(|path| format!("- {path}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    [
+        "You are working inside a Saber Foundry project.".to_string(),
+        String::new(),
+        format!("Project root: {root}"),
+        format!("Context: {context}"),
+        String::new(),
+        "Files you are allowed to edit:".to_string(),
+        editable_text,
+        String::new(),
+        "Protected files (do NOT edit):".to_string(),
+        protected_text,
+        String::new(),
+        "Hard constraints:".to_string(),
+        "- Only edit the allowed files listed above.".to_string(),
+        "- Shell access is disabled; do not attempt to run commands.".to_string(),
+        "- Preserve unrelated catalog entries, graph nodes, and tests.".to_string(),
+        String::new(),
+        "Task:".to_string(),
+        prompt.trim().to_string(),
+        String::new(),
+        "Mode:".to_string(),
+        if autonomous {
+            "Make the requested changes completely autonomously in one pass. Do not ask the user questions; make reasonable assumptions and finish the implementation and tests."
+                .to_string()
+        } else {
+            "Work with the user interactively. If the requirements are ambiguous, ask clarifying questions in this session before making major assumptions."
+                .to_string()
+        },
+    ]
+    .join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn agent_modal_restore(
+    title: TextField,
+    prompt: TextField,
+    editable_paths: TextField,
+    protected_paths: TextField,
+    focus: AgentField,
+    autonomous: bool,
+    target_title: String,
+    error: String,
+) -> Modal {
+    Modal::AgentSession {
+        title,
+        prompt,
+        editable_paths,
+        protected_paths,
+        focus,
+        autonomous,
+        target_title,
+        error: Some(error),
+    }
+}
+
 impl SaberApp {
     /// Deterministic fixture-backed constructor used by the visual test harness.
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -594,6 +839,7 @@ impl SaberApp {
                 .into_iter()
                 .collect::<BTreeMap<_, _>>();
         }
+        let initial_connection = config.opencode_connection();
         let backend = backend_status();
         Self {
             project: None,
@@ -611,6 +857,18 @@ impl SaberApp {
             diagnostics_open: false,
             modal: None,
             job_running: false,
+            settings_executable: TextField::new(
+                initial_connection
+                    .executable
+                    .unwrap_or_else(|| "opencode".into()),
+            ),
+            settings_server_url: TextField::new(initial_connection.server_url.unwrap_or_default()),
+            settings_password: TextField::new(initial_connection.password.unwrap_or_default()),
+            settings_focus: SettingsField::Executable,
+            settings_testing: false,
+            settings_status: None,
+            agent_sessions: Vec::new(),
+            agent_creating: false,
         }
     }
 
@@ -1533,6 +1791,211 @@ impl SaberApp {
         .detach();
     }
 
+    fn reset_settings_fields_from_config(&mut self) {
+        let connection = self.config.opencode_connection();
+        self.settings_executable = TextField::new(
+            connection
+                .executable
+                .unwrap_or_else(|| "opencode".to_string()),
+        );
+        self.settings_server_url = TextField::new(connection.server_url.unwrap_or_default());
+        self.settings_password = TextField::new(connection.password.unwrap_or_default());
+        self.settings_focus = SettingsField::Executable;
+        self.settings_testing = false;
+        self.settings_status = None;
+    }
+
+    fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_settings_fields_from_config();
+        self.modal = Some(Modal::Settings);
+        self.menu_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn save_opencode_settings(&mut self, cx: &mut Context<Self>) {
+        let executable = self.settings_executable.value.trim().to_string();
+        let executable = if executable.is_empty() {
+            "opencode".to_string()
+        } else {
+            executable
+        };
+        let server_url = self.settings_server_url.value.trim().to_string();
+        let password = self.settings_password.value.clone();
+        self.config
+            .set_opencode_connection(&executable, &server_url, &password);
+        self.save_config_best_effort();
+        let saved = self.config.opencode_connection();
+        self.settings_executable =
+            TextField::new(saved.executable.unwrap_or_else(|| "opencode".to_string()));
+        self.settings_server_url = TextField::new(saved.server_url.unwrap_or_default());
+        self.settings_password = TextField::new(saved.password.unwrap_or_default());
+        self.settings_status = Some((true, "OpenCode connection saved".into()));
+        self.status = "Saved OpenCode connection".into();
+        cx.notify();
+    }
+
+    fn clear_opencode_settings(&mut self, cx: &mut Context<Self>) {
+        self.config.clear_opencode_connection();
+        self.save_config_best_effort();
+        self.reset_settings_fields_from_config();
+        self.settings_status = Some((true, "OpenCode connection cleared".into()));
+        self.status = "Cleared OpenCode connection".into();
+        cx.notify();
+    }
+
+    fn test_opencode_connection_from_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_testing {
+            return;
+        }
+        let executable = self.settings_executable.value.trim().to_string();
+        let connection = OpenCodeConnection {
+            executable: Some(if executable.is_empty() {
+                "opencode".to_string()
+            } else {
+                executable
+            }),
+            server_url: Some(self.settings_server_url.value.trim().to_string()),
+            password: Some(self.settings_password.value.clone()),
+        };
+        self.settings_testing = true;
+        self.settings_status = None;
+        self.status = "Testing OpenCode connection…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { saber_host::opencode::test_connection(&connection) })
+                .await;
+            this.update(cx, |app, cx| {
+                app.settings_testing = false;
+                match result {
+                    Ok(status) if status.ok => {
+                        let version = status.version.unwrap_or_default();
+                        let server = status.server_url.unwrap_or_default();
+                        let mut message = "Connected to OpenCode".to_string();
+                        if !version.is_empty() {
+                            message.push_str(&format!(" {version}"));
+                        }
+                        if !server.is_empty() {
+                            message.push_str(&format!(" · {server}"));
+                        }
+                        app.settings_status = Some((true, message.clone()));
+                        app.status = message;
+                    }
+                    Ok(status) => {
+                        let message = status
+                            .message
+                            .unwrap_or_else(|| "Connection test failed".into());
+                        app.settings_status = Some((false, message.clone()));
+                        app.status = format!("OpenCode connection failed: {message}");
+                    }
+                    Err(error) => {
+                        app.settings_status = Some((false, error.clone()));
+                        app.status = format!("OpenCode connection failed: {error}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_agent_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_root().is_none() {
+            self.status = "Open a project before starting an agent session".into();
+            cx.notify();
+            return;
+        }
+        let Some(graph) = self.active_graph() else {
+            self.status = "Open a graph before starting an agent session".into();
+            cx.notify();
+            return;
+        };
+        let graph_path = graph.path.clone();
+        let node = graph
+            .selected_node
+            .as_deref()
+            .and_then(|id| graph.graph.node(id));
+        let (title, editable, protected) = agent_defaults_for_graph(&graph_path, node);
+        self.modal = Some(Modal::AgentSession {
+            title: TextField::new(title.clone()),
+            prompt: TextField::new(""),
+            editable_paths: TextField::new(editable.join(", ")),
+            protected_paths: TextField::new(protected.join(", ")),
+            focus: AgentField::Prompt,
+            autonomous: false,
+            target_title: title,
+            error: None,
+        });
+        self.menu_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn wait_agent_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .agent_sessions
+            .iter()
+            .position(|session| session.session_id == session_id)
+        else {
+            return;
+        };
+        if matches!(self.agent_sessions[index].state, AgentSessionState::Waiting) {
+            return;
+        }
+        let connection = self.agent_sessions[index].connection.clone();
+        self.agent_sessions[index].state = AgentSessionState::Waiting;
+        self.agent_sessions[index].message = None;
+        self.status = format!("Waiting for OpenCode session {session_id}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let wait_session_id = session_id.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    saber_host::opencode::wait_for_session(&connection, &wait_session_id)
+                })
+                .await;
+            this.update(cx, |app, cx| {
+                if let Some(index) = app
+                    .agent_sessions
+                    .iter()
+                    .position(|session| session.session_id == session_id)
+                {
+                    match result {
+                        Ok(wait) => {
+                            app.agent_sessions[index].state = if wait.ok {
+                                AgentSessionState::Succeeded
+                            } else {
+                                AgentSessionState::Failed
+                            };
+                            app.agent_sessions[index].outcome = wait.outcome;
+                            app.agent_sessions[index].message = wait.message.clone();
+                            app.status = if wait.ok {
+                                format!("OpenCode session {session_id} succeeded")
+                            } else {
+                                format!(
+                                    "OpenCode session {session_id} failed: {}",
+                                    wait.message.unwrap_or_default()
+                                )
+                            };
+                        }
+                        Err(error) => {
+                            app.agent_sessions[index].state = AgentSessionState::Failed;
+                            app.agent_sessions[index].message = Some(error.clone());
+                            app.status = format!("OpenCode wait failed: {error}");
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn open_open_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let initial = self
             .project_root()
@@ -1626,6 +2089,162 @@ impl SaberApp {
                 }
                 PendingAction::OpenProject(root) => self.do_open_project(root, cx),
             },
+            Modal::AgentSession {
+                title,
+                prompt,
+                editable_paths,
+                protected_paths,
+                focus,
+                autonomous,
+                target_title,
+                error: _,
+            } => {
+                if prompt.value.trim().is_empty() {
+                    self.modal = Some(agent_modal_restore(
+                        title,
+                        prompt,
+                        editable_paths,
+                        protected_paths,
+                        AgentField::Prompt,
+                        autonomous,
+                        target_title,
+                        "Agent prompt is required".into(),
+                    ));
+                    return;
+                }
+                if self.agent_creating {
+                    self.modal = Some(agent_modal_restore(
+                        title,
+                        prompt,
+                        editable_paths,
+                        protected_paths,
+                        focus,
+                        autonomous,
+                        target_title,
+                        "An agent session request is already running".into(),
+                    ));
+                    return;
+                }
+                let Some(root) = self.project_root() else {
+                    self.modal = Some(agent_modal_restore(
+                        title,
+                        prompt,
+                        editable_paths,
+                        protected_paths,
+                        focus,
+                        autonomous,
+                        target_title,
+                        "Open a project before starting an agent session".into(),
+                    ));
+                    return;
+                };
+                if let Some(path) = self.active_graph().map(|graph| graph.path.clone()) {
+                    let dirty = self
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.path == path && tab.is_dirty());
+                    if dirty {
+                        if let Err(error) = self.save_tab(&path) {
+                            self.modal = Some(agent_modal_restore(
+                                title,
+                                prompt,
+                                editable_paths,
+                                protected_paths,
+                                focus,
+                                autonomous,
+                                target_title,
+                                format!("Could not save '{path}' before starting agent: {error}"),
+                            ));
+                            return;
+                        }
+                    }
+                }
+                let editable = split_agent_paths(&editable_paths.value);
+                let protected = split_agent_paths(&protected_paths.value);
+                let prompt_text = prompt.value.trim().to_string();
+                let title_text = if title.value.trim().is_empty() {
+                    target_title.clone()
+                } else {
+                    title.value.trim().to_string()
+                };
+                let combined_prompt = compose_agent_session_prompt(
+                    &root,
+                    &target_title,
+                    &editable,
+                    &protected,
+                    &prompt_text,
+                    autonomous,
+                );
+                let connection = self.config.opencode_connection();
+                self.agent_creating = true;
+                self.status = format!("Starting OpenCode session: {title_text}…");
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let create_connection = connection.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            saber_host::opencode::create_session(
+                                &root,
+                                &create_connection,
+                                &title_text,
+                                &combined_prompt,
+                                autonomous,
+                                &editable,
+                                &protected,
+                            )
+                        })
+                        .await;
+                    this.update(cx, |app, cx| {
+                        app.agent_creating = false;
+                        match result {
+                            Ok(session) => {
+                                let frontend_url = session.frontend_url.clone();
+                                let session_title = session.title.clone();
+                                app.agent_sessions.push(AgentSessionEntry {
+                                    title: session.title,
+                                    session_id: session.session_id,
+                                    server_url: session.server_url,
+                                    frontend_url: frontend_url.clone(),
+                                    state: AgentSessionState::PromptSubmitted,
+                                    outcome: None,
+                                    message: None,
+                                    connection,
+                                });
+                                app.status = format!("OpenCode session ready: {session_title}");
+                                if !autonomous {
+                                    if let Some(url) = &frontend_url {
+                                        if let Err(error) =
+                                            saber_host::workspace::open_external_url(url)
+                                        {
+                                            app.status = format!(
+                                                "{} (could not open browser: {error})",
+                                                app.status
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                app.status = format!("OpenCode session failed: {error}");
+                                if app.modal.is_none() {
+                                    app.modal = Some(Modal::Output {
+                                        title: "Start OpenCode session".into(),
+                                        ok: false,
+                                        lines: vec![error],
+                                    });
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Modal::Sessions => {
+                window.focus(&self.focus_handle, cx);
+            }
             Modal::Settings | Modal::Output { .. } | Modal::NodeSearch { .. } => {
                 window.focus(&self.focus_handle, cx);
             }
@@ -2711,6 +3330,7 @@ impl SaberApp {
         if self.modal.is_some() {
             let mut close_modal = false;
             let mut submit_modal = false;
+            let mut save_settings = false;
             let node_search_count = match &self.modal {
                 Some(Modal::NodeSearch { mode, query, .. }) => match mode {
                     SearchMode::Insert => self.palette_definitions(&query.value).len(),
@@ -2724,8 +3344,63 @@ impl SaberApp {
                         close_modal = true;
                     }
                 }
-                Modal::Settings => {
-                    if key == "escape" {
+                Modal::Settings => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => save_settings = true,
+                    "tab" => {
+                        self.settings_focus = match (self.settings_focus, keystroke.modifiers.shift)
+                        {
+                            (SettingsField::Executable, true) => SettingsField::Password,
+                            (SettingsField::Executable, false) => SettingsField::ServerUrl,
+                            (SettingsField::ServerUrl, true) => SettingsField::Executable,
+                            (SettingsField::ServerUrl, false) => SettingsField::Password,
+                            (SettingsField::Password, true) => SettingsField::ServerUrl,
+                            (SettingsField::Password, false) => SettingsField::Executable,
+                        };
+                    }
+                    _ => {
+                        let field = match self.settings_focus {
+                            SettingsField::Executable => &mut self.settings_executable,
+                            SettingsField::ServerUrl => &mut self.settings_server_url,
+                            SettingsField::Password => &mut self.settings_password,
+                        };
+                        apply_text_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
+                },
+                Modal::AgentSession {
+                    title,
+                    prompt,
+                    editable_paths,
+                    protected_paths,
+                    focus,
+                    ..
+                } => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "tab" => {
+                        *focus = match (*focus, keystroke.modifiers.shift) {
+                            (AgentField::Title, true) => AgentField::Protected,
+                            (AgentField::Title, false) => AgentField::Prompt,
+                            (AgentField::Prompt, true) => AgentField::Title,
+                            (AgentField::Prompt, false) => AgentField::Editable,
+                            (AgentField::Editable, true) => AgentField::Prompt,
+                            (AgentField::Editable, false) => AgentField::Protected,
+                            (AgentField::Protected, true) => AgentField::Editable,
+                            (AgentField::Protected, false) => AgentField::Title,
+                        };
+                    }
+                    _ => {
+                        let field = match *focus {
+                            AgentField::Title => title,
+                            AgentField::Prompt => prompt,
+                            AgentField::Editable => editable_paths,
+                            AgentField::Protected => protected_paths,
+                        };
+                        apply_text_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
+                },
+                Modal::Sessions => {
+                    if key == "escape" || key == "enter" {
                         close_modal = true;
                     }
                 }
@@ -2856,6 +3531,8 @@ impl SaberApp {
             if close_modal {
                 self.modal = None;
                 cx.notify();
+            } else if save_settings {
+                self.save_opencode_settings(cx);
             } else if submit_modal {
                 if matches!(self.modal, Some(Modal::NodeSearch { .. })) {
                     self.submit_node_search(window, cx);
@@ -4114,11 +4791,24 @@ impl SaberApp {
                 }),
             )
             .child(
-                self.top_action_button("Settings", "Settings", cx, |app, window, cx| {
-                    app.modal = Some(Modal::Settings);
+                self.top_action_button("Agent", "Start agent session", cx, |app, window, cx| {
+                    app.open_agent_modal(window, cx);
+                }),
+            )
+            .child(self.top_action_button(
+                "Sessions",
+                "OpenCode agent sessions",
+                cx,
+                |app, window, cx| {
+                    app.modal = Some(Modal::Sessions);
                     app.menu_open = false;
                     window.focus(&app.focus_handle, cx);
                     cx.notify();
+                },
+            ))
+            .child(
+                self.top_action_button("Settings", "Settings", cx, |app, window, cx| {
+                    app.open_settings_modal(window, cx);
                 }),
             )
             .child(
@@ -4202,6 +4892,17 @@ impl SaberApp {
         }));
         items.push(self.menu_item("Reload Project", cx, |app, _window, cx| {
             app.reload_project(cx);
+        }));
+        items.push(
+            self.menu_item("Start Agent Session…", cx, |app, window, cx| {
+                app.open_agent_modal(window, cx);
+            }),
+        );
+        items.push(self.menu_item("Agent Sessions…", cx, |app, window, cx| {
+            app.modal = Some(Modal::Sessions);
+            app.menu_open = false;
+            window.focus(&app.focus_handle, cx);
+            cx.notify();
         }));
         items.push(
             div()
@@ -6165,6 +6866,18 @@ impl SaberApp {
                             );
                         }
                     }
+                    rows.push(
+                        div()
+                            .mt_3()
+                            .child(self.secondary_button(
+                                "Agent session…",
+                                cx,
+                                |app, window, cx| {
+                                    app.open_agent_modal(window, cx);
+                                },
+                            ))
+                            .into_any_element(),
+                    );
                     div()
                         .flex()
                         .flex_col()
@@ -6855,6 +7568,15 @@ impl SaberApp {
                         .clone()
                         .unwrap_or_else(|| "unavailable".into())
                 };
+                let (settings_status_text, settings_status_color) = if self.settings_testing {
+                    ("Testing OpenCode connection…".to_string(), MUTED)
+                } else {
+                    match &self.settings_status {
+                        Some((true, message)) => (message.clone(), OK),
+                        Some((false, message)) => (message.clone(), ERROR),
+                        None => ("Not tested".to_string(), MUTED),
+                    }
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -6884,6 +7606,126 @@ impl SaberApp {
                         },
                     ))
                     .child(setting_row("Compiler backend", backend_text))
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_size(px(10.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("OPENCODE CONNECTION"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Executable"),
+                            )
+                            .child(
+                                input_box(
+                                    "settings-opencode-executable".into(),
+                                    &self.settings_executable.value,
+                                    self.settings_executable.cursor,
+                                    self.settings_focus == SettingsField::Executable,
+                                    "opencode",
+                                )
+                                .on_click(cx.listener(
+                                    |app, _: &gpui::ClickEvent, _window, cx| {
+                                        app.settings_focus = SettingsField::Executable;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Server URL"),
+                            )
+                            .child(
+                                input_box(
+                                    "settings-opencode-server-url".into(),
+                                    &self.settings_server_url.value,
+                                    self.settings_server_url.cursor,
+                                    self.settings_focus == SettingsField::ServerUrl,
+                                    "blank for local OpenCode",
+                                )
+                                .on_click(cx.listener(
+                                    |app, _: &gpui::ClickEvent, _window, cx| {
+                                        app.settings_focus = SettingsField::ServerUrl;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Password"),
+                            )
+                            .child(
+                                input_box(
+                                    "settings-opencode-password".into(),
+                                    &self.settings_password.value,
+                                    self.settings_password.cursor,
+                                    self.settings_focus == SettingsField::Password,
+                                    "optional server password",
+                                )
+                                .on_click(cx.listener(
+                                    |app, _: &gpui::ClickEvent, _window, cx| {
+                                        app.settings_focus = SettingsField::Password;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(settings_status_color))
+                            .child(settings_status_text),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.secondary_button(
+                                "Test connection",
+                                cx,
+                                |app, _window, cx| {
+                                    app.test_opencode_connection_from_settings(cx);
+                                },
+                            ))
+                            .child(self.primary_button(
+                                "Save connection",
+                                cx,
+                                |app, _window, cx| {
+                                    app.save_opencode_settings(cx);
+                                },
+                            ))
+                            .child(self.secondary_button("Clear", cx, |app, _window, cx| {
+                                app.clear_opencode_settings(cx);
+                            })),
+                    )
                     .child(
                         div()
                             .flex()
@@ -6921,6 +7763,349 @@ impl SaberApp {
                     )
                     .into_any_element()
             }
+            Modal::AgentSession {
+                title,
+                prompt,
+                editable_paths,
+                protected_paths,
+                focus,
+                autonomous,
+                target_title,
+                error,
+            } => {
+                let agent_input = |id: &'static str,
+                                   field: &TextField,
+                                   focused: bool,
+                                   placeholder: &'static str,
+                                   focus_target: AgentField| {
+                    input_box(
+                        id.to_string(),
+                        &field.value,
+                        field.cursor,
+                        focused,
+                        placeholder,
+                    )
+                    .on_click(cx.listener(
+                        move |app, _: &gpui::ClickEvent, _window, cx| {
+                            if let Some(Modal::AgentSession { focus, .. }) = app.modal.as_mut() {
+                                *focus = focus_target;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child("Start agent session"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child(format!("Context: {target_title}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Title"),
+                            )
+                            .child(agent_input(
+                                "agent-title",
+                                title,
+                                *focus == AgentField::Title,
+                                "session title",
+                                AgentField::Title,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Prompt"),
+                            )
+                            .child(agent_input(
+                                "agent-prompt",
+                                prompt,
+                                *focus == AgentField::Prompt,
+                                "describe the node or graph changes…",
+                                AgentField::Prompt,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Editable"),
+                            )
+                            .child(agent_input(
+                                "agent-editable-paths",
+                                editable_paths,
+                                *focus == AgentField::Editable,
+                                "comma-separated relative paths",
+                                AgentField::Editable,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Protected"),
+                            )
+                            .child(agent_input(
+                                "agent-protected-paths",
+                                protected_paths,
+                                *focus == AgentField::Protected,
+                                "comma-separated relative paths",
+                                AgentField::Protected,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.small_button(
+                                "agent-autonomous".into(),
+                                format!("Autonomous: {}", if *autonomous { "on" } else { "off" }),
+                                *autonomous,
+                                cx,
+                                |app, _window, cx| {
+                                    if let Some(Modal::AgentSession { autonomous, .. }) =
+                                        app.modal.as_mut()
+                                    {
+                                        *autonomous = !*autonomous;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                                if *autonomous {
+                                    "Fully autonomous: no questions; .env reads denied."
+                                } else {
+                                    "Interactive: agent may ask questions; .env reads ask."
+                                },
+                            )),
+                    )
+                    .when_some(error.clone(), |column, message| {
+                        column.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(ERROR))
+                                .child(message),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                                app.modal = None;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(self.primary_button("Start session", cx, |app, window, cx| {
+                                app.submit_modal(window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Modal::Sessions => {
+                let mut cards: Vec<AnyElement> = Vec::new();
+                if self.agent_sessions.is_empty() {
+                    cards.push(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child("No agent sessions yet.")
+                            .into_any_element(),
+                    );
+                }
+                for session in &self.agent_sessions {
+                    let (state_label, state_color) = match session.state {
+                        AgentSessionState::PromptSubmitted => ("prompt submitted", ACCENT),
+                        AgentSessionState::Waiting => ("waiting…", WARNING),
+                        AgentSessionState::Succeeded => ("succeeded", OK),
+                        AgentSessionState::Failed => ("failed", ERROR),
+                    };
+                    let mut actions = div().flex().gap_2();
+                    if let Some(url) = session.frontend_url.clone() {
+                        actions = actions.child(self.small_button(
+                            format!("session-open-{}", session.session_id),
+                            "Open".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                match saber_host::workspace::open_external_url(&url) {
+                                    Ok(()) => app.status = format!("Opened {url}"),
+                                    Err(error) => {
+                                        app.status = format!("Could not open session URL: {error}")
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ));
+                    }
+                    let wait_id = session.session_id.clone();
+                    actions = actions.child(self.small_button(
+                        format!("session-wait-{}", session.session_id),
+                        "Wait".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            app.wait_agent_session(wait_id.clone(), cx);
+                        },
+                    ));
+                    let remove_id = session.session_id.clone();
+                    actions = actions.child(self.small_button(
+                        format!("session-remove-{}", session.session_id),
+                        "Remove".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            app.agent_sessions
+                                .retain(|candidate| candidate.session_id != remove_id);
+                            cx.notify();
+                        },
+                    ));
+                    let mut card = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(5.0))
+                        .bg(rgb(CANVAS))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(TEXT))
+                                        .child(session.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(state_color))
+                                        .child(state_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_family("monospace")
+                                .text_color(rgb(MUTED))
+                                .child(format!("session: {}", session.session_id)),
+                        );
+                    if let Some(server_url) = session.server_url.clone() {
+                        card = card.child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(MUTED))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(format!("server: {server_url}")),
+                        );
+                    }
+                    if let Some(message) = session.message.clone() {
+                        card = card.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(ERROR))
+                                .child(message),
+                        );
+                    }
+                    if let Some(outcome) = session.outcome.clone() {
+                        card = card.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(MUTED))
+                                .child(format!("outcome: {outcome}")),
+                        );
+                    }
+                    if let Some(url) = session.frontend_url.clone() {
+                        card = card.child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(MUTED))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(url),
+                        );
+                    }
+                    cards.push(card.child(actions).into_any_element());
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child(format!("Agent Sessions ({})", self.agent_sessions.len())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .max_h(px(380.0))
+                            .overflow_hidden()
+                            .children(cards),
+                    )
+                    .child(div().flex().justify_end().child(self.primary_button(
+                        "Close",
+                        cx,
+                        |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        },
+                    )))
+                    .into_any_element()
+            }
         };
 
         div()
@@ -6952,6 +8137,45 @@ impl SaberApp {
 fn render_field_parts(value: &str, cursor: usize) -> (String, String) {
     let cursor = clamp_cursor(value, cursor);
     (value[..cursor].to_string(), value[cursor..].to_string())
+}
+
+fn input_box(
+    id: String,
+    value: &str,
+    cursor: usize,
+    focused: bool,
+    placeholder: &str,
+) -> gpui::Stateful<gpui::Div> {
+    let display = if focused {
+        let (before, after) = render_field_parts(value, cursor);
+        format!("{before}▌{after}")
+    } else if value.is_empty() {
+        placeholder.to_string()
+    } else {
+        value.to_string()
+    };
+    div()
+        .id(id)
+        .flex_1()
+        .min_w(px(0.0))
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .bg(rgb(CANVAS))
+        .border_1()
+        .border_color(rgb(if focused { ACCENT } else { BORDER }))
+        .font_family("monospace")
+        .text_size(px(11.0))
+        .text_color(rgb(if value.is_empty() && !focused {
+            MUTED
+        } else {
+            TEXT
+        }))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .cursor(CursorStyle::IBeam)
+        .child(display)
 }
 
 fn setting_row(label: &'static str, value: String) -> AnyElement {
@@ -7941,5 +9165,177 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+    fn canvas_node_for_definition(
+        definition: saber_core::model::NodeDefinition,
+        kind: CanvasNodeKind,
+    ) -> CanvasNode {
+        CanvasNode {
+            id: format!("node-{}", definition.name),
+            title: definition.name.clone(),
+            kind,
+            definition: Some(definition),
+            pins: Vec::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 260.0,
+            height: 96.0,
+            literal_value: None,
+            event_name: None,
+            signal_id: None,
+            event_mode: None,
+            expose_reference: None,
+            callable_frozen: None,
+            variable_name: None,
+        }
+    }
+
+    #[test]
+    fn agent_defaults_cover_script_graph_and_prompt_paths() {
+        let project = scan_project_model(&fixture_root()).unwrap();
+        let increment = project
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .expect("fixture increment node");
+        let script_node = canvas_node_for_definition(increment, CanvasNodeKind::Script);
+        let (title, editable, protected) =
+            agent_defaults_for_graph("reference.excalidraw", Some(&script_node));
+        assert_eq!(title, "Saber · edit node increment");
+        assert_eq!(editable, vec!["scripts/math.py", ".tests"]);
+        assert_eq!(protected, vec![".saber"]);
+
+        let mut graph_def = project
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap();
+        graph_def.name = "subgraph".into();
+        graph_def.kind = saber_core::model::NodeKind::Graph;
+        graph_def.script = None;
+        graph_def.graph = Some("branch.excalidraw".into());
+        let graph_node = canvas_node_for_definition(graph_def, CanvasNodeKind::Graph);
+        let (title, editable, protected) =
+            agent_defaults_for_graph("reference.excalidraw", Some(&graph_node));
+        assert_eq!(title, "Saber · edit graph subgraph");
+        assert_eq!(editable, vec!["branch.excalidraw"]);
+        assert_eq!(protected, vec![".saber"]);
+
+        let (title, editable, protected) = agent_defaults_for_graph("reference.excalidraw", None);
+        assert_eq!(title, "Saber · edit graph reference.excalidraw");
+        assert_eq!(editable, vec!["reference.excalidraw"]);
+        assert!(protected.is_empty());
+
+        assert_eq!(
+            split_agent_paths(" scripts/a.py, .tests ,, scripts/a.py "),
+            vec!["scripts/a.py", ".tests"]
+        );
+        let prompt = compose_agent_session_prompt(
+            "/tmp/project",
+            "Saber · edit node increment",
+            &["scripts/a.py".into(), ".tests".into()],
+            &[".saber".into()],
+            "add a new output",
+            true,
+        );
+        assert!(prompt.contains("Project root: /tmp/project"));
+        assert!(prompt.contains("- scripts/a.py"));
+        assert!(prompt.contains("- .saber"));
+        assert!(prompt.contains("add a new output"));
+        assert!(prompt.contains("completely autonomously"));
+    }
+
+    #[gpui::test]
+    async fn settings_modal_edits_saves_and_clears_opencode_connection(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        app.update(cx, |app, _cx| {
+            app.reset_settings_fields_from_config();
+            app.modal = Some(Modal::Settings);
+            app.settings_focus = SettingsField::ServerUrl;
+        });
+        cx.simulate_input("http://localhost:4096");
+        cx.simulate_keystrokes("enter");
+        app.read_with(cx, |app, _| {
+            let connection = app.config.opencode_connection();
+            assert_eq!(connection.executable.as_deref(), Some("opencode"));
+            assert_eq!(
+                connection.server_url.as_deref(),
+                Some("http://localhost:4096")
+            );
+            assert!(matches!(app.modal, Some(Modal::Settings)));
+            assert_eq!(app.settings_status.as_ref().map(|(ok, _)| *ok), Some(true));
+        });
+
+        app.update(cx, |app, cx| {
+            app.settings_executable = TextField::new("  /tmp/fake-opencode  ");
+            app.settings_server_url = TextField::new(" https://example.test/api ");
+            app.settings_password = TextField::new("secret");
+            app.save_opencode_settings(cx);
+            let connection = app.config.opencode_connection();
+            assert_eq!(connection.executable.as_deref(), Some("/tmp/fake-opencode"));
+            assert_eq!(
+                connection.server_url.as_deref(),
+                Some("https://example.test/api")
+            );
+            assert_eq!(connection.password.as_deref(), Some("secret"));
+            assert_eq!(app.settings_executable.value, "/tmp/fake-opencode");
+        });
+
+        app.update(cx, |app, cx| {
+            app.clear_opencode_settings(cx);
+            assert!(app.config.opencode.is_none());
+            assert_eq!(app.settings_executable.value, "opencode");
+            assert_eq!(app.settings_server_url.value, "");
+            assert_eq!(app.settings_password.value, "");
+        });
+    }
+
+    #[gpui::test]
+    async fn agent_modal_uses_selected_node_defaults_and_validates_prompt(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                if let Some(graph) = app.active_graph_mut() {
+                    graph.selected_node = Some("node-increment".into());
+                    graph.selected_nodes = vec!["node-increment".into()];
+                }
+                app.open_agent_modal(window, cx);
+            });
+        });
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::AgentSession {
+                title,
+                prompt,
+                editable_paths,
+                protected_paths,
+                focus,
+                autonomous,
+                error,
+                ..
+            }) => {
+                assert_eq!(title.value, "Saber · edit node increment");
+                assert_eq!(prompt.value, "");
+                assert_eq!(editable_paths.value, "scripts/math.py, .tests");
+                assert_eq!(protected_paths.value, ".saber");
+                assert_eq!(*focus, AgentField::Prompt);
+                assert!(!*autonomous);
+                assert!(error.is_none());
+            }
+            _ => panic!("agent modal should be open"),
+        });
+
+        // Submitting without a prompt keeps the modal open with an error.
+        cx.simulate_keystrokes("enter");
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::AgentSession { error, prompt, .. }) => {
+                assert_eq!(error.as_deref(), Some("Agent prompt is required"));
+                assert_eq!(prompt.value, "");
+            }
+            _ => panic!("agent modal should remain open after validation error"),
+        });
     }
 }
