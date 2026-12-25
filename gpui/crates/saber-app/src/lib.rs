@@ -1,5 +1,6 @@
 //! GPUI shell for the Saber IDE port: Phase 2 app shell and file workflow.
 
+mod terminal;
 mod text_buffer;
 
 use gpui::prelude::*;
@@ -52,6 +53,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use terminal::TerminalDock;
 use text_buffer::{
     TextField, clamp_cursor, delete_next, delete_prev, insert_text, line_index_at,
     line_start_offset, line_texts, move_down, move_end, move_home, move_left, move_right, move_up,
@@ -321,6 +323,7 @@ pub struct SaberApp {
     diagnostics_open: bool,
     modal: Option<Modal>,
     job_running: bool,
+    terminal: TerminalDock,
 }
 
 fn fixture_root() -> String {
@@ -611,6 +614,7 @@ impl SaberApp {
             diagnostics_open: false,
             modal: None,
             job_running: false,
+            terminal: TerminalDock::new(),
         }
     }
 
@@ -1209,6 +1213,7 @@ impl SaberApp {
     }
 
     fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.terminal.focused = false;
         let Some(project) = self.project.as_ref() else {
             return;
         };
@@ -1334,6 +1339,7 @@ impl SaberApp {
     fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
             self.active_tab = Some(index);
+            self.terminal.focused = false;
             self.drag = DragState::Idle;
             self.status = format!("Active: {}", self.tabs[index].path);
             window.focus(&self.focus_handle, cx);
@@ -1505,32 +1511,7 @@ impl SaberApp {
         let Some((root, path)) = self.active_graph_path_for_job("run", cx) else {
             return;
         };
-        self.job_running = true;
-        self.status = format!("Running {path}…");
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { saber_host::workspace::run_graph(&root, &path) })
-                .await;
-            this.update(cx, |app, cx| {
-                app.job_running = false;
-                let (ok, lines) = format_run_result(result);
-                app.status = if ok {
-                    "Run finished".into()
-                } else {
-                    "Run failed".into()
-                };
-                app.modal = Some(Modal::Output {
-                    title: "Run graph".into(),
-                    ok,
-                    lines,
-                });
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.run_graph_in_terminal(root, path, cx);
     }
 
     fn open_open_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2869,6 +2850,11 @@ impl SaberApp {
             return;
         }
 
+        if self.handle_terminal_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
+
         if ctrl && key == "s" {
             self.save_active_tab(cx);
             cx.stop_propagation();
@@ -3278,6 +3264,7 @@ impl SaberApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.terminal.focused = false;
         window.focus(&self.focus_handle, cx);
         if event.button != MouseButton::Left {
             return;
@@ -4114,6 +4101,11 @@ impl SaberApp {
                 }),
             )
             .child(
+                self.top_action_button("Terminal", "Terminal dock", cx, |app, _window, cx| {
+                    app.show_terminal_dock(cx);
+                }),
+            )
+            .child(
                 self.top_action_button("Settings", "Settings", cx, |app, window, cx| {
                     app.modal = Some(Modal::Settings);
                     app.menu_open = false;
@@ -4899,6 +4891,7 @@ impl SaberApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, _: &MouseDownEvent, window, cx| {
+                    app.terminal.focused = false;
                     window.focus(&app.focus_handle, cx);
                     app.status = format!("Editing {}", path_for_focus);
                     cx.notify();
@@ -7037,68 +7030,6 @@ fn format_check_result(
     }
 }
 
-fn format_run_result(
-    result: Result<saber_host::workspace::RunGraphResult, String>,
-) -> (bool, Vec<String>) {
-    match result {
-        Err(error) => (false, vec![format!("Run error: {error}")]),
-        Ok(result) => {
-            let mut lines = Vec::new();
-            if let Some(message) = &result.message {
-                lines.push(message.clone());
-            }
-            if !result.stdout.is_empty() {
-                lines.push("--- stdout ---".into());
-                lines.extend(result.stdout.lines().map(str::to_string));
-            }
-            if !result.stderr.is_empty() {
-                lines.push("--- stderr ---".into());
-                lines.extend(result.stderr.lines().map(str::to_string));
-            }
-            if let Some(report) = &result.report {
-                if let Some(error) = report.get("error").and_then(|value| value.as_object()) {
-                    let message = error
-                        .get("message")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("run error");
-                    lines.push(format!("error: {message}"));
-                    if let Some(traceback) = error
-                        .get("traceback")
-                        .and_then(|value| value.as_str())
-                        .filter(|text| !text.is_empty())
-                    {
-                        lines.extend(traceback.lines().map(str::to_string));
-                    }
-                }
-                if let Some(records) = report.get("records").and_then(|value| value.as_array()) {
-                    for record in records {
-                        let node = record
-                            .get("nodeName")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("?");
-                        let duration = record
-                            .get("durationMs")
-                            .and_then(|value| value.as_f64())
-                            .unwrap_or(0.0);
-                        lines.push(format!("step: {node} ({duration:.1} ms)"));
-                    }
-                }
-            }
-            lines.push(format!(
-                "exit: {:?} · {:.1}s{}",
-                result.exit_code,
-                result.duration_ms as f64 / 1000.0,
-                if result.timed_out {
-                    " · timed out"
-                } else {
-                    ""
-                }
-            ));
-            (result.ok, lines)
-        }
-    }
-}
-
 fn wire_points(graph: &CanvasGraph, wire: &saber_core::canvas::CanvasWire) -> Vec<Vec2> {
     let Some(source) =
         saber_core::canvas::pin_absolute_in_graph(graph, &wire.source_node_id, &wire.source_pin_id)
@@ -7118,7 +7049,7 @@ fn wire_points(graph: &CanvasGraph, wire: &saber_core::canvas::CanvasWire) -> Ve
 }
 
 impl Render for SaberApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_graph_for_panel = self.active_graph().map(|graph| {
             (
                 graph.path.clone(),
@@ -7224,8 +7155,11 @@ impl Render for SaberApp {
                     window.focus(&app.focus_handle, cx);
                 }),
             )
+            .on_mouse_move(cx.listener(Self::on_root_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
             .child(self.render_top_bar(cx))
             .child(body)
+            .child(self.render_terminal_dock(window, cx))
             .when(self.menu_open, |root| root.child(self.render_file_menu(cx)))
             .child(self.render_modal(cx))
             .into_any_element()

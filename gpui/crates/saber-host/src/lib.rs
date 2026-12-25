@@ -3,4 +3,5 @@
 //! (later) OpenCode integration. Nothing in this crate depends on Tauri or GPUI.
 
 pub mod config;
+pub mod terminal;
 pub mod workspace;
