@@ -13,10 +13,11 @@ use gpui_platform::application;
 use saber_core::canvas::{
     CanvasComment, CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasNodeKind, CanvasPin, EventMode,
     HEADER_HEIGHT, MAX_VARIABLE_EXEC_PINS, MIN_VARIABLE_EXEC_PINS, PIN_INSET, PinKind, PinSide,
-    Vec2, Viewport, create_node_at, dynamic_exec_side_for_builtin, layout_pins,
+    Vec2, Viewport, WirePoint, create_node_at, dynamic_exec_side_for_builtin, layout_pins,
     pin_absolute_in_graph, pin_absolute_position, pin_relative_position, row_y, wire_segments,
 };
-use saber_core::catalog::{basename, parent_directory};
+use saber_core::catalog::{basename, normalize_relative_path, parent_directory};
+use saber_core::clipboard::{GraphClipboard, copy_selection, paste_clipboard};
 use saber_core::comments::{
     COMMENT_BACKGROUND_COLORS, COMMENT_STROKE_COLORS, comment_background_color,
     comment_stroke_color,
@@ -130,6 +131,25 @@ enum DragState {
         start_world: Vec2,
         moved: bool,
     },
+    Marquee {
+        start_world: Vec2,
+        current_world: Vec2,
+        additive: bool,
+        base_selection: Vec<String>,
+        moved: bool,
+    },
+    Waypoint {
+        wire_id: String,
+        index: usize,
+        moved: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct NodeContextMenu {
+    node_id: String,
+    x: f32,
+    y: f32,
 }
 
 struct GraphState {
@@ -151,9 +171,34 @@ struct GraphState {
     variables_loaded: bool,
     signals: Vec<saber_core::model::GraphSignalDef>,
     signals_loaded: bool,
+    overlays: Vec<GraphState>,
+    overlay_node_id: Option<String>,
+    overlay_node_name: Option<String>,
 }
 
 impl GraphState {
+    fn any_dirty(&self) -> bool {
+        self.dirty || self.overlays.iter().any(GraphState::any_dirty)
+    }
+
+    fn active_ref(&self) -> &GraphState {
+        self.overlays
+            .last()
+            .map(GraphState::active_ref)
+            .unwrap_or(self)
+    }
+
+    fn active_mut(&mut self) -> &mut GraphState {
+        if self.overlays.is_empty() {
+            self
+        } else {
+            self.overlays
+                .last_mut()
+                .expect("checked non-empty")
+                .active_mut()
+        }
+    }
+
     fn sync_selection(&mut self) {
         let valid: HashSet<String> = self
             .graph
@@ -248,7 +293,7 @@ struct OpenTab {
 impl OpenTab {
     fn is_dirty(&self) -> bool {
         match &self.body {
-            TabBody::Graph(graph) => graph.dirty,
+            TabBody::Graph(graph) => graph.any_dirty(),
             TabBody::Text(text) => text.content != text.saved_content,
         }
     }
@@ -321,6 +366,8 @@ pub struct SaberApp {
     diagnostics_open: bool,
     modal: Option<Modal>,
     job_running: bool,
+    clipboard: GraphClipboard,
+    context_menu: Option<NodeContextMenu>,
 }
 
 fn fixture_root() -> String {
@@ -462,6 +509,70 @@ fn wire_hit_distance(
         .fold(f32::MAX, f32::min)
 }
 
+fn fresh_entity_id(base: &CanvasGraph, prefix: &str, reserved: &mut HashSet<String>) -> String {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or_default();
+    loop {
+        let counter = ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = format!("{prefix}-{stamp:x}{counter:x}");
+        if !graph_id_in_use(base, &id) && reserved.insert(id.clone()) {
+            return id;
+        }
+    }
+}
+
+fn nearest_point_on_polyline(polyline: &[Vec2], point: Vec2) -> Option<(Vec2, f32)> {
+    if polyline.len() < 2 {
+        return None;
+    }
+    let mut best: Option<(Vec2, f32, f32)> = None;
+    for (index, pair) in polyline.windows(2).enumerate() {
+        let start = pair[0];
+        let end = pair[1];
+        let dx = end.x - start.x;
+        let dy = end.y - start.y;
+        let length_sq = dx * dx + dy * dy;
+        let t = if length_sq <= f32::EPSILON {
+            0.0
+        } else {
+            (((point.x - start.x) * dx + (point.y - start.y) * dy) / length_sq).clamp(0.0, 1.0)
+        };
+        let projected = Vec2::new(start.x + t * dx, start.y + t * dy);
+        let distance = ((point.x - projected.x).powi(2) + (point.y - projected.y).powi(2)).sqrt();
+        let parameter = index as f32 + t;
+        if best.is_none_or(|(_, _, best_distance)| distance < best_distance) {
+            best = Some((projected, parameter, distance));
+        }
+    }
+    best.map(|(projected, parameter, _)| (projected, parameter))
+}
+
+fn nearest_wire_projection(
+    graph: &CanvasGraph,
+    wire: &saber_core::canvas::CanvasWire,
+    point: Vec2,
+) -> Option<(Vec2, usize)> {
+    let polyline = sample_wire_polyline(graph, wire);
+    let (projected, hit_parameter) = nearest_point_on_polyline(&polyline, point)?;
+    let mut insert_index = 0usize;
+    for waypoint in &wire.waypoints {
+        let waypoint_point = Vec2::new(waypoint.x, waypoint.y);
+        if nearest_point_on_polyline(&polyline, waypoint_point)
+            .is_some_and(|(_, parameter)| parameter < hit_parameter)
+        {
+            insert_index += 1;
+        }
+    }
+    Some((projected, insert_index.min(wire.waypoints.len())))
+}
+
+fn im_node_definition(node: &CanvasNode) -> Option<(Option<String>, Option<String>)> {
+    let definition = node.definition.as_ref()?;
+    Some((definition.script.clone(), definition.graph.clone()))
+}
+
 fn parse_hex_rgb(value: &str) -> Option<u32> {
     let trimmed = value.trim().trim_start_matches('#');
     let expanded = if trimmed.len() == 3 {
@@ -548,6 +659,82 @@ fn recompute_graph_diagnostics(
     diagnostics
 }
 
+fn build_graph_state_from_raw(
+    root_dir: &str,
+    model: &ProjectModel,
+    path: &str,
+    raw: serde_json::Value,
+) -> GraphState {
+    let vars_path = sidecar_path(path, ".vars");
+    let vars_raw = read_text_file(root_dir, &vars_path).ok();
+    let vars = parse_graph_vars_detailed(vars_raw.as_deref());
+    let signals_path = sidecar_path(path, ".signals");
+    let signals_raw = read_text_file(root_dir, &signals_path).ok();
+    let signals = parse_graph_signals_detailed(signals_raw.as_deref());
+    let imported = import_excalidraw_graph(
+        &raw,
+        Some(model),
+        if signals.loaded {
+            &signals.signals
+        } else {
+            &[]
+        },
+        if vars.loaded { &vars.variables } else { &[] },
+    );
+    let mut base: Vec<CanvasDiagnostic> = imported.diagnostics;
+    base.extend(vars.issues.iter().map(issue_diagnostic));
+    base.extend(signals.issues.iter().map(issue_diagnostic));
+    let mut viewport = Viewport::default();
+    viewport.zoom = 0.62;
+    viewport.pan = Vec2::new(16.0, 24.0);
+    let history = new_graph_history(&imported.graph);
+    let mut graph_state = GraphState {
+        path: path.to_string(),
+        graph: imported.graph,
+        viewport,
+        selected_node: None,
+        selected_nodes: Vec::new(),
+        selected_wire: None,
+        selected_comment: None,
+        editing_comment: None,
+        property_edit: None,
+        history,
+        pointer_world: Vec2::new(420.0, 260.0),
+        dirty: false,
+        diagnostics: Vec::new(),
+        base_diagnostics: base,
+        variables: vars.variables,
+        variables_loaded: vars.loaded,
+        signals: signals.signals,
+        signals_loaded: signals.loaded,
+        overlays: Vec::new(),
+        overlay_node_id: None,
+        overlay_node_name: None,
+    };
+    graph_state.diagnostics = recompute_graph_diagnostics(
+        Some(model),
+        path,
+        &graph_state.graph,
+        &graph_state.base_diagnostics,
+        &graph_state.variables,
+        graph_state.variables_loaded,
+        &graph_state.signals,
+        graph_state.signals_loaded,
+    );
+    graph_state
+}
+
+fn load_graph_state_from_disk(
+    root_dir: &str,
+    model: &ProjectModel,
+    path: &str,
+) -> Result<GraphState, String> {
+    let text = read_text_file(root_dir, path)?;
+    let raw = serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|error| format!("Invalid Excalidraw JSON: {error}"))?;
+    Ok(build_graph_state_from_raw(root_dir, model, path, raw))
+}
+
 impl SaberApp {
     /// Deterministic fixture-backed constructor used by the visual test harness.
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -557,7 +744,7 @@ impl SaberApp {
         } else {
             app.open_file("reference.excalidraw", cx);
         }
-        app.status = "Ready · drag background to pan · scroll to zoom · drag a node".into();
+        app.status = "Ready · drag background to select · Alt/middle-drag pan · scroll to zoom · drag a node".into();
         app
     }
 
@@ -611,6 +798,8 @@ impl SaberApp {
             diagnostics_open: false,
             modal: None,
             job_running: false,
+            clipboard: GraphClipboard::default(),
+            context_menu: None,
         }
     }
 
@@ -669,20 +858,27 @@ impl SaberApp {
         cx.notify();
     }
 
+    fn refresh_graph_diagnostics(project: Option<&ProjectModel>, state: &mut GraphState) {
+        state.diagnostics = recompute_graph_diagnostics(
+            project,
+            &state.path,
+            &state.graph,
+            &state.base_diagnostics,
+            &state.variables,
+            state.variables_loaded,
+            &state.signals,
+            state.signals_loaded,
+        );
+        for overlay in &mut state.overlays {
+            Self::refresh_graph_diagnostics(project, overlay);
+        }
+    }
+
     fn reload_all_graph_diagnostics(&mut self) {
         let project = self.project.as_ref().map(|project| &project.model);
         for tab in &mut self.tabs {
             if let TabBody::Graph(graph) = &mut tab.body {
-                graph.diagnostics = recompute_graph_diagnostics(
-                    project,
-                    &graph.path,
-                    &graph.graph,
-                    &graph.base_diagnostics,
-                    &graph.variables,
-                    graph.variables_loaded,
-                    &graph.signals,
-                    graph.signals_loaded,
-                );
+                Self::refresh_graph_diagnostics(project, graph);
             }
         }
     }
@@ -761,6 +957,20 @@ impl SaberApp {
 
     fn active_graph(&self) -> Option<&GraphState> {
         self.active_tab().and_then(|tab| match &tab.body {
+            TabBody::Graph(graph) => Some(graph.active_ref()),
+            TabBody::Text(_) => None,
+        })
+    }
+
+    fn active_root_graph(&self) -> Option<&GraphState> {
+        self.active_tab().and_then(|tab| match &tab.body {
+            TabBody::Graph(graph) => Some(graph),
+            TabBody::Text(_) => None,
+        })
+    }
+
+    fn active_root_graph_mut(&mut self) -> Option<&mut GraphState> {
+        self.active_tab_mut().and_then(|tab| match &mut tab.body {
             TabBody::Graph(graph) => Some(graph),
             TabBody::Text(_) => None,
         })
@@ -768,9 +978,37 @@ impl SaberApp {
 
     fn active_graph_mut(&mut self) -> Option<&mut GraphState> {
         self.active_tab_mut().and_then(|tab| match &mut tab.body {
-            TabBody::Graph(graph) => Some(graph),
+            TabBody::Graph(graph) => Some(graph.active_mut()),
             TabBody::Text(_) => None,
         })
+    }
+
+    fn find_graph_state<'a>(tabs: &'a [OpenTab], path: &str) -> Option<&'a GraphState> {
+        for tab in tabs {
+            if let TabBody::Graph(root) = &tab.body {
+                if root.path == path {
+                    return Some(root);
+                }
+                if let Some(overlay) = root.overlays.iter().find(|state| state.path == path) {
+                    return Some(overlay);
+                }
+            }
+        }
+        None
+    }
+
+    fn find_graph_state_mut<'a>(tabs: &'a mut [OpenTab], path: &str) -> Option<&'a mut GraphState> {
+        for tab in tabs {
+            if let TabBody::Graph(root) = &mut tab.body {
+                if root.path == path {
+                    return Some(root);
+                }
+                if let Some(overlay) = root.overlays.iter_mut().find(|state| state.path == path) {
+                    return Some(overlay);
+                }
+            }
+        }
+        None
     }
 
     fn commit_active_graph(&mut self, coalesce: Option<&str>) -> bool {
@@ -902,6 +1140,473 @@ impl SaberApp {
             if removed_wires == 1 { "" } else { "s" },
         );
         cx.notify();
+    }
+
+    fn copy_selection_to_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+        let clipboard = {
+            let Some(graph) = self.active_graph() else {
+                return false;
+            };
+            let node_ids = if !graph.selected_nodes.is_empty() {
+                graph.selected_nodes.clone()
+            } else {
+                graph.selected_node.iter().cloned().collect()
+            };
+            copy_selection(
+                &graph.graph,
+                &node_ids,
+                graph.selected_wire.as_deref(),
+                graph.selected_comment.as_deref(),
+            )
+        };
+        let count = clipboard.nodes.len() + clipboard.comments.len();
+        if count == 0 && clipboard.wires.is_empty() {
+            self.status = "Nothing selected to copy".into();
+            cx.notify();
+            return false;
+        }
+        self.clipboard = clipboard;
+        self.status = format!(
+            "Copied {} node(s), {} wire(s), {} comment(s)",
+            self.clipboard.nodes.len(),
+            self.clipboard.wires.len(),
+            self.clipboard.comments.len()
+        );
+        cx.notify();
+        true
+    }
+
+    fn paste_from_clipboard(
+        &mut self,
+        offset_x: f32,
+        offset_y: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        if self.clipboard.nodes.is_empty()
+            && self.clipboard.wires.is_empty()
+            && self.clipboard.comments.is_empty()
+        {
+            self.status = "Clipboard is empty".into();
+            cx.notify();
+            return Vec::new();
+        }
+        let clipboard = self.clipboard.clone();
+        let pasted = {
+            let Some(graph) = self.active_graph_mut() else {
+                return Vec::new();
+            };
+            let base = graph.graph.clone();
+            let mut reserved = HashSet::new();
+            let pasted =
+                paste_clipboard(&mut graph.graph, &clipboard, offset_x, offset_y, |prefix| {
+                    fresh_entity_id(&base, prefix, &mut reserved)
+                });
+            graph.selected_nodes = pasted.clone();
+            graph.selected_node = pasted.last().cloned();
+            graph.selected_wire = None;
+            graph.selected_comment = None;
+            if pasted.is_empty() && !clipboard.comments.is_empty() {
+                graph.selected_comment = graph
+                    .graph
+                    .comments
+                    .last()
+                    .map(|comment| comment.id.clone());
+            }
+            pasted
+        };
+        self.commit_active_graph(None);
+        self.status = format!("Pasted {} node(s)", pasted.len());
+        cx.notify();
+        pasted
+    }
+
+    fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if self.copy_selection_to_clipboard(cx) {
+            self.delete_selection(cx);
+            self.status = "Cut selection".into();
+            cx.notify();
+        }
+    }
+
+    fn duplicate_selection(&mut self, cx: &mut Context<Self>) {
+        let clipboard = {
+            let Some(graph) = self.active_graph() else {
+                return;
+            };
+            let node_ids = if !graph.selected_nodes.is_empty() {
+                graph.selected_nodes.clone()
+            } else {
+                graph.selected_node.iter().cloned().collect()
+            };
+            copy_selection(
+                &graph.graph,
+                &node_ids,
+                graph.selected_wire.as_deref(),
+                graph.selected_comment.as_deref(),
+            )
+        };
+        if clipboard.nodes.is_empty() && clipboard.comments.is_empty() {
+            self.status = "Select a node to duplicate".into();
+            cx.notify();
+            return;
+        }
+        let pasted = {
+            let Some(graph) = self.active_graph_mut() else {
+                return;
+            };
+            let base = graph.graph.clone();
+            let mut reserved = HashSet::new();
+            let pasted = paste_clipboard(&mut graph.graph, &clipboard, 32.0, 32.0, |prefix| {
+                fresh_entity_id(&base, prefix, &mut reserved)
+            });
+            graph.selected_nodes = pasted.clone();
+            graph.selected_node = pasted.last().cloned();
+            graph.selected_wire = None;
+            graph.selected_comment = None;
+            pasted
+        };
+        self.commit_active_graph(None);
+        self.status = format!("Duplicated {} node(s)", pasted.len());
+        cx.notify();
+    }
+
+    fn add_wire_waypoint_at(&mut self, wire_id: &str, world: Vec2, cx: &mut Context<Self>) {
+        let changed = {
+            let Some(graph) = self.active_graph_mut() else {
+                return;
+            };
+            let Some(wire) = graph
+                .graph
+                .wires
+                .iter()
+                .find(|wire| wire.id == wire_id)
+                .cloned()
+            else {
+                return;
+            };
+            let Some((projected, index)) = nearest_wire_projection(&graph.graph, &wire, world)
+            else {
+                return;
+            };
+            let Some(wire) = graph.graph.wires.iter_mut().find(|wire| wire.id == wire_id) else {
+                return;
+            };
+            wire.waypoints.insert(
+                index,
+                WirePoint {
+                    x: projected.x,
+                    y: projected.y,
+                },
+            );
+            graph.selected_wire = Some(wire_id.to_string());
+            graph.selected_nodes.clear();
+            graph.selected_node = None;
+            graph.selected_comment = None;
+            true
+        };
+        if changed {
+            self.commit_active_graph(None);
+            self.status = "Added wire waypoint".into();
+        }
+        cx.notify();
+    }
+
+    fn remove_wire_waypoint(&mut self, wire_id: &str, index: usize, cx: &mut Context<Self>) {
+        let changed = {
+            let Some(graph) = self.active_graph_mut() else {
+                return;
+            };
+            let Some(wire) = graph.graph.wires.iter_mut().find(|wire| wire.id == wire_id) else {
+                return;
+            };
+            if index >= wire.waypoints.len() {
+                return;
+            }
+            wire.waypoints.remove(index);
+            true
+        };
+        if changed {
+            self.commit_active_graph(None);
+            self.status = "Removed wire waypoint".into();
+        }
+        cx.notify();
+    }
+
+    fn set_selected_wire_style(&mut self, elbowed: bool, cx: &mut Context<Self>) {
+        let changed = {
+            let Some(graph) = self.active_graph_mut() else {
+                return;
+            };
+            let Some(wire_id) = graph.selected_wire.clone() else {
+                return;
+            };
+            let Some(wire) = graph.graph.wires.iter_mut().find(|wire| wire.id == wire_id) else {
+                return;
+            };
+            if wire.elbowed == elbowed {
+                false
+            } else {
+                wire.elbowed = elbowed;
+                true
+            }
+        };
+        if changed {
+            self.commit_active_graph(None);
+            self.status = if elbowed {
+                "Wire style: orthogonal".into()
+            } else {
+                "Wire style: curved".into()
+            };
+        }
+        cx.notify();
+    }
+
+    fn clear_selected_wire_waypoints(&mut self, cx: &mut Context<Self>) {
+        let changed = {
+            let Some(graph) = self.active_graph_mut() else {
+                return;
+            };
+            let Some(wire_id) = graph.selected_wire.clone() else {
+                return;
+            };
+            let Some(wire) = graph.graph.wires.iter_mut().find(|wire| wire.id == wire_id) else {
+                return;
+            };
+            if wire.waypoints.is_empty() {
+                false
+            } else {
+                wire.waypoints.clear();
+                true
+            }
+        };
+        if changed {
+            self.commit_active_graph(None);
+            self.status = "Cleared wire waypoints".into();
+        }
+        cx.notify();
+    }
+
+    fn delete_selected_wire(&mut self, cx: &mut Context<Self>) {
+        let changed = {
+            let Some(graph) = self.active_graph_mut() else {
+                return;
+            };
+            let Some(wire_id) = graph.selected_wire.clone() else {
+                return;
+            };
+            let before = graph.graph.wires.len();
+            graph.graph.wires.retain(|wire| wire.id != wire_id);
+            if graph.graph.wires.len() != before {
+                graph.selected_wire = None;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.commit_active_graph(None);
+            self.status = "Deleted wire".into();
+        }
+        cx.notify();
+    }
+
+    fn resolve_graph_path(&self, graph_path: &str) -> Option<String> {
+        let project = self.project.as_ref()?;
+        let normalized = normalize_relative_path(graph_path);
+        if project
+            .model
+            .entries
+            .iter()
+            .any(|entry| entry.kind == FileKind::File && entry.relative_path == normalized)
+        {
+            return Some(normalized);
+        }
+        if project
+            .model
+            .entries
+            .iter()
+            .any(|entry| entry.kind == FileKind::File && entry.relative_path == graph_path)
+        {
+            return Some(graph_path.to_string());
+        }
+        None
+    }
+
+    fn open_graph_in_place(
+        &mut self,
+        graph_path: String,
+        node_id: Option<String>,
+        node_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root_dir) = self.project_root() else {
+            self.status = "Open a project before editing nested graphs".into();
+            cx.notify();
+            return;
+        };
+        let Some(model) = self.project.as_ref().map(|project| project.model.clone()) else {
+            return;
+        };
+        let Some(resolved) = self.resolve_graph_path(&graph_path) else {
+            self.status = format!("Graph file '{graph_path}' is not in the project");
+            cx.notify();
+            return;
+        };
+        if self
+            .active_graph()
+            .is_some_and(|graph| graph.path == resolved)
+        {
+            self.status = format!("Already editing {resolved}");
+            cx.notify();
+            return;
+        }
+        match load_graph_state_from_disk(&root_dir, &model, &resolved) {
+            Ok(mut state) => {
+                state.overlay_node_id = node_id;
+                state.overlay_node_name = node_name;
+                let Some(root_graph) = self.active_root_graph_mut() else {
+                    return;
+                };
+                root_graph.overlays.push(state);
+                self.drag = DragState::Idle;
+                self.context_menu = None;
+                self.reload_all_graph_diagnostics();
+                self.status = format!("Editing nested graph {resolved}");
+            }
+            Err(error) => {
+                self.status = format!("Could not open nested graph '{resolved}': {error}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn truncate_overlays(&mut self, keep: usize, cx: &mut Context<Self>) {
+        if let Some(root) = self.active_root_graph_mut() {
+            root.overlays.truncate(keep);
+            self.active_graph_mut().map(|graph| graph.sync_selection());
+        }
+        self.drag = DragState::Idle;
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    fn overlay_back(&mut self, cx: &mut Context<Self>) {
+        let keep = self
+            .active_root_graph()
+            .map(|root| root.overlays.len().saturating_sub(1))
+            .unwrap_or(0);
+        self.truncate_overlays(keep, cx);
+        if let Some(graph) = self.active_graph() {
+            self.status = format!("Active graph: {}", graph.path);
+        }
+    }
+
+    fn overlay_close_all(&mut self, cx: &mut Context<Self>) {
+        self.truncate_overlays(0, cx);
+        if let Some(graph) = self.active_graph() {
+            self.status = format!("Active graph: {}", graph.path);
+        }
+    }
+
+    fn overlay_crumb_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.truncate_overlays(index + 1, cx);
+    }
+
+    fn open_node_context_menu(&mut self, node_id: String, local: Vec2, cx: &mut Context<Self>) {
+        let size = self.canvas_size.get();
+        let menu_width = 214.0f32;
+        let menu_height = 196.0f32;
+        let x = local.x.clamp(4.0, (size.x - menu_width - 4.0).max(4.0));
+        let y = local.y.clamp(4.0, (size.y - menu_height - 4.0).max(4.0));
+        self.context_menu = Some(NodeContextMenu { node_id, x, y });
+        cx.notify();
+    }
+
+    fn on_node_right_click(
+        &mut self,
+        node_id: String,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.finish_inline_edits(cx);
+        let already_selected = self.active_graph().is_some_and(|graph| {
+            graph.selected_nodes.contains(&node_id)
+                || graph.selected_node.as_deref() == Some(&node_id)
+        });
+        if !already_selected {
+            if let Some(graph) = self.active_graph_mut() {
+                graph.select_only_node(&node_id);
+            }
+        }
+        let local = self.canvas_local(event.position);
+        self.open_node_context_menu(node_id, local, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn context_menu_node(&self) -> Option<(CanvasNode, Option<String>, Option<String>)> {
+        let node_id = self.context_menu.as_ref()?.node_id.clone();
+        let graph = self.active_graph()?;
+        let node = graph.graph.node(&node_id)?;
+        let definition = node.definition.as_ref();
+        let script = definition.and_then(|def| def.script.clone());
+        let graph_path = definition.and_then(|def| def.graph.clone());
+        Some((node.clone(), script, graph_path))
+    }
+
+    fn context_menu_copy(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.copy_selection_to_clipboard(cx);
+    }
+
+    fn context_menu_duplicate(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.duplicate_selection(cx);
+    }
+
+    fn context_menu_delete(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.delete_selection(cx);
+    }
+
+    fn context_menu_open_script(&mut self, cx: &mut Context<Self>) {
+        let Some((_, Some(script), _)) = self.context_menu_node() else {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        };
+        self.context_menu = None;
+        self.open_file(&script, cx);
+    }
+
+    fn context_menu_open_graph_in_new_tab(&mut self, cx: &mut Context<Self>) {
+        let Some((_, _, Some(graph_path))) = self.context_menu_node() else {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        };
+        let Some(resolved) = self.resolve_graph_path(&graph_path) else {
+            self.context_menu = None;
+            self.status = format!("Graph file '{graph_path}' is not in the project");
+            cx.notify();
+            return;
+        };
+        self.context_menu = None;
+        self.open_file(&resolved, cx);
+    }
+
+    fn context_menu_edit_graph_in_place(&mut self, cx: &mut Context<Self>) {
+        let Some((node, _, Some(graph_path))) = self.context_menu_node() else {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        };
+        self.context_menu = None;
+        let node_id = Some(node.id.clone());
+        let node_name = Some(node.title.clone());
+        self.open_graph_in_place(graph_path, node_id, node_name, cx);
     }
 
     fn wire_selected_nodes(&mut self, cx: &mut Context<Self>) {
@@ -1226,59 +1931,8 @@ impl SaberApp {
             match read_text_file(&root, path) {
                 Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
                     Ok(raw) => {
-                        let vars_path = sidecar_path(path, ".vars");
-                        let vars_raw = read_text_file(&root, &vars_path).ok();
-                        let vars = parse_graph_vars_detailed(vars_raw.as_deref());
-                        let signals_path = sidecar_path(path, ".signals");
-                        let signals_raw = read_text_file(&root, &signals_path).ok();
-                        let signals = parse_graph_signals_detailed(signals_raw.as_deref());
-                        let imported = import_excalidraw_graph(
-                            &raw,
-                            Some(&project.model),
-                            if signals.loaded {
-                                &signals.signals
-                            } else {
-                                &[]
-                            },
-                            if vars.loaded { &vars.variables } else { &[] },
-                        );
-                        let mut base: Vec<CanvasDiagnostic> = imported.diagnostics;
-                        base.extend(vars.issues.iter().map(issue_diagnostic));
-                        base.extend(signals.issues.iter().map(issue_diagnostic));
-                        let mut viewport = Viewport::default();
-                        viewport.zoom = 0.62;
-                        viewport.pan = Vec2::new(16.0, 24.0);
-                        let history = new_graph_history(&imported.graph);
-                        let mut graph_state = GraphState {
-                            path: path.to_string(),
-                            graph: imported.graph,
-                            viewport,
-                            selected_node: None,
-                            selected_nodes: Vec::new(),
-                            selected_wire: None,
-                            selected_comment: None,
-                            editing_comment: None,
-                            property_edit: None,
-                            history,
-                            pointer_world: Vec2::new(420.0, 260.0),
-                            dirty: false,
-                            diagnostics: Vec::new(),
-                            base_diagnostics: base,
-                            variables: vars.variables,
-                            variables_loaded: vars.loaded,
-                            signals: signals.signals,
-                            signals_loaded: signals.loaded,
-                        };
-                        graph_state.diagnostics = recompute_graph_diagnostics(
-                            Some(&project.model),
-                            path,
-                            &graph_state.graph,
-                            &graph_state.base_diagnostics,
-                            &graph_state.variables,
-                            graph_state.variables_loaded,
-                            &graph_state.signals,
-                            graph_state.signals_loaded,
-                        );
+                        let graph_state =
+                            build_graph_state_from_raw(&root, &project.model, path, raw);
                         OpenTab {
                             path: path.to_string(),
                             body: TabBody::Graph(graph_state),
@@ -1380,16 +2034,23 @@ impl SaberApp {
         let Some(root) = self.project_root() else {
             return Err("No project open".into());
         };
-        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
-            return Ok(());
-        };
-        let content_to_write = match &self.tabs[index].body {
-            TabBody::Graph(graph) => {
-                let value = serialize_canvas_graph(&graph.graph);
-                serde_json::to_string_pretty(&value)
-                    .map_err(|error| format!("cannot serialize graph: {error}"))?
+        let graph_content = Self::find_graph_state(&self.tabs, path).map(|graph| {
+            let value = serialize_canvas_graph(&graph.graph);
+            serde_json::to_string_pretty(&value)
+        });
+        let content_to_write = if let Some(serialized) = graph_content {
+            serialized.map_err(|error| format!("cannot serialize graph: {error}"))?
+        } else if let Some(tab) = self.tabs.iter().find(|tab| tab.path == path) {
+            match &tab.body {
+                TabBody::Text(text) => text.content.clone(),
+                TabBody::Graph(graph) => {
+                    let value = serialize_canvas_graph(&graph.graph);
+                    serde_json::to_string_pretty(&value)
+                        .map_err(|error| format!("cannot serialize graph: {error}"))?
+                }
             }
-            TabBody::Text(text) => text.content.clone(),
+        } else {
+            return Ok(());
         };
         write_text_file(&root, path, &content_to_write)?;
         if path.ends_with(".vars") || path.ends_with(".signals") {
@@ -1403,17 +2064,21 @@ impl SaberApp {
                 self.reload_sidecar_for_graph(&graph_path, suffix, Some(&content_to_write));
             }
         }
-        match &mut self.tabs[index].body {
-            TabBody::Graph(graph) => {
+        let mut saved_graph = false;
+        if let Some(graph) = Self::find_graph_state_mut(&mut self.tabs, path) {
+            graph.history.mark_saved();
+            graph.dirty = graph.history.is_dirty();
+            saved_graph = true;
+        } else if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+            if let TabBody::Text(text) = &mut tab.body {
+                text.saved_content = text.content.clone();
+            } else if let TabBody::Graph(graph) = &mut tab.body {
                 graph.history.mark_saved();
                 graph.dirty = graph.history.is_dirty();
-            }
-            TabBody::Text(text) => {
-                text.saved_content = text.content.clone();
+                saved_graph = true;
             }
         }
-        let is_graph = self.tabs[index].is_graph();
-        if !is_graph {
+        if !saved_graph {
             if let Err(error) = self.reload_project_model_only() {
                 self.status = format!("Saved '{path}', but project rescan failed: {error}");
                 return Ok(());
@@ -1424,7 +2089,9 @@ impl SaberApp {
     }
 
     fn save_active_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.active_tab().map(|tab| tab.path.clone()) else {
+        let graph_path = self.active_graph().map(|graph| graph.path.clone());
+        let Some(path) = graph_path.or_else(|| self.active_tab().map(|tab| tab.path.clone()))
+        else {
             cx.notify();
             return;
         };
@@ -1449,10 +2116,7 @@ impl SaberApp {
             cx.notify();
             return None;
         };
-        let Some(path) = self.active_tab().and_then(|tab| match &tab.body {
-            TabBody::Graph(graph) => Some(graph.path.clone()),
-            TabBody::Text(_) => None,
-        }) else {
+        let Some(path) = self.active_graph().map(|graph| graph.path.clone()) else {
             self.status = format!("Open a graph before running {action}");
             cx.notify();
             return None;
@@ -1756,14 +2420,10 @@ impl SaberApp {
             }
             _ => return,
         }
-        let Some(tab_index) = self.tabs.iter().position(|tab| tab.path == graph_path) else {
+        let Some(graph) = Self::find_graph_state_mut(&mut self.tabs, graph_path) else {
             return;
         };
         let pins_changed = {
-            let Some(TabBody::Graph(graph)) = self.tabs.get_mut(tab_index).map(|tab| &mut tab.body)
-            else {
-                return;
-            };
             if let Some(variables) = variables.as_ref() {
                 graph.variables = variables.clone();
                 graph.variables_loaded = vars_loaded;
@@ -2896,6 +3556,13 @@ impl SaberApp {
             .active_tab()
             .is_some_and(|tab| matches!(tab.body, TabBody::Text(_)));
         if !editing_text && self.active_graph().is_some() {
+            if key == "escape" && self.context_menu.is_some() {
+                self.context_menu = None;
+                self.status = "Closed context menu".into();
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             if self.active_graph().is_some_and(|graph| {
                 graph.editing_comment.is_some() || graph.property_edit.is_some()
             }) {
@@ -2927,6 +3594,26 @@ impl SaberApp {
                 }
                 self.status = format!("Selected {} node(s)", ids.len());
                 cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if ctrl && key == "c" {
+                self.copy_selection_to_clipboard(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if ctrl && key == "x" {
+                self.cut_selection(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if ctrl && key == "v" {
+                self.paste_from_clipboard(32.0, 32.0, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if ctrl && key == "d" {
+                self.duplicate_selection(cx);
                 cx.stop_propagation();
                 return;
             }
@@ -3282,13 +3969,21 @@ impl SaberApp {
         if event.button != MouseButton::Left {
             return;
         }
+        self.context_menu = None;
         self.finish_inline_edits(cx);
+        if event.modifiers.alt {
+            self.drag = DragState::Pan {
+                last: event.position,
+            };
+            self.status = "Panning canvas".into();
+            cx.notify();
+            return;
+        }
         let Some(graph) = self.active_graph() else {
             return;
         };
-        let world = graph
-            .viewport
-            .screen_to_world(self.canvas_local(event.position));
+        let local = self.canvas_local(event.position);
+        let world = graph.viewport.screen_to_world(local);
         let node_hit = self.hit_test_node(graph, event.position);
         let wire_hit = if node_hit.is_none() {
             Self::hit_test_wire_world(graph, world)
@@ -3304,6 +3999,11 @@ impl SaberApp {
             return;
         }
         if let Some(wire_id) = wire_hit {
+            if event.click_count >= 2 {
+                self.add_wire_waypoint_at(&wire_id, world, cx);
+                cx.notify();
+                return;
+            }
             if let Some(graph) = self.active_graph_mut() {
                 graph.pointer_world = world;
                 graph.selected_wire = Some(wire_id.clone());
@@ -3316,14 +4016,93 @@ impl SaberApp {
             cx.notify();
             return;
         }
+        let additive = event.modifiers.shift;
+        let base_selection;
         if let Some(graph) = self.active_graph_mut() {
-            graph.clear_selection();
             graph.pointer_world = world;
+            if additive {
+                base_selection = graph.selected_nodes.clone();
+                graph.selected_wire = None;
+                graph.selected_comment = None;
+            } else {
+                graph.clear_selection();
+                base_selection = Vec::new();
+            }
+        } else {
+            return;
         }
+        self.drag = DragState::Marquee {
+            start_world: world,
+            current_world: world,
+            additive,
+            base_selection,
+            moved: false,
+        };
+        self.status = "Drag to select nodes".into();
+        cx.notify();
+    }
+
+    fn on_canvas_right_mouse_down(
+        &mut self,
+        _event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.context_menu = None;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_canvas_pan_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.context_menu = None;
+        self.finish_inline_edits(cx);
         self.drag = DragState::Pan {
             last: event.position,
         };
         self.status = "Panning canvas".into();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_waypoint_mouse_down(
+        &mut self,
+        wire_id: String,
+        index: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.context_menu = None;
+        if event.click_count >= 2 {
+            self.remove_wire_waypoint(&wire_id, index, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if let Some(graph) = self.active_graph_mut() {
+            graph.selected_wire = Some(wire_id.clone());
+            graph.selected_nodes.clear();
+            graph.selected_node = None;
+            graph.selected_comment = None;
+        }
+        self.drag = DragState::Waypoint {
+            wire_id,
+            index,
+            moved: false,
+        };
+        self.status = "Drag waypoint · double-click to remove".into();
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -3338,6 +4117,20 @@ impl SaberApp {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        self.context_menu = None;
+        if event.click_count >= 2 {
+            let open_target = self.active_graph().and_then(|graph| {
+                let node = graph.graph.node(&node_id)?;
+                let graph_path = node.definition.as_ref()?.graph.clone()?;
+                Some((graph_path, node.id.clone(), node.title.clone()))
+            });
+            if let Some((graph_path, node_id, node_title)) = open_target {
+                cx.stop_propagation();
+                self.open_graph_in_place(graph_path, Some(node_id), Some(node_title), cx);
+                cx.notify();
+                return;
+            }
+        }
         self.begin_node_interaction(node_id, event, cx);
         cx.stop_propagation();
         cx.notify();
@@ -3500,6 +4293,86 @@ impl SaberApp {
                     moved: moved || did_resize,
                 };
             }
+            DragState::Marquee {
+                start_world,
+                current_world: _,
+                additive,
+                base_selection,
+                moved,
+            } => {
+                let current = world.unwrap_or(start_world);
+                let moved_now = moved
+                    || (current.x - start_world.x).abs()
+                        > 2.0 / self.active_graph().map(|g| g.viewport.zoom).unwrap_or(1.0)
+                    || (current.y - start_world.y).abs()
+                        > 2.0 / self.active_graph().map(|g| g.viewport.zoom).unwrap_or(1.0);
+                if moved_now {
+                    let min_x = start_world.x.min(current.x);
+                    let max_x = start_world.x.max(current.x);
+                    let min_y = start_world.y.min(current.y);
+                    let max_y = start_world.y.max(current.y);
+                    if let Some(graph) = self.active_graph_mut() {
+                        let mut selection = base_selection.clone();
+                        for node in &graph.graph.nodes {
+                            let intersects = node.x <= max_x
+                                && node.x + node.width >= min_x
+                                && node.y <= max_y
+                                && node.y + node.height >= min_y;
+                            if intersects && !selection.contains(&node.id) {
+                                selection.push(node.id.clone());
+                            }
+                        }
+                        graph.selected_nodes = selection;
+                        graph.selected_node = graph.selected_nodes.last().cloned();
+                        graph.selected_wire = None;
+                        graph.selected_comment = None;
+                    }
+                }
+                self.drag = DragState::Marquee {
+                    start_world,
+                    current_world: current,
+                    additive,
+                    base_selection,
+                    moved: moved_now,
+                };
+            }
+            DragState::Waypoint {
+                wire_id,
+                index,
+                moved,
+            } => {
+                if let Some(world) = world {
+                    let did_move = {
+                        if let Some(graph) = self.active_graph_mut() {
+                            if let Some(wire) =
+                                graph.graph.wires.iter_mut().find(|wire| wire.id == wire_id)
+                            {
+                                if let Some(waypoint) = wire.waypoints.get_mut(index) {
+                                    let changed = (waypoint.x - world.x).abs() > 0.01
+                                        || (waypoint.y - world.y).abs() > 0.01;
+                                    waypoint.x = world.x;
+                                    waypoint.y = world.y;
+                                    if changed {
+                                        graph.dirty = true;
+                                    }
+                                    changed
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    };
+                    self.drag = DragState::Waypoint {
+                        wire_id,
+                        index,
+                        moved: moved || did_move,
+                    };
+                }
+            }
         }
         cx.notify();
     }
@@ -3535,7 +4408,7 @@ impl SaberApp {
                     self.status = match selected {
                         Some(node) => format!("Selected {node}"),
                         None => {
-                            "Ready · drag background to pan · scroll to zoom · drag a node".into()
+                            "Ready · drag background to select · Alt/middle-drag pan · scroll to zoom · drag a node".into()
                         }
                     };
                 }
@@ -3626,6 +4499,29 @@ impl SaberApp {
                 if moved {
                     self.commit_active_graph(Some("comment-resize"));
                     self.status = "Resized comment".into();
+                }
+            }
+            DragState::Marquee {
+                additive, moved, ..
+            } => {
+                if moved {
+                    let count = self
+                        .active_graph()
+                        .map(|graph| graph.selected_nodes.len())
+                        .unwrap_or(0);
+                    self.status = format!("Selected {count} node(s)");
+                } else if additive {
+                    self.status = "Selection unchanged".into();
+                } else {
+                    self.status = "Selection cleared".into();
+                }
+            }
+            DragState::Waypoint { moved, .. } => {
+                if moved {
+                    self.commit_active_graph(Some("waypoint-drag"));
+                    self.status = "Moved waypoint".into();
+                } else {
+                    self.status = "Selected wire waypoint".into();
                 }
             }
         }
@@ -3839,6 +4735,7 @@ impl SaberApp {
         };
 
         let node_id = node.id.clone();
+        let node_id_right = node.id.clone();
         let mut header = div()
             .flex_1()
             .min_w_0()
@@ -3868,6 +4765,12 @@ impl SaberApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.on_node_mouse_down(node_id.clone(), event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.on_node_right_click(node_id_right.clone(), event, window, cx);
                 }),
             )
             .child(
@@ -4312,6 +5215,32 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn context_menu_item<F>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .text_color(rgb(TEXT))
+            .hover(|style| style.bg(rgb(0x263046)))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = self.project.as_ref() else {
             return div()
@@ -4607,6 +5536,151 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_graph_tab(&self, root: &GraphState, cx: &mut Context<Self>) -> AnyElement {
+        if root.overlays.is_empty() {
+            return self.render_canvas(root, cx);
+        }
+        let active_overlay = root.overlays.last().expect("checked non-empty overlays");
+        let root_label = basename(&root.path);
+        let mut header = div()
+            .h(px(32.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .id("overlay-crumb-root")
+                    .px_1()
+                    .py_0p5()
+                    .rounded(px(3.0))
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TEXT)))
+                    .child(root_label)
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        app.overlay_close_all(cx);
+                    })),
+            );
+        for (index, overlay) in root.overlays.iter().enumerate() {
+            let current = index + 1 == root.overlays.len();
+            let label = overlay
+                .overlay_node_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| basename(&overlay.path));
+            header = header
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(0x5c6678))
+                        .child("›"),
+                )
+                .child(
+                    div()
+                        .id(format!("overlay-crumb-{index}"))
+                        .px_1()
+                        .py_0p5()
+                        .rounded(px(3.0))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(if current { rgb(TEXT) } else { rgb(MUTED) })
+                        .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TEXT)))
+                        .child(label)
+                        .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            app.overlay_crumb_to(index, cx);
+                        })),
+                );
+        }
+        header = header
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .mr_1()
+                    .child(active_overlay.path.clone()),
+            )
+            .child(self.small_button(
+                "overlay-back".into(),
+                "Back".into(),
+                false,
+                cx,
+                |app, _window, cx| app.overlay_back(cx),
+            ))
+            .child(self.small_button(
+                "overlay-close".into(),
+                "Close overlay".into(),
+                false,
+                cx,
+                |app, _window, cx| app.overlay_close_all(cx),
+            ));
+
+        let overlay_panel = div()
+            .id("graph-overlay-panel")
+            .occlude()
+            .absolute()
+            .left(px(24.0))
+            .top(px(18.0))
+            .right(px(24.0))
+            .bottom(px(18.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(6.0))
+            .bg(rgb(CANVAS))
+            .border_1()
+            .border_color(rgb(ACCENT))
+            .shadow_lg()
+            .child(header)
+            .child(self.render_canvas(active_overlay, cx));
+
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .opacity(0.45)
+                    .child(self.render_canvas(root, cx)),
+            )
+            .child(
+                div()
+                    .id("graph-overlay-blocker")
+                    .occlude()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .child(overlay_panel)
+            .into_any_element()
+    }
+
     fn render_canvas(&self, graph_state: &GraphState, cx: &mut Context<Self>) -> AnyElement {
         let graph = &graph_state.graph;
         let paint_graph = graph_state.graph.clone();
@@ -4735,7 +5809,7 @@ impl SaberApp {
         .size_full();
 
         let mut canvas_div = div()
-            .id("canvas")
+            .id(format!("canvas-{}", graph_state.path))
             .flex_1()
             .min_h(px(0.0))
             .relative()
@@ -4743,6 +5817,14 @@ impl SaberApp {
             .bg(rgb(CANVAS))
             .cursor(CursorStyle::Crosshair)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::on_canvas_right_mouse_down),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(Self::on_canvas_pan_mouse_down),
+            )
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .capture_any_mouse_up(cx.listener(Self::on_mouse_up))
@@ -4768,6 +5850,149 @@ impl SaberApp {
             .filter(|comment| comment.kind != "area")
         {
             canvas_div = canvas_div.child(self.render_comment(comment, graph_state, cx));
+        }
+
+        if let Some(wire_id) = graph_state.selected_wire.clone() {
+            if let Some(wire) = graph.wires.iter().find(|wire| wire.id == wire_id) {
+                for (index, waypoint) in wire.waypoints.iter().enumerate() {
+                    let screen = graph_state
+                        .viewport
+                        .world_to_screen(Vec2::new(waypoint.x, waypoint.y));
+                    let wire_id = wire_id.clone();
+                    canvas_div = canvas_div.child(
+                        div()
+                            .id(format!("waypoint-{}-{index}", wire.id))
+                            .absolute()
+                            .left(px(screen.x - 7.0))
+                            .top(px(screen.y - 7.0))
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded_full()
+                            .bg(rgb(ACCENT))
+                            .border_2()
+                            .border_color(rgb(0xffffff))
+                            .cursor(CursorStyle::OpenHand)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    this.on_waypoint_mouse_down(
+                                        wire_id.clone(),
+                                        index,
+                                        event,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    );
+                }
+            }
+        }
+
+        if let DragState::Marquee {
+            start_world,
+            current_world,
+            moved: true,
+            ..
+        } = &self.drag
+        {
+            let start = graph_state.viewport.world_to_screen(*start_world);
+            let current = graph_state.viewport.world_to_screen(*current_world);
+            let left = start.x.min(current.x);
+            let top = start.y.min(current.y);
+            let width = (start.x - current.x).abs();
+            let height = (start.y - current.y).abs();
+            canvas_div = canvas_div.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width.max(1.0)))
+                    .h(px(height.max(1.0)))
+                    .bg(rgba(0x7c9cff33))
+                    .border_1()
+                    .border_color(rgb(ACCENT)),
+            );
+        }
+
+        if let Some(menu) = &self.context_menu {
+            if graph_state.graph.node(&menu.node_id).is_some() {
+                let menu_node = graph_state.graph.node(&menu.node_id).cloned();
+                let definition = menu_node.as_ref().and_then(|node| node.definition.as_ref());
+                let script = definition.and_then(|def| def.script.clone());
+                let graph_path = definition.and_then(|def| def.graph.clone());
+                let mut menu_items: Vec<AnyElement> = Vec::new();
+                menu_items.push(self.context_menu_item(
+                    "ctx-duplicate",
+                    "Duplicate",
+                    cx,
+                    |app, _window, cx| app.context_menu_duplicate(cx),
+                ));
+                menu_items.push(self.context_menu_item(
+                    "ctx-copy",
+                    "Copy",
+                    cx,
+                    |app, _window, cx| app.context_menu_copy(cx),
+                ));
+                menu_items.push(self.context_menu_item(
+                    "ctx-delete",
+                    "Delete",
+                    cx,
+                    |app, _window, cx| app.context_menu_delete(cx),
+                ));
+                if script.is_some() {
+                    menu_items.push(self.context_menu_item(
+                        "ctx-open-script",
+                        "Open Script in New Tab",
+                        cx,
+                        |app, _window, cx| app.context_menu_open_script(cx),
+                    ));
+                }
+                if graph_path.is_some() {
+                    menu_items.push(self.context_menu_item(
+                        "ctx-open-graph-tab",
+                        "Open Graph in New Tab",
+                        cx,
+                        |app, _window, cx| app.context_menu_open_graph_in_new_tab(cx),
+                    ));
+                    menu_items.push(self.context_menu_item(
+                        "ctx-edit-graph-in-place",
+                        "Edit Graph In Place",
+                        cx,
+                        |app, _window, cx| app.context_menu_edit_graph_in_place(cx),
+                    ));
+                }
+                canvas_div = canvas_div.child(
+                    div()
+                        .id("node-context-menu")
+                        .occlude()
+                        .absolute()
+                        .left(px(menu.x))
+                        .top(px(menu.y))
+                        .w(px(214.0))
+                        .py_1()
+                        .rounded(px(6.0))
+                        .bg(rgb(PANEL))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .children(menu_items),
+                );
+            }
         }
 
         canvas_div
@@ -4806,7 +6031,7 @@ impl SaberApp {
                     .text_size(px(9.5))
                     .text_color(rgb(MUTED))
                     .child(
-                        "A add node · S select · C note · Shift+C area · W wire · Del delete · drag pins to connect · Ctrl+Z undo",
+                        "A add node · S select · C note · Shift+C area · W wire · Del delete · drag background to marquee · Alt/middle-drag pan · Ctrl+C/V/D · Ctrl+Z undo",
                     ),
             )
             .child(
@@ -5442,9 +6667,161 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_wire_inspector(
+        &self,
+        graph: &GraphState,
+        wire: &saber_core::canvas::CanvasWire,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let source_label = graph
+            .graph
+            .node(&wire.source_node_id)
+            .map(|node| {
+                let pin_label = node
+                    .pins
+                    .iter()
+                    .find(|pin| pin.id == wire.source_pin_id)
+                    .and_then(|pin| pin.label.clone())
+                    .unwrap_or_else(|| wire.source_pin_id.clone());
+                format!("{} · {}", node.title, pin_label)
+            })
+            .unwrap_or_else(|| wire.source_node_id.clone());
+        let target_label = graph
+            .graph
+            .node(&wire.target_node_id)
+            .map(|node| {
+                let pin_label = node
+                    .pins
+                    .iter()
+                    .find(|pin| pin.id == wire.target_pin_id)
+                    .and_then(|pin| pin.label.clone())
+                    .unwrap_or_else(|| wire.target_pin_id.clone());
+                format!("{} · {}", node.title, pin_label)
+            })
+            .unwrap_or_else(|| wire.target_node_id.clone());
+        let kind = match wire.kind {
+            PinKind::Exec => "exec",
+            PinKind::Data => "data",
+        };
+        let data_type = wire.data_type.clone().unwrap_or_else(|| "any".into());
+        let waypoint_count = wire.waypoints.len();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            div()
+                .text_size(px(15.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child("Wire")
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(format!("{} · {} · {}", wire.id, kind, data_type))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_2()
+                .text_size(px(11.0))
+                .text_color(rgb(0xc4ccda))
+                .child(format!("{source_label} → {target_label}"))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_2()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("STYLE")
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_1()
+                .flex()
+                .gap_1()
+                .child(self.small_button(
+                    format!("wire-style-curved-{}", wire.id),
+                    "Curved".into(),
+                    !wire.elbowed,
+                    cx,
+                    |app, _window, cx| app.set_selected_wire_style(false, cx),
+                ))
+                .child(self.small_button(
+                    format!("wire-style-orthogonal-{}", wire.id),
+                    "Orthogonal".into(),
+                    wire.elbowed,
+                    cx,
+                    |app, _window, cx| app.set_selected_wire_style(true, cx),
+                ))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_3()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child(format!("WAYPOINTS ({waypoint_count})"))
+                        .into_any_element(),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(rgb(MUTED))
+                        .child("Double-click a wire to add a waypoint; drag handles to move; double-click a handle to remove.")
+                        .into_any_element(),
+                )
+                .child(self.small_button(
+                    format!("wire-clear-waypoints-{}", wire.id),
+                    "Clear waypoints".into(),
+                    waypoint_count > 0,
+                    cx,
+                    |app, _window, cx| app.clear_selected_wire_waypoints(cx),
+                ))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_3()
+                .child(self.small_button(
+                    format!("wire-delete-{}", wire.id),
+                    "Delete wire".into(),
+                    false,
+                    cx,
+                    |app, _window, cx| app.delete_selected_wire(cx),
+                ))
+                .into_any_element(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows)
+            .into_any_element()
+    }
+
     fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let graph = self.active_graph();
-        let content = match graph.and_then(|graph| {
+        let selected_wire = graph.and_then(|graph| {
+            graph.selected_wire.as_deref().and_then(|id| {
+                graph
+                    .graph
+                    .wires
+                    .iter()
+                    .find(|wire| wire.id == id)
+                    .map(|wire| (graph, wire))
+            })
+        });
+        let content = if let Some((graph, comment)) = graph.and_then(|graph| {
             graph.selected_comment.as_deref().and_then(|id| {
                 graph
                     .graph
@@ -5454,8 +6831,11 @@ impl SaberApp {
                     .map(|comment| (graph, comment))
             })
         }) {
-            Some((graph, comment)) => self.render_comment_inspector(graph, comment, cx),
-            None => match graph.and_then(|graph| {
+            self.render_comment_inspector(graph, comment, cx)
+        } else if let Some((graph, wire)) = selected_wire {
+            self.render_wire_inspector(graph, wire, cx)
+        } else {
+            match graph.and_then(|graph| {
                 graph
                     .selected_node
                     .as_deref()
@@ -5485,6 +6865,72 @@ impl SaberApp {
                             .child(format!("{} · {}", node.id, kind))
                             .into_any_element(),
                     );
+                    if let Some(definition) = im_node_definition(node) {
+                        if let Some(script) = definition.0.clone() {
+                            let script_path = script.clone();
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .child(self.small_button(
+                                        format!("node-open-script-{node_id}"),
+                                        "Open Script in New Tab".into(),
+                                        false,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            app.open_file(&script_path, cx);
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        if let Some(graph_path) = definition.1.clone() {
+                            let graph_for_in_place = graph_path.clone();
+                            let node_id_for_place = node_id.clone();
+                            let title_for_place = node.title.clone();
+                            let graph_for_tab = graph_path.clone();
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(self.small_button(
+                                        format!("node-edit-graph-{node_id}"),
+                                        "Edit Graph In Place".into(),
+                                        true,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            app.open_graph_in_place(
+                                                graph_for_in_place.clone(),
+                                                Some(node_id_for_place.clone()),
+                                                Some(title_for_place.clone()),
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .child(self.small_button(
+                                        format!("node-open-graph-{node_id}"),
+                                        "Open Graph in New Tab".into(),
+                                        false,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            if let Some(resolved) =
+                                                app.resolve_graph_path(&graph_for_tab)
+                                            {
+                                                app.open_file(&resolved, cx);
+                                            } else {
+                                                app.status = format!(
+                                                    "Graph file '{}' is not in the project",
+                                                    graph_for_tab
+                                                );
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
 
                     if node.title == "literal" {
                         rows.push(
@@ -6211,7 +7657,7 @@ impl SaberApp {
                             .into_any_element()
                     }
                 }
-            },
+            }
         };
 
         div()
@@ -7131,7 +8577,7 @@ impl Render for SaberApp {
             if let Some(active_index) = self.active_tab {
                 if let Some(tab) = self.tabs.get(active_index) {
                     match &tab.body {
-                        TabBody::Graph(graph) => self.render_canvas(graph, cx),
+                        TabBody::Graph(graph) => self.render_graph_tab(graph, cx),
                         TabBody::Text(text) => self.render_text_editor(tab, text, cx),
                     }
                 } else {
@@ -7272,6 +8718,18 @@ mod tests {
             let focus = app.read(cx).focus_handle.clone();
             window.focus(&focus, cx);
         });
+    }
+    fn screen_point(
+        app: &gpui::Entity<SaberApp>,
+        cx: &mut gpui::VisualTestContext,
+        world: Vec2,
+    ) -> Point<Pixels> {
+        app.update(cx, |app, _cx| {
+            let origin = app.canvas_origin.get();
+            let graph = app.active_graph().expect("active graph");
+            let screen = graph.viewport.world_to_screen(world);
+            point(px(origin.x + screen.x), px(origin.y + screen.y))
+        })
     }
 
     #[gpui::test]
@@ -7940,6 +9398,428 @@ mod tests {
             );
         });
 
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    async fn canvas_marquee_selection_adds_shift_and_click_deselects(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        let (first_id, second_id) = app.update(cx, |app, cx| {
+            let graph = app.active_graph_mut().unwrap();
+            graph.graph.comments.clear();
+            graph.graph.wires.clear();
+            let ids: Vec<String> = graph
+                .graph
+                .nodes
+                .iter()
+                .map(|node| node.id.clone())
+                .collect();
+            for (index, node) in graph.graph.nodes.iter_mut().enumerate() {
+                if index == 0 {
+                    node.x = 100.0;
+                    node.y = 100.0;
+                    node.width = 180.0;
+                    node.height = 100.0;
+                } else if index == 1 {
+                    node.x = 420.0;
+                    node.y = 100.0;
+                    node.width = 180.0;
+                    node.height = 100.0;
+                } else {
+                    node.x = 5000.0;
+                    node.y = 5000.0;
+                }
+            }
+            graph.clear_selection();
+            cx.notify();
+            (ids[0].clone(), ids[1].clone())
+        });
+        cx.run_until_parked();
+
+        let start = screen_point(&app, cx, Vec2::new(40.0, 40.0));
+        let end = screen_point(&app, cx, Vec2::new(350.0, 260.0));
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert!(graph.selected_nodes.contains(&first_id));
+            assert!(!graph.selected_nodes.contains(&second_id));
+        });
+
+        // Tiny background drag behaves like click-to-deselect.
+        let empty = screen_point(&app, cx, Vec2::new(60.0, 320.0));
+        cx.simulate_mouse_down(empty, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(empty, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(app.active_graph().unwrap().selected_nodes.is_empty());
+        });
+
+        // Shift marquee adds to existing selection.
+        app.update(cx, |app, cx| {
+            let graph = app.active_graph_mut().unwrap();
+            graph.select_only_node(&second_id);
+            cx.notify();
+        });
+        let start = screen_point(&app, cx, Vec2::new(40.0, 40.0));
+        let end = screen_point(&app, cx, Vec2::new(350.0, 260.0));
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.simulate_mouse_move(start, None, shift);
+        cx.simulate_mouse_down(start, MouseButton::Left, shift);
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), shift);
+        cx.simulate_mouse_up(end, MouseButton::Left, shift);
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert!(graph.selected_nodes.contains(&first_id));
+            assert!(graph.selected_nodes.contains(&second_id));
+        });
+    }
+
+    #[gpui::test]
+    async fn canvas_clipboard_copy_paste_cut_and_duplicate_undo(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        let base_count = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+        cx.simulate_keystrokes("s");
+        cx.simulate_input("source");
+        cx.simulate_keystrokes("enter");
+        let original_id = app.read_with(cx, |app, _| {
+            app.active_graph().unwrap().selected_node.clone().unwrap()
+        });
+        let original_pos = app.read_with(cx, |app, _| {
+            let node = app
+                .active_graph()
+                .unwrap()
+                .graph
+                .node(&original_id)
+                .unwrap();
+            (node.x, node.y)
+        });
+
+        cx.simulate_keystrokes("ctrl-c");
+        cx.simulate_keystrokes("ctrl-v");
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.nodes.len(), base_count + 1);
+            let pasted_id = graph.selected_node.clone().unwrap();
+            assert_ne!(pasted_id, original_id);
+            let pasted = graph.graph.node(&pasted_id).unwrap();
+            assert_eq!(pasted.x, original_pos.0 + 32.0);
+            assert_eq!(pasted.y, original_pos.1 + 32.0);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.active_graph().unwrap().graph.nodes.len(), base_count);
+        });
+
+        // Duplicate works on the current selection and is undoable.
+        app.update(cx, |app, cx| {
+            app.active_graph_mut()
+                .unwrap()
+                .select_only_node(&original_id);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-d");
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.nodes.len(), base_count + 1);
+            let duplicate_id = graph.selected_node.clone().unwrap();
+            let duplicate = graph.graph.node(&duplicate_id).unwrap();
+            assert_eq!(duplicate.x, original_pos.0 + 32.0);
+            assert_eq!(duplicate.y, original_pos.1 + 32.0);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.active_graph().unwrap().graph.nodes.len(), base_count);
+        });
+
+        // Cut removes the node but leaves it on the clipboard for paste.
+        app.update(cx, |app, cx| {
+            app.active_graph_mut()
+                .unwrap()
+                .select_only_node(&original_id);
+            cx.notify();
+        });
+        cx.simulate_keystrokes("ctrl-x");
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.nodes.len(), base_count - 1);
+            assert!(graph.graph.node(&original_id).is_none());
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.nodes.len(), base_count);
+            let pasted_id = graph.selected_node.clone().unwrap();
+            assert_ne!(pasted_id, original_id);
+        });
+    }
+
+    #[gpui::test]
+    async fn canvas_wire_waypoints_style_and_delete(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        let (wire_id, wire_point, initial_wires) = app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            let wire = graph.graph.wires.first().unwrap().clone();
+            let points = sample_wire_polyline(&graph.graph, &wire);
+            let point = points[points.len() / 2];
+            (wire.id.clone(), point, graph.graph.wires.len())
+        });
+        app.update(cx, |app, cx| {
+            app.add_wire_waypoint_at(&wire_id, wire_point, cx);
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.selected_wire.as_deref(), Some(wire_id.as_str()));
+            let wire = graph
+                .graph
+                .wires
+                .iter()
+                .find(|wire| wire.id == wire_id)
+                .unwrap();
+            assert_eq!(wire.waypoints.len(), 1);
+            let waypoint = wire.waypoints[0];
+            let distance =
+                ((waypoint.x - wire_point.x).powi(2) + (waypoint.y - wire_point.y).powi(2)).sqrt();
+            assert!(
+                distance < 40.0,
+                "waypoint should project near wire, got {distance}"
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.set_selected_wire_style(true, cx);
+        });
+        app.read_with(cx, |app, _| {
+            let wire = app
+                .active_graph()
+                .unwrap()
+                .graph
+                .wires
+                .iter()
+                .find(|wire| wire.id == wire_id)
+                .unwrap();
+            assert!(wire.elbowed);
+        });
+        app.update(cx, |app, cx| {
+            app.set_selected_wire_style(false, cx);
+            app.remove_wire_waypoint(&wire_id, 0, cx);
+        });
+        app.read_with(cx, |app, _| {
+            let wire = app
+                .active_graph()
+                .unwrap()
+                .graph
+                .wires
+                .iter()
+                .find(|wire| wire.id == wire_id)
+                .unwrap();
+            assert!(!wire.elbowed);
+            assert!(wire.waypoints.is_empty());
+        });
+        app.update(cx, |app, cx| {
+            app.add_wire_waypoint_at(&wire_id, wire_point, cx);
+            app.clear_selected_wire_waypoints(cx);
+        });
+        app.read_with(cx, |app, _| {
+            let wire = app
+                .active_graph()
+                .unwrap()
+                .graph
+                .wires
+                .iter()
+                .find(|wire| wire.id == wire_id)
+                .unwrap();
+            assert!(wire.waypoints.is_empty());
+        });
+        app.update(cx, |app, cx| {
+            app.delete_selected_wire(cx);
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.wires.len(), initial_wires - 1);
+            assert!(graph.selected_wire.is_none());
+            assert!(!graph.graph.wires.iter().any(|wire| wire.id == wire_id));
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.active_graph().unwrap().graph.wires.len(), initial_wires);
+        });
+    }
+
+    #[gpui::test]
+    async fn canvas_node_context_menu_duplicate_and_delete(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        let (node_id, center, base_count) = app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            let node = graph.graph.nodes.first().unwrap().clone();
+            (
+                node.id.clone(),
+                Vec2::new(node.x + node.width / 2.0, node.y + node.height / 2.0),
+                graph.graph.nodes.len(),
+            )
+        });
+        cx.run_until_parked();
+        let point = screen_point(&app, cx, center);
+        cx.simulate_mouse_move(point, None, Modifiers::default());
+        cx.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let menu = app.context_menu.as_ref().expect("context menu open");
+            assert_eq!(menu.node_id, node_id);
+            assert!(
+                app.active_graph()
+                    .unwrap()
+                    .selected_nodes
+                    .contains(&node_id)
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.context_menu_duplicate(cx);
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.nodes.len(), base_count + 1);
+            assert!(graph.selected_node.is_some());
+            assert!(app.context_menu.is_none());
+        });
+        let duplicate_id = app.read_with(cx, |app, _| {
+            app.active_graph().unwrap().selected_node.clone().unwrap()
+        });
+        app.update(cx, |app, cx| {
+            app.open_node_context_menu(duplicate_id.clone(), Vec2::new(40.0, 40.0), cx);
+            app.context_menu_delete(cx);
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(graph.graph.nodes.len(), base_count);
+            assert!(graph.graph.node(&duplicate_id).is_none());
+            assert!(app.context_menu.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn nested_graph_overlay_opens_edits_undoes_saves_back_and_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let unique = format!(
+            "saber-overlay-test-{}-{}",
+            std::process::id(),
+            ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let temp_root = std::path::Path::new("/tmp/opencode").join(unique);
+        let _ = std::fs::remove_dir_all(&temp_root);
+        copy_dir_all(std::path::Path::new(&fixture_root()), &temp_root).unwrap();
+        let temp_root_string = temp_root.to_string_lossy().to_string();
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        app.update(cx, |app, cx| {
+            app.load_project_root(&temp_root_string).unwrap();
+            app.tabs.clear();
+            app.active_tab = None;
+            app.open_file("reference.excalidraw", cx);
+            app.open_graph_in_place(
+                "branch.excalidraw".into(),
+                Some("node-inner".into()),
+                Some("inner".into()),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let (root_node_count, overlay_node_count) = app.read_with(cx, |app, _| {
+            let root = app.active_root_graph().unwrap();
+            assert_eq!(root.path, "reference.excalidraw");
+            assert_eq!(root.overlays.len(), 1);
+            assert_eq!(root.overlays[0].path, "branch.excalidraw");
+            assert_eq!(root.overlays[0].overlay_node_name.as_deref(), Some("inner"));
+            assert_eq!(app.active_graph().unwrap().path, "branch.excalidraw");
+            (root.graph.nodes.len(), root.overlays[0].graph.nodes.len())
+        });
+
+        // Authoring shortcuts target the active overlay, with its own history.
+        cx.simulate_keystrokes("a");
+        cx.simulate_input("literal");
+        cx.simulate_keystrokes("enter");
+        app.read_with(cx, |app, _| {
+            let root = app.active_root_graph().unwrap();
+            assert_eq!(root.graph.nodes.len(), root_node_count);
+            let overlay = app.active_graph().unwrap();
+            assert_eq!(overlay.graph.nodes.len(), overlay_node_count + 1);
+            assert!(overlay.any_dirty());
+            assert!(root.overlays[0].history.can_undo());
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.active_graph().unwrap().graph.nodes.len(),
+                overlay_node_count
+            );
+        });
+        cx.simulate_keystrokes("ctrl-shift-z");
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.active_graph().unwrap().graph.nodes.len(),
+                overlay_node_count + 1
+            );
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let root = app.active_root_graph().unwrap();
+            assert!(!root.overlays[0].any_dirty());
+            assert!(!app.active_tab().unwrap().is_dirty());
+        });
+        let saved = std::fs::read_to_string(temp_root.join("branch.excalidraw")).unwrap();
+        assert!(saved.contains("literal"));
+
+        // Nested overlay stack: branch -> reference, then back/close navigation.
+        app.update(cx, |app, cx| {
+            app.open_graph_in_place(
+                "reference.excalidraw".into(),
+                Some("node-deep".into()),
+                Some("deep".into()),
+                cx,
+            );
+        });
+        app.read_with(cx, |app, _| {
+            let root = app.active_root_graph().unwrap();
+            assert_eq!(root.overlays.len(), 2);
+            assert_eq!(app.active_graph().unwrap().path, "reference.excalidraw");
+            assert_eq!(
+                app.active_graph().unwrap().overlay_node_name.as_deref(),
+                Some("deep")
+            );
+        });
+        app.update(cx, |app, cx| {
+            app.overlay_back(cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.active_root_graph().unwrap().overlays.len(), 1);
+            assert_eq!(app.active_graph().unwrap().path, "branch.excalidraw");
+        });
+        app.update(cx, |app, cx| {
+            app.overlay_crumb_to(0, cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.active_root_graph().unwrap().overlays.len(), 1);
+        });
+        app.update(cx, |app, cx| {
+            app.overlay_close_all(cx);
+        });
+        app.read_with(cx, |app, _| {
+            let root = app.active_root_graph().unwrap();
+            assert!(root.overlays.is_empty());
+            assert_eq!(app.active_graph().unwrap().path, "reference.excalidraw");
+        });
         let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
