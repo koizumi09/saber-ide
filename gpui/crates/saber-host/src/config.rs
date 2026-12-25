@@ -4,6 +4,7 @@
 //! stores equivalent app-level settings in a single JSON file inside the
 //! platform config directory (`$XDG_CONFIG_HOME/saber-ide/config.json` on Linux).
 
+use crate::opencode::OpenCodeConnection;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
@@ -27,6 +28,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode: Option<OpenCodeConnection>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +46,31 @@ impl AppConfig {
         if self.theme.trim().is_empty() {
             self.theme = "dark".into();
         }
+        if let Some(connection) = self.opencode.as_mut() {
+            normalize_opencode_connection(connection);
+        }
+    }
+
+    /// Effective OpenCode connection settings, with the same defaults as the
+    /// Tauri settings view: executable `opencode`, blank server URL/password.
+    pub fn opencode_connection(&self) -> OpenCodeConnection {
+        let mut connection = self.opencode.clone().unwrap_or_default();
+        normalize_opencode_connection(&mut connection);
+        connection
+    }
+
+    pub fn set_opencode_connection(&mut self, executable: &str, server_url: &str, password: &str) {
+        let mut connection = OpenCodeConnection {
+            executable: Some(executable.to_string()),
+            server_url: Some(server_url.to_string()),
+            password: Some(password.to_string()),
+        };
+        normalize_opencode_connection(&mut connection);
+        self.opencode = Some(connection);
+    }
+
+    pub fn clear_opencode_connection(&mut self) {
+        self.opencode = None;
     }
 
     pub fn add_recent_project(&mut self, root: &str) {
@@ -65,6 +93,29 @@ impl AppConfig {
         self.recent_projects.clear();
         self.last_project = None;
     }
+}
+
+pub fn normalize_opencode_connection(connection: &mut OpenCodeConnection) {
+    let executable = connection
+        .executable
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    connection.executable = Some(if executable.is_empty() {
+        "opencode".into()
+    } else {
+        executable
+    });
+    let server_url = connection
+        .server_url
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    connection.server_url = Some(server_url);
+    let password = connection.password.as_deref().unwrap_or("").to_string();
+    connection.password = Some(password);
 }
 
 pub fn normalize_recent_projects(input: &[String]) -> Vec<String> {
@@ -217,5 +268,46 @@ mod tests {
         assert!(json.get("recentProjects").is_some());
         assert!(json.get("lastProject").is_some());
         assert_eq!(json["edgeStyle"], "curved");
+    }
+    #[test]
+    fn opencode_connection_defaults_normalizes_and_roundtrips() {
+        let mut config = AppConfig::default();
+        config.normalize();
+        let defaults = config.opencode_connection();
+        assert_eq!(defaults.executable.as_deref(), Some("opencode"));
+        assert_eq!(defaults.server_url.as_deref(), Some(""));
+        assert_eq!(defaults.password.as_deref(), Some(""));
+
+        config.set_opencode_connection(
+            "  /usr/bin/opencode  ",
+            " http://localhost:4096 ",
+            " secret ",
+        );
+        let connection = config.opencode_connection();
+        assert_eq!(connection.executable.as_deref(), Some("/usr/bin/opencode"));
+        assert_eq!(
+            connection.server_url.as_deref(),
+            Some("http://localhost:4096")
+        );
+        assert_eq!(connection.password.as_deref(), Some(" secret "));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        save_config_to(&path, &config).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"opencode\""));
+        assert!(raw.contains("\"serverUrl\""));
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.opencode_connection(), connection);
+
+        let mut blank = AppConfig::default();
+        blank.set_opencode_connection("   ", "", "");
+        let normalized = blank.opencode_connection();
+        assert_eq!(normalized.executable.as_deref(), Some("opencode"));
+        assert_eq!(normalized.server_url.as_deref(), Some(""));
+        assert_eq!(normalized.password.as_deref(), Some(""));
+
+        blank.clear_opencode_connection();
+        assert!(blank.opencode.is_none());
     }
 }
