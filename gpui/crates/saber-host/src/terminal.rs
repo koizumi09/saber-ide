@@ -168,6 +168,21 @@ fn terminal_path(shim_dir: &Path) -> Result<std::ffi::OsString, String> {
     if let Some(existing) = env::var_os("PATH") {
         paths.extend(env::split_paths(&existing));
     }
+    // GUI launches can inherit a minimal PATH; keep standard system locations
+    // available so shell rc files and tools like fish/dbus-* resolve.
+    for directory in [
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/local/sbin",
+        "/usr/sbin",
+        "/sbin",
+    ] {
+        let candidate = PathBuf::from(directory);
+        if candidate.is_dir() && !paths.iter().any(|existing| existing == &candidate) {
+            paths.push(candidate);
+        }
+    }
     env::join_paths(paths).map_err(|error| format!("cannot build terminal PATH: {error}"))
 }
 
@@ -183,7 +198,7 @@ fn default_shell() -> String {
 fn default_shell() -> String {
     if let Ok(shell) = env::var("SHELL") {
         let trimmed = shell.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
             return trimmed.to_string();
         }
     }
@@ -277,17 +292,75 @@ impl TerminalManager {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(default_shell);
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(clamp_size(cols, rows))
-            .map_err(|error| format!("cannot create terminal: {error}"))?;
-
         let mut command = CommandBuilder::new(&shell);
+        // Embedded terminals should not fail because an interactive rc file
+        // re-execs another shell (for example `exec fish`) that needs a richer
+        // terminal query response than the GPUI renderer provides.
+        let shell_name = Path::new(&shell)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        if shell_name == "bash" {
+            command.arg("--norc");
+            command.arg("--noprofile");
+        }
         command.cwd(&root_path);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("SABER_IDE", "1");
         command.env("PATH", path);
+        self.spawn_prepared(root_path, cols, rows, emitter, command, shell)
+    }
+
+    /// Open a terminal session that runs one command directly (used by Run),
+    /// avoiding interactive shell rc files and input races.
+    pub fn open_with_command(
+        &self,
+        root: &str,
+        cols: u16,
+        rows: u16,
+        emitter: TerminalEmitter,
+        command_line: &str,
+    ) -> Result<TerminalOpenResult, String> {
+        let root_path = fs::canonicalize(root)
+            .map_err(|error| format!("cannot open project '{root}': {error}"))?;
+        if !root_path.is_dir() {
+            return Err(format!(
+                "project path is not a directory: {}",
+                root_path.display()
+            ));
+        }
+        let shim_dir = write_saber_shim()?;
+        let path = terminal_path(&shim_dir)?;
+        let shell = if Path::new("/bin/sh").is_file() {
+            "/bin/sh".to_string()
+        } else {
+            default_shell()
+        };
+        let mut command = CommandBuilder::new(&shell);
+        command.arg("-c");
+        command.arg(command_line);
+        command.cwd(&root_path);
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        command.env("SABER_IDE", "1");
+        command.env("PATH", path);
+        self.spawn_prepared(root_path, cols, rows, emitter, command, shell)
+    }
+
+    fn spawn_prepared(
+        &self,
+        root_path: PathBuf,
+        cols: u16,
+        rows: u16,
+        emitter: TerminalEmitter,
+        command: CommandBuilder,
+        shell: String,
+    ) -> Result<TerminalOpenResult, String> {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(clamp_size(cols, rows))
+            .map_err(|error| format!("cannot create terminal: {error}"))?;
 
         let mut child = pair
             .slave
@@ -463,6 +536,17 @@ mod tests {
     }
 
     #[test]
+    fn terminal_path_includes_system_directories() {
+        let path = terminal_path(Path::new("/tmp/saber-shim")).unwrap();
+        let entries: Vec<String> = env::split_paths(&path)
+            .map(|entry| entry.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries[0], "/tmp/saber-shim");
+        assert!(entries.iter().any(|entry| entry == "/usr/bin"));
+        assert!(entries.iter().any(|entry| entry == "/bin"));
+    }
+
+    #[test]
     fn clamps_terminal_dimensions() {
         let tiny = clamp_size(0, 0);
         assert_eq!((tiny.cols, tiny.rows), (MIN_COLS, MIN_ROWS));
@@ -537,6 +621,52 @@ mod tests {
             "output was: {output:?}"
         );
         assert_eq!(exit_code, Some(7));
+        manager.close(&opened.session_id).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_one_shot_command_through_a_pty() {
+        let manager = TerminalManager::default();
+        let root = temp_dir("command");
+        let (sender, receiver) = mpsc::channel::<TerminalEvent>();
+        let emitter: TerminalEmitter = Arc::new(move |event| {
+            let _ = sender.send(event);
+        });
+        let opened = manager
+            .open_with_command(
+                root.to_string_lossy().as_ref(),
+                100,
+                24,
+                emitter,
+                "printf 'one-shot-%s\\n' ok; exit 5",
+            )
+            .unwrap();
+        let mut output = String::new();
+        let mut exit_code = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && exit_code.is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let Ok(event) = receiver.recv_timeout(remaining) else {
+                break;
+            };
+            match event {
+                TerminalEvent::Output { session_id, data } if session_id == opened.session_id => {
+                    output.push_str(&data);
+                }
+                TerminalEvent::Exit {
+                    session_id,
+                    exit_code: code,
+                    ..
+                } if session_id == opened.session_id => {
+                    exit_code = code;
+                }
+                _ => {}
+            }
+        }
+        assert!(output.contains("one-shot-ok"), "output was: {output:?}");
+        assert_eq!(exit_code, Some(5));
         manager.close(&opened.session_id).unwrap();
         let _ = fs::remove_dir_all(&root);
     }

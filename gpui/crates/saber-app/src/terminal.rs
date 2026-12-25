@@ -141,19 +141,24 @@ impl TerminalDock {
         title: String,
         initial_command: Option<&str>,
     ) -> Result<usize, String> {
-        let opened = self
-            .manager
-            .open(root, self.last_cols, self.last_rows, self.emitter())?;
-        let mut tab = TerminalTab::new(
+        let opened = match initial_command {
+            Some(command) => self.manager.open_with_command(
+                root,
+                self.last_cols,
+                self.last_rows,
+                self.emitter(),
+                command,
+            )?,
+            None => self
+                .manager
+                .open(root, self.last_cols, self.last_rows, self.emitter())?,
+        };
+        let tab = TerminalTab::new(
             title,
             opened.session_id.clone(),
             self.last_cols,
             self.last_rows,
         );
-        if let Some(command) = initial_command {
-            let _ = self.manager.write(&opened.session_id, command);
-            tab.scroll_offset = 0;
-        }
         self.tabs.push(tab);
         let index = self.tabs.len() - 1;
         self.active = Some(index);
@@ -681,7 +686,7 @@ impl SaberApp {
         cx: &mut Context<Self>,
     ) {
         let title = format!("Run {path}");
-        let command = format!("saber run {}\r", shell_quote(&path));
+        let command = format!("saber run {}", shell_quote(&path));
         match self.terminal.open_session(&root, title, Some(&command)) {
             Ok(_) => {
                 self.status = format!("Running {path} in terminal");
