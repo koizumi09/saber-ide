@@ -21,13 +21,19 @@ use saber_core::comments::{
     COMMENT_BACKGROUND_COLORS, COMMENT_STROKE_COLORS, comment_background_color,
     comment_stroke_color,
 };
+use saber_core::diagnostics::parse_check_report_diagnostics;
 use saber_core::excalidraw::{import_excalidraw_graph, serialize_canvas_graph};
+use saber_core::graph_file::{
+    CreateGraphInput, prepare_new_graph, prepare_new_text_file, renamed_relative_path,
+    validate_new_graph_input, validate_new_text_file, validate_rename_file,
+};
 use saber_core::graph_signals::parse_graph_signals_detailed;
 use saber_core::graph_vars::parse_graph_vars_detailed;
 use saber_core::history::SnapshotHistory;
 use saber_core::keybindings::default_keybindings;
 use saber_core::model::{
-    FileEntry, FileKind, NodeDefinition, ProjectModel, Severity, WorkspaceFiles,
+    FileEntry, FileKind, NodeDefinition, NodeTestSuite, ProjectModel, Severity, TestCase,
+    WorkspaceFiles,
 };
 use saber_core::navigation::{DirectionKey, find_directional_node};
 use saber_core::node_edit::{
@@ -37,6 +43,8 @@ use saber_core::node_edit::{
     sync_callable_reference, sync_variable_node, update_literal_value,
 };
 use saber_core::order::default_node_order;
+use saber_core::scaffold::prepare_simple_node;
+use saber_core::tests_file::{tests_path_for_catalog, update_tests_json};
 use saber_core::validation::{
     CanvasGraphVarsContext, SeverityMaps, severity_map_for_graph, validate_canvas_graph,
 };
@@ -45,10 +53,12 @@ use saber_core::wiring::{
 };
 use saber_host::config::{AppConfig, EdgeStyle, config_path, load_config, save_config};
 use saber_host::workspace::{
-    BackendStatus, backend_status, read_text_file, scan_workspace, write_text_file,
+    BackendStatus, TestRunResult, backend_status, create_new_text_file, delete_file,
+    python_node_docstring, read_text_file, rename_file, run_node_tests, rust_node_docstring,
+    scan_workspace, write_text_file,
 };
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -132,6 +142,18 @@ enum DragState {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DocstringState {
+    Loading,
+    Loaded(Option<String>),
+}
+
+#[derive(Clone, Debug)]
+enum NodeTestRunState {
+    Running,
+    Done(Result<TestRunResult, String>),
+}
+
 struct GraphState {
     path: String,
     graph: CanvasGraph,
@@ -147,6 +169,8 @@ struct GraphState {
     dirty: bool,
     diagnostics: Vec<CanvasDiagnostic>,
     base_diagnostics: Vec<CanvasDiagnostic>,
+    check_diagnostics: Vec<CanvasDiagnostic>,
+    docstrings: HashMap<String, DocstringState>,
     variables: Vec<saber_core::model::GraphVariableDef>,
     variables_loaded: bool,
     signals: Vec<saber_core::model::GraphSignalDef>,
@@ -268,6 +292,7 @@ struct ProjectState {
 enum PendingAction {
     CloseTab(String),
     OpenProject(String),
+    DeleteFile(String),
 }
 
 enum Modal {
@@ -283,6 +308,31 @@ enum Modal {
         parent: TextField,
         name: TextField,
         focus_name: bool,
+        error: Option<String>,
+    },
+    NewGraph {
+        name: TextField,
+        file_name: TextField,
+        directory: TextField,
+        focus: u8,
+        file_name_touched: bool,
+        error: Option<String>,
+    },
+    NewTextFile {
+        file_name: TextField,
+        directory: TextField,
+        focus: u8,
+        error: Option<String>,
+    },
+    NewScript {
+        name: TextField,
+        directory: TextField,
+        focus: u8,
+        error: Option<String>,
+    },
+    RenameFile {
+        path: String,
+        name: TextField,
         error: Option<String>,
     },
     Settings,
@@ -321,6 +371,8 @@ pub struct SaberApp {
     diagnostics_open: bool,
     modal: Option<Modal>,
     job_running: bool,
+    node_test_runs: HashMap<String, NodeTestRunState>,
+    sidebar_file_menu: Option<String>,
 }
 
 fn fixture_root() -> String {
@@ -527,6 +579,7 @@ fn recompute_graph_diagnostics(
     path: &str,
     graph: &CanvasGraph,
     base: &[CanvasDiagnostic],
+    check: &[CanvasDiagnostic],
     variables: &[saber_core::model::GraphVariableDef],
     variables_loaded: bool,
     signals: &[saber_core::model::GraphSignalDef],
@@ -545,7 +598,290 @@ fn recompute_graph_diagnostics(
         Some(path),
         Some(&context),
     ));
+    diagnostics.extend(check.to_vec());
     diagnostics
+}
+
+fn docstring_key(definition: &NodeDefinition) -> Option<String> {
+    if definition.kind != saber_core::model::NodeKind::Script {
+        return None;
+    }
+    let language = definition.language.as_deref()?;
+    if language != "python" && language != "rust" {
+        return None;
+    }
+    let script = definition.script.as_deref()?.trim();
+    if script.is_empty() {
+        return None;
+    }
+    Some(format!("{language}:{script}:{}", definition.name))
+}
+
+fn node_test_key(definition: &NodeDefinition) -> Option<String> {
+    let catalog_path = definition.catalog_path.as_deref()?;
+    Some(format!("{catalog_path}::{}", definition.name))
+}
+
+fn find_test_suite<'a>(
+    model: &'a ProjectModel,
+    definition: &NodeDefinition,
+) -> Option<&'a NodeTestSuite> {
+    let catalog_path = definition.catalog_path.as_deref()?;
+    let tests_path = tests_path_for_catalog(catalog_path);
+    model.test_suites.iter().find(|suite| {
+        suite.node_name == definition.name
+            && (suite.tests_path == tests_path || suite.catalog_path == catalog_path)
+    })
+}
+
+fn default_test_value(ty: &str) -> serde_json::Value {
+    match ty.trim().to_ascii_lowercase().as_str() {
+        "int" | "int64" | "i64" | "u64" | "i32" | "u32" => serde_json::json!(0),
+        "float" | "float64" | "f64" | "f32" | "double" => serde_json::json!(0.0),
+        "bool" | "boolean" => serde_json::json!(false),
+        "string" | "str" | "text" => serde_json::json!(""),
+        _ => serde_json::Value::Null,
+    }
+}
+
+fn default_test_case(definition: &NodeDefinition, index: usize) -> TestCase {
+    let mut inputs = serde_json::Map::new();
+    for pin in &definition.inputs {
+        inputs.insert(pin.name.clone(), default_test_value(&pin.data_type));
+    }
+    let mut outputs = serde_json::Map::new();
+    for pin in &definition.outputs {
+        outputs.insert(pin.name.clone(), default_test_value(&pin.data_type));
+    }
+    TestCase {
+        name: format!("case {}", index + 1),
+        inputs,
+        outputs: Some(outputs),
+        raises: None,
+        error: None,
+    }
+}
+
+fn summarize_test_case(case: &TestCase) -> String {
+    let mut parts = Vec::new();
+    if !case.inputs.is_empty() {
+        parts.push(format!(
+            "in {}",
+            serde_json::to_string(&case.inputs).unwrap_or_default()
+        ));
+    } else {
+        parts.push("in {}".into());
+    }
+    if let Some(outputs) = &case.outputs {
+        parts.push(format!(
+            "out {}",
+            serde_json::to_string(outputs).unwrap_or_default()
+        ));
+    } else if let Some(raises) = &case.raises {
+        let mut text = String::from("raises");
+        if let Some(kind) = &raises.raise_type {
+            text.push(' ');
+            text.push_str(kind);
+        }
+        if let Some(message) = &raises.message_contains {
+            text.push_str(&format!(" containing '{message}'"));
+        }
+        parts.push(text);
+    } else if let Some(error) = &case.error {
+        parts.push(match &error.message_contains {
+            Some(message) => format!("error containing '{message}'"),
+            None => "error".into(),
+        });
+    }
+    format!("{} · {}", case.name, parts.join(" · "))
+}
+
+fn format_node_tests_result(result: Result<TestRunResult, String>) -> (bool, Vec<String>) {
+    match result {
+        Err(error) => (false, vec![format!("Node tests error: {error}")]),
+        Ok(result) => {
+            let mut lines = Vec::new();
+            if let Some(message) = &result.message {
+                lines.push(message.clone());
+            }
+            if let Some(report) = &result.report {
+                if let Some(errors) = report.get("errors").and_then(|value| value.as_array()) {
+                    for error in errors {
+                        let text = error
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| {
+                                error
+                                    .get("message")
+                                    .and_then(|value| value.as_str())
+                                    .map(str::to_string)
+                            })
+                            .unwrap_or_else(|| error.to_string());
+                        lines.push(format!("error: {text}"));
+                    }
+                }
+                if let Some(nodes) = report.get("nodes").and_then(|value| value.as_array()) {
+                    for suite in nodes {
+                        let node = suite
+                            .get("node")
+                            .or_else(|| suite.get("nodeName"))
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("?");
+                        let status = suite
+                            .get("status")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("?");
+                        let duration = suite
+                            .get("durationMs")
+                            .and_then(|value| value.as_f64())
+                            .unwrap_or(0.0);
+                        lines.push(format!("{node}: {status} ({duration:.1} ms)"));
+                        if let Some(message) = suite
+                            .get("message")
+                            .and_then(|value| value.as_str())
+                            .filter(|text| !text.is_empty())
+                        {
+                            lines.push(format!("  {message}"));
+                        }
+                        if let Some(cases) = suite.get("cases").and_then(|value| value.as_array()) {
+                            for test_case in cases {
+                                let name = test_case
+                                    .get("name")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("?");
+                                let status = test_case
+                                    .get("status")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("?");
+                                let message = test_case
+                                    .get("message")
+                                    .and_then(|value| value.as_str())
+                                    .filter(|text| !text.is_empty());
+                                match message {
+                                    Some(message) => {
+                                        lines.push(format!("  {status} {name}: {message}"))
+                                    }
+                                    None => lines.push(format!("  {status} {name}")),
+                                }
+                            }
+                        }
+                    }
+                }
+                if lines.is_empty() {
+                    if let Ok(pretty) = serde_json::to_string_pretty(report) {
+                        lines.extend(pretty.lines().map(str::to_string));
+                    }
+                }
+            }
+            if !result.stderr.trim().is_empty() {
+                lines.push("--- stderr ---".into());
+                lines.extend(result.stderr.lines().map(str::to_string));
+            }
+            if !result.stdout.trim().is_empty() {
+                lines.push("--- stdout ---".into());
+                lines.extend(result.stdout.lines().map(str::to_string));
+            }
+            if lines.is_empty() {
+                lines.push(if result.ok {
+                    "Node tests passed.".into()
+                } else {
+                    format!("Node tests failed (exit code {:?})", result.exit_code)
+                });
+            }
+            (result.ok, lines)
+        }
+    }
+}
+
+fn edit_field_key(
+    field: &mut TextField,
+    key: &str,
+    key_char: Option<&str>,
+    ctrl: bool,
+    alt: bool,
+) -> bool {
+    match key {
+        "backspace" => {
+            field.backspace();
+            true
+        }
+        "delete" => {
+            field.delete();
+            true
+        }
+        "left" => {
+            field.left();
+            false
+        }
+        "right" => {
+            field.right();
+            false
+        }
+        "home" => {
+            field.home();
+            false
+        }
+        "end" => {
+            field.end();
+            false
+        }
+        _ => {
+            if let Some(text) = key_char {
+                if !ctrl && !alt && !text.is_empty() {
+                    field.insert(text);
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+fn default_file_name_for_graph(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("{trimmed}.excalidraw")
+    }
+}
+
+/// Format a run trace JSONL stream into concise summary lines (pure helper for
+/// future Run trace UI; not wired into the terminal dock yet).
+#[allow(dead_code)]
+fn format_trace_summary(trace_jsonl: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in trace_jsonl.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            lines.push(trimmed.to_string());
+            continue;
+        };
+        let kind = value
+            .get("kind")
+            .and_then(|value| value.as_str())
+            .unwrap_or("event");
+        let node = value
+            .get("nodeName")
+            .or_else(|| value.get("node"))
+            .and_then(|value| value.as_str());
+        let event = value
+            .get("event")
+            .or_else(|| value.get("name"))
+            .and_then(|value| value.as_str());
+        let mut parts = vec![kind.to_string()];
+        if let Some(node) = node {
+            parts.push(node.to_string());
+        }
+        if let Some(event) = event {
+            parts.push(event.to_string());
+        }
+        lines.push(parts.join(" · "));
+    }
+    lines
 }
 
 impl SaberApp {
@@ -611,6 +947,8 @@ impl SaberApp {
             diagnostics_open: false,
             modal: None,
             job_running: false,
+            node_test_runs: HashMap::new(),
+            sidebar_file_menu: None,
         }
     }
 
@@ -633,7 +971,7 @@ impl SaberApp {
         });
         self.config.add_recent_project(&canonical_root);
         self.save_config_best_effort();
-        self.reload_all_graph_diagnostics();
+        self.reload_all_graph_diagnostics(true);
         Ok(())
     }
 
@@ -651,7 +989,7 @@ impl SaberApp {
             collapsed,
             selected_directory,
         });
-        self.reload_all_graph_diagnostics();
+        self.reload_all_graph_diagnostics(true);
         Ok(())
     }
 
@@ -669,15 +1007,20 @@ impl SaberApp {
         cx.notify();
     }
 
-    fn reload_all_graph_diagnostics(&mut self) {
+    fn reload_all_graph_diagnostics(&mut self, clear_checks: bool) {
         let project = self.project.as_ref().map(|project| &project.model);
         for tab in &mut self.tabs {
             if let TabBody::Graph(graph) = &mut tab.body {
+                if clear_checks {
+                    graph.check_diagnostics.clear();
+                    graph.docstrings.clear();
+                }
                 graph.diagnostics = recompute_graph_diagnostics(
                     project,
                     &graph.path,
                     &graph.graph,
                     &graph.base_diagnostics,
+                    &graph.check_diagnostics,
                     &graph.variables,
                     graph.variables_loaded,
                     &graph.signals,
@@ -785,7 +1128,10 @@ impl SaberApp {
             changed
         };
         if changed {
-            self.reload_all_graph_diagnostics();
+            if let Some(graph) = self.active_graph_mut() {
+                graph.check_diagnostics.clear();
+            }
+            self.reload_all_graph_diagnostics(false);
         }
         changed
     }
@@ -802,7 +1148,10 @@ impl SaberApp {
                 graph.sync_selection();
                 graph.dirty = graph.history.is_dirty();
             }
-            self.reload_all_graph_diagnostics();
+            if let Some(graph) = self.active_graph_mut() {
+                graph.check_diagnostics.clear();
+            }
+            self.reload_all_graph_diagnostics(false);
             self.status = "Undo".into();
         } else {
             self.status = "Nothing to undo".into();
@@ -822,7 +1171,10 @@ impl SaberApp {
                 graph.sync_selection();
                 graph.dirty = graph.history.is_dirty();
             }
-            self.reload_all_graph_diagnostics();
+            if let Some(graph) = self.active_graph_mut() {
+                graph.check_diagnostics.clear();
+            }
+            self.reload_all_graph_diagnostics(false);
             self.status = "Redo".into();
         } else {
             self.status = "Nothing to redo".into();
@@ -1264,6 +1616,8 @@ impl SaberApp {
                             dirty: false,
                             diagnostics: Vec::new(),
                             base_diagnostics: base,
+                            check_diagnostics: Vec::new(),
+                            docstrings: HashMap::new(),
                             variables: vars.variables,
                             variables_loaded: vars.loaded,
                             signals: signals.signals,
@@ -1274,6 +1628,7 @@ impl SaberApp {
                             path,
                             &graph_state.graph,
                             &graph_state.base_diagnostics,
+                            &graph_state.check_diagnostics,
                             &graph_state.variables,
                             graph_state.variables_loaded,
                             &graph_state.signals,
@@ -1469,20 +1824,100 @@ impl SaberApp {
         Some((root, path))
     }
 
+    fn apply_check_result(
+        &mut self,
+        path: &str,
+        result: &Result<saber_host::workspace::CheckGraphResult, String>,
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+            return;
+        };
+        let (report, message, ok, timed_out) = match result {
+            Ok(result) => (
+                result.report.clone(),
+                result.message.clone(),
+                result.ok,
+                result.timed_out,
+            ),
+            Err(error) => (None, Some(error.clone()), false, false),
+        };
+        let mut check_diagnostics = Vec::new();
+        {
+            let TabBody::Graph(graph) = &mut self.tabs[index].body else {
+                return;
+            };
+            if let Some(report) = &report {
+                check_diagnostics = parse_check_report_diagnostics(report, &graph.graph);
+            }
+            if check_diagnostics.is_empty() {
+                let fallback = match result {
+                    Err(error) => {
+                        Some(("check-error".to_string(), format!("Check failed: {error}")))
+                    }
+                    Ok(_) if timed_out => Some((
+                        "check-timeout".to_string(),
+                        "Graph check timed out.".to_string(),
+                    )),
+                    Ok(_) if !ok => Some((
+                        "check-error".to_string(),
+                        message
+                            .clone()
+                            .unwrap_or_else(|| "Graph check failed.".to_string()),
+                    )),
+                    _ => None,
+                };
+                if let Some((code, message)) = fallback {
+                    check_diagnostics.push(CanvasDiagnostic {
+                        code,
+                        message,
+                        severity: Severity::Error,
+                        element_id: None,
+                    });
+                }
+            }
+            graph.check_diagnostics = check_diagnostics;
+        }
+        let project = self.project.as_ref().map(|project| project.model.clone());
+        if let TabBody::Graph(graph) = &mut self.tabs[index].body {
+            graph.diagnostics = recompute_graph_diagnostics(
+                project.as_ref(),
+                &graph.path,
+                &graph.graph,
+                &graph.base_diagnostics,
+                &graph.check_diagnostics,
+                &graph.variables,
+                graph.variables_loaded,
+                &graph.signals,
+                graph.signals_loaded,
+            );
+        }
+    }
+
     fn start_check(&mut self, cx: &mut Context<Self>) {
         let Some((root, path)) = self.active_graph_path_for_job("check", cx) else {
             return;
         };
+        if let Some(TabBody::Graph(graph)) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.path == path)
+            .map(|tab| &mut tab.body)
+        {
+            graph.check_diagnostics.clear();
+        }
+        self.reload_all_graph_diagnostics(false);
         self.job_running = true;
         self.status = format!("Checking {path}…");
         cx.notify();
+        let job_path = path.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { saber_host::workspace::check_graph(&root, &path) })
+                .spawn(async move { saber_host::workspace::check_graph(&root, &job_path) })
                 .await;
             this.update(cx, |app, cx| {
                 app.job_running = false;
+                app.apply_check_result(&path, &result);
                 let (ok, lines) = format_check_result(result);
                 app.status = if ok {
                     "Check passed".into()
@@ -1531,6 +1966,383 @@ impl SaberApp {
             .ok();
         })
         .detach();
+    }
+
+    fn ensure_selected_docstring(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(graph) = self.active_graph() else {
+            return;
+        };
+        let Some(node) = graph
+            .selected_node
+            .as_deref()
+            .and_then(|id| graph.graph.node(id))
+        else {
+            return;
+        };
+        let Some(definition) = node.definition.as_ref() else {
+            return;
+        };
+        let Some(key) = docstring_key(definition) else {
+            return;
+        };
+        if graph.docstrings.contains_key(&key) {
+            return;
+        }
+        let language = definition.language.clone().unwrap_or_default();
+        let function_name = definition.name.clone();
+        let script = definition.script.clone().unwrap_or_default();
+        if let Some(graph) = self.active_graph_mut() {
+            graph
+                .docstrings
+                .insert(key.clone(), DocstringState::Loading);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if language == "rust" {
+                        rust_node_docstring(&root, &script, &function_name)
+                    } else {
+                        python_node_docstring(&root, &script, &function_name)
+                    }
+                })
+                .await;
+            this.update(cx, |app, cx| {
+                let state = DocstringState::Loaded(result.ok().flatten());
+                for tab in &mut app.tabs {
+                    if let TabBody::Graph(graph) = &mut tab.body {
+                        if let Some(entry) = graph.docstrings.get_mut(&key) {
+                            *entry = state.clone();
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start_node_tests(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root() else {
+            self.status = "Open a project before running tests".into();
+            cx.notify();
+            return;
+        };
+        let Some((key, node_name)) = self.active_graph().and_then(|graph| {
+            let node = graph.graph.node(node_id)?;
+            let definition = node.definition.as_ref()?;
+            if definition.kind != saber_core::model::NodeKind::Script {
+                return None;
+            }
+            Some((node_test_key(definition)?, definition.name.clone()))
+        }) else {
+            self.status = "Select a script node before running tests".into();
+            cx.notify();
+            return;
+        };
+        if matches!(
+            self.node_test_runs.get(&key),
+            Some(NodeTestRunState::Running)
+        ) {
+            return;
+        }
+        self.node_test_runs
+            .insert(key.clone(), NodeTestRunState::Running);
+        self.status = format!("Running tests for {node_name}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let run_name = node_name.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { run_node_tests(&root, &[run_name], Some(30)) })
+                .await;
+            this.update(cx, |app, cx| {
+                let (ok, lines) = format_node_tests_result(result.clone());
+                app.node_test_runs
+                    .insert(key.clone(), NodeTestRunState::Done(result));
+                app.status = if ok {
+                    format!("Node tests passed for {node_name}")
+                } else {
+                    format!("Node tests failed for {node_name}")
+                };
+                app.modal = Some(Modal::Output {
+                    title: format!("Node tests · {node_name}"),
+                    ok,
+                    lines,
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_test_case_for_node(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(definition) = self.active_graph().and_then(|graph| {
+            graph
+                .graph
+                .node(node_id)
+                .and_then(|node| node.definition.clone())
+                .filter(|definition| definition.kind == saber_core::model::NodeKind::Script)
+        }) else {
+            return;
+        };
+        let Some(catalog_path) = definition.catalog_path.clone() else {
+            self.status = "This node has no sibling catalog file".into();
+            cx.notify();
+            return;
+        };
+        let tests_path = tests_path_for_catalog(&catalog_path);
+        let existing = read_text_file(&root, &tests_path).ok();
+        let existing_cases = self
+            .project
+            .as_ref()
+            .and_then(|project| find_test_suite(&project.model, &definition))
+            .map(|suite| suite.cases.clone())
+            .unwrap_or_default();
+        let mut cases = existing_cases;
+        cases.push(default_test_case(&definition, cases.len()));
+        match update_tests_json(existing.as_deref(), &definition.name, &cases) {
+            Ok(content) => {
+                if let Err(error) = write_text_file(&root, &tests_path, &content) {
+                    self.status = format!("Could not save {tests_path}: {error}");
+                } else if let Err(error) = self.reload_project_model_only() {
+                    self.status = format!("Saved {tests_path}, but rescan failed: {error}");
+                } else {
+                    self.status =
+                        format!("Added test case to {tests_path} for {}", definition.name);
+                }
+            }
+            Err(error) => self.status = format!("Could not update tests: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn delete_test_case_for_node(&mut self, node_id: &str, index: usize, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(definition) = self.active_graph().and_then(|graph| {
+            graph
+                .graph
+                .node(node_id)
+                .and_then(|node| node.definition.clone())
+        }) else {
+            return;
+        };
+        let Some(catalog_path) = definition.catalog_path.clone() else {
+            return;
+        };
+        let tests_path = tests_path_for_catalog(&catalog_path);
+        let existing = read_text_file(&root, &tests_path).ok();
+        let mut cases = self
+            .project
+            .as_ref()
+            .and_then(|project| find_test_suite(&project.model, &definition))
+            .map(|suite| suite.cases.clone())
+            .unwrap_or_default();
+        if index >= cases.len() {
+            return;
+        }
+        cases.remove(index);
+        match update_tests_json(existing.as_deref(), &definition.name, &cases) {
+            Ok(content) => {
+                if let Err(error) = write_text_file(&root, &tests_path, &content) {
+                    self.status = format!("Could not save {tests_path}: {error}");
+                } else if let Err(error) = self.reload_project_model_only() {
+                    self.status = format!("Saved {tests_path}, but rescan failed: {error}");
+                } else {
+                    self.status = format!("Removed test case from {tests_path}");
+                }
+            }
+            Err(error) => self.status = format!("Could not update tests: {error}"),
+        }
+        cx.notify();
+    }
+
+    fn open_tests_for_node(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(definition) = self.active_graph().and_then(|graph| {
+            graph
+                .graph
+                .node(node_id)
+                .and_then(|node| node.definition.clone())
+        }) else {
+            return;
+        };
+        let Some(catalog_path) = definition.catalog_path.clone() else {
+            self.status = "This node has no sibling catalog file".into();
+            cx.notify();
+            return;
+        };
+        let tests_path = tests_path_for_catalog(&catalog_path);
+        if read_text_file(&root, &tests_path).is_err() {
+            let content = match update_tests_json(None, &definition.name, &[]) {
+                Ok(content) => content,
+                Err(error) => {
+                    self.status = format!("Could not create {tests_path}: {error}");
+                    cx.notify();
+                    return;
+                }
+            };
+            if let Err(error) = write_text_file(&root, &tests_path, &content) {
+                self.status = format!("Could not create {tests_path}: {error}");
+                cx.notify();
+                return;
+            }
+            let _ = self.reload_project_model_only();
+        }
+        self.open_file(&tests_path, cx);
+    }
+
+    fn open_new_graph_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self
+            .project
+            .as_ref()
+            .map(|project| project.selected_directory.clone())
+            .unwrap_or_default();
+        self.modal = Some(Modal::NewGraph {
+            name: TextField::new(""),
+            file_name: TextField::new(""),
+            directory: TextField::new(directory),
+            focus: 0,
+            file_name_touched: false,
+            error: None,
+        });
+        self.menu_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn open_new_text_file_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self
+            .project
+            .as_ref()
+            .map(|project| project.selected_directory.clone())
+            .unwrap_or_default();
+        self.modal = Some(Modal::NewTextFile {
+            file_name: TextField::new(""),
+            directory: TextField::new(directory),
+            focus: 0,
+            error: None,
+        });
+        self.menu_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn open_new_script_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self
+            .project
+            .as_ref()
+            .map(|project| project.selected_directory.clone())
+            .unwrap_or_default();
+        self.modal = Some(Modal::NewScript {
+            name: TextField::new(""),
+            directory: TextField::new(directory),
+            focus: 0,
+            error: None,
+        });
+        self.menu_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn open_rename_file_modal(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = Some(Modal::RenameFile {
+            path: path.to_string(),
+            name: TextField::new(basename(path)),
+            error: None,
+        });
+        self.sidebar_file_menu = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn request_delete_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.path == path && tab.is_dirty())
+        {
+            self.status =
+                format!("Cannot delete '{path}': save or discard its unsaved changes first");
+            self.sidebar_file_menu = None;
+            cx.notify();
+            return;
+        }
+        self.sidebar_file_menu = None;
+        self.modal = Some(Modal::Confirm {
+            message: format!("Delete '{path}'? This cannot be undone."),
+            action: PendingAction::DeleteFile(path.to_string()),
+        });
+        cx.notify();
+    }
+
+    fn delete_file_now(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        match delete_file(&root, path) {
+            Ok(()) => {
+                while self.tabs.iter().any(|tab| tab.path == path) {
+                    self.close_tab_now(path);
+                }
+                self.sidebar_file_menu = None;
+                self.modal = None;
+                match self.reload_project_model_only() {
+                    Ok(()) => self.status = format!("Deleted {path}"),
+                    Err(error) => {
+                        self.status = format!("Deleted {path}, but project rescan failed: {error}")
+                    }
+                }
+            }
+            Err(error) => {
+                self.modal = None;
+                self.status = format!("Could not delete {path}: {error}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn rename_file_to(&mut self, path: &str, new_name: &str) -> Result<String, String> {
+        let Some(root) = self.project_root() else {
+            return Err("No project open".into());
+        };
+        let validation = {
+            let Some(project) = self.project.as_ref() else {
+                return Err("No project open".into());
+            };
+            validate_rename_file(&project.model, path, new_name)
+        };
+        if !validation.valid {
+            return Err(validation.errors.join("\n"));
+        }
+        let new_path = renamed_relative_path(path, new_name);
+        rename_file(&root, path, &new_path)?;
+        for tab in &mut self.tabs {
+            if tab.path == path {
+                tab.path = new_path.clone();
+                if let TabBody::Graph(graph) = &mut tab.body {
+                    graph.path = new_path.clone();
+                }
+            }
+        }
+        self.sidebar_file_menu = None;
+        if let Err(error) = self.reload_project_model_only() {
+            return Err(format!("Renamed to {new_path}, but rescan failed: {error}"));
+        }
+        self.status = format!("Renamed {path} to {new_path}");
+        Ok(new_path)
     }
 
     fn open_open_project_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1618,6 +2430,279 @@ impl SaberApp {
                     }
                 }
             }
+            Modal::NewGraph {
+                name,
+                file_name,
+                directory,
+                focus,
+                file_name_touched,
+                ..
+            } => {
+                let directory_value = directory.value.trim().to_string();
+                let input = CreateGraphInput {
+                    name: name.value.trim().to_string(),
+                    file_name: file_name.value.trim().to_string(),
+                };
+                let root = match self.project_root() {
+                    Some(root) => root,
+                    None => {
+                        self.modal = Some(Modal::NewGraph {
+                            name,
+                            file_name,
+                            directory,
+                            focus,
+                            file_name_touched,
+                            error: Some("No project open".into()),
+                        });
+                        return;
+                    }
+                };
+                let validation = match self.project.as_ref() {
+                    Some(project) => {
+                        validate_new_graph_input(&project.model, &directory_value, &input)
+                    }
+                    None => return,
+                };
+                if !validation.valid {
+                    self.modal = Some(Modal::NewGraph {
+                        name,
+                        file_name,
+                        directory,
+                        focus,
+                        file_name_touched,
+                        error: Some(validation.errors.join("\n")),
+                    });
+                    return;
+                }
+                let prepared = match self.project.as_ref() {
+                    Some(project) => prepare_new_graph(&project.model, &directory_value, &input),
+                    None => return,
+                };
+                match prepared {
+                    Ok(prepared) => {
+                        if let Err(error) = create_new_text_file(
+                            &root,
+                            &prepared.created.relative_path,
+                            &prepared.content,
+                        ) {
+                            self.modal = Some(Modal::NewGraph {
+                                name,
+                                file_name,
+                                directory,
+                                focus,
+                                file_name_touched,
+                                error: Some(error),
+                            });
+                            return;
+                        }
+                        if let Err(error) = self.reload_project_model_only() {
+                            self.status = format!(
+                                "Created {}, but rescan failed: {error}",
+                                prepared.created.relative_path
+                            );
+                        } else {
+                            self.status = format!("Created {}", prepared.created.relative_path);
+                        }
+                        self.open_file(&prepared.created.relative_path, cx);
+                        self.status = format!("Created {}", prepared.created.relative_path);
+                    }
+                    Err(error) => {
+                        self.modal = Some(Modal::NewGraph {
+                            name,
+                            file_name,
+                            directory,
+                            focus,
+                            file_name_touched,
+                            error: Some(error),
+                        });
+                        return;
+                    }
+                }
+            }
+            Modal::NewTextFile {
+                file_name,
+                directory,
+                focus,
+                ..
+            } => {
+                let directory_value = directory.value.trim().to_string();
+                let file_name_value = file_name.value.trim().to_string();
+                let root = match self.project_root() {
+                    Some(root) => root,
+                    None => {
+                        self.modal = Some(Modal::NewTextFile {
+                            file_name,
+                            directory,
+                            focus,
+                            error: Some("No project open".into()),
+                        });
+                        return;
+                    }
+                };
+                let validation = match self.project.as_ref() {
+                    Some(project) => {
+                        validate_new_text_file(&project.model, &directory_value, &file_name_value)
+                    }
+                    None => return,
+                };
+                if !validation.valid {
+                    self.modal = Some(Modal::NewTextFile {
+                        file_name,
+                        directory,
+                        focus,
+                        error: Some(validation.errors.join("\n")),
+                    });
+                    return;
+                }
+                let prepared = match self.project.as_ref() {
+                    Some(project) => prepare_new_text_file(
+                        &project.model,
+                        &directory_value,
+                        &file_name_value,
+                        "",
+                    ),
+                    None => return,
+                };
+                match prepared {
+                    Ok(prepared) => {
+                        if let Err(error) =
+                            create_new_text_file(&root, &prepared.relative_path, &prepared.content)
+                        {
+                            self.modal = Some(Modal::NewTextFile {
+                                file_name,
+                                directory,
+                                focus,
+                                error: Some(error),
+                            });
+                            return;
+                        }
+                        if let Err(error) = self.reload_project_model_only() {
+                            self.status = format!(
+                                "Created {}, but rescan failed: {error}",
+                                prepared.relative_path
+                            );
+                        }
+                        self.open_file(&prepared.relative_path, cx);
+                        self.status = format!("Created {}", prepared.relative_path);
+                    }
+                    Err(error) => {
+                        self.modal = Some(Modal::NewTextFile {
+                            file_name,
+                            directory,
+                            focus,
+                            error: Some(error),
+                        });
+                    }
+                }
+            }
+            Modal::NewScript {
+                name,
+                directory,
+                focus,
+                ..
+            } => {
+                let directory_value = directory.value.trim().to_string();
+                let name_value = name.value.trim().to_string();
+                let root = match self.project_root() {
+                    Some(root) => root,
+                    None => {
+                        self.modal = Some(Modal::NewScript {
+                            name,
+                            directory,
+                            focus,
+                            error: Some("No project open".into()),
+                        });
+                        return;
+                    }
+                };
+                let catalog_path = if directory_value.is_empty() {
+                    ".saber".to_string()
+                } else {
+                    format!("{directory_value}/.saber")
+                };
+                let tests_path = tests_path_for_catalog(&catalog_path);
+                let existing_tests = read_text_file(&root, &tests_path).ok();
+                let prepared = match self.project.as_ref() {
+                    Some(project) => prepare_simple_node(
+                        &project.model,
+                        &directory_value,
+                        &name_value,
+                        "python",
+                        existing_tests.as_deref(),
+                    ),
+                    None => return,
+                };
+                match prepared {
+                    Ok(prepared) => {
+                        let mut failure: Option<String> = None;
+                        if let Err(error) = create_new_text_file(
+                            &root,
+                            &prepared.script_path,
+                            &prepared.script_content,
+                        ) {
+                            failure = Some(error);
+                        } else if let Err(error) = create_new_text_file(
+                            &root,
+                            &prepared.fragment_path,
+                            &prepared.fragment_content,
+                        ) {
+                            let _ = delete_file(&root, &prepared.script_path);
+                            failure = Some(error);
+                        } else {
+                            let test_result = if existing_tests.is_some() {
+                                write_text_file(
+                                    &root,
+                                    &prepared.tests_path,
+                                    &prepared.tests_content,
+                                )
+                            } else {
+                                create_new_text_file(
+                                    &root,
+                                    &prepared.tests_path,
+                                    &prepared.tests_content,
+                                )
+                            };
+                            if let Err(error) = test_result {
+                                let _ = delete_file(&root, &prepared.fragment_path);
+                                let _ = delete_file(&root, &prepared.script_path);
+                                failure = Some(error);
+                            }
+                        }
+                        if let Some(error) = failure {
+                            self.modal = Some(Modal::NewScript {
+                                name,
+                                directory,
+                                focus,
+                                error: Some(error),
+                            });
+                            return;
+                        }
+                        let _ = self.reload_project_model_only();
+                        self.open_file(&prepared.script_path, cx);
+                        self.status = format!("Created node {}", prepared.node_name);
+                    }
+                    Err(error) => {
+                        self.modal = Some(Modal::NewScript {
+                            name,
+                            directory,
+                            focus,
+                            error: Some(error),
+                        });
+                    }
+                }
+            }
+            Modal::RenameFile { path, name, .. } => match self.rename_file_to(&path, &name.value) {
+                Ok(_) => {
+                    self.modal = None;
+                }
+                Err(error) => {
+                    self.modal = Some(Modal::RenameFile {
+                        path,
+                        name,
+                        error: Some(error),
+                    });
+                }
+            },
             Modal::Confirm { action, .. } => match action {
                 PendingAction::CloseTab(path) => {
                     self.close_tab_now(&path);
@@ -1625,6 +2710,7 @@ impl SaberApp {
                     cx.notify();
                 }
                 PendingAction::OpenProject(root) => self.do_open_project(root, cx),
+                PendingAction::DeleteFile(path) => self.delete_file_now(&path, cx),
             },
             Modal::Settings | Modal::Output { .. } | Modal::NodeSearch { .. } => {
                 window.focus(&self.focus_handle, cx);
@@ -1657,6 +2743,7 @@ impl SaberApp {
                 }
             }
             PendingAction::OpenProject(root) => self.do_open_project(root, cx),
+            PendingAction::DeleteFile(path) => self.delete_file_now(&path, cx),
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1675,6 +2762,7 @@ impl SaberApp {
                 self.status = format!("Closed {path} without saving");
             }
             PendingAction::OpenProject(root) => self.do_open_project(root, cx),
+            PendingAction::DeleteFile(path) => self.delete_file_now(&path, cx),
         }
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -1772,6 +2860,7 @@ impl SaberApp {
                 graph.signals = signals.clone();
                 graph.signals_loaded = signals_loaded;
             }
+            graph.check_diagnostics.clear();
             let mut base = strip_sidecar_diagnostics(graph.base_diagnostics.clone());
             base.extend(sidecar_diagnostics);
             graph.base_diagnostics = base;
@@ -1807,7 +2896,7 @@ impl SaberApp {
             pins_changed
         };
         let _ = pins_changed;
-        self.reload_all_graph_diagnostics();
+        self.reload_all_graph_diagnostics(false);
     }
 
     fn comment_anchor_world(&self) -> Vec2 {
@@ -2814,6 +3903,89 @@ impl SaberApp {
                                 }
                             }
                         }
+                    }
+                },
+                Modal::NewGraph {
+                    name,
+                    file_name,
+                    directory,
+                    focus,
+                    file_name_touched,
+                    ..
+                } => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "tab" => {
+                        *focus = (*focus + 1) % 3;
+                    }
+                    _ => {
+                        let changed = match *focus {
+                            0 => {
+                                edit_field_key(name, &key, keystroke.key_char.as_deref(), ctrl, alt)
+                            }
+                            1 => {
+                                let changed = edit_field_key(
+                                    file_name,
+                                    &key,
+                                    keystroke.key_char.as_deref(),
+                                    ctrl,
+                                    alt,
+                                );
+                                if changed {
+                                    *file_name_touched = true;
+                                }
+                                changed
+                            }
+                            _ => edit_field_key(
+                                directory,
+                                &key,
+                                keystroke.key_char.as_deref(),
+                                ctrl,
+                                alt,
+                            ),
+                        };
+                        if *focus == 0 && !*file_name_touched && changed {
+                            *file_name = TextField::new(default_file_name_for_graph(&name.value));
+                        }
+                    }
+                },
+                Modal::NewTextFile {
+                    file_name,
+                    directory,
+                    focus,
+                    ..
+                } => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "tab" => {
+                        *focus = (*focus + 1) % 2;
+                    }
+                    _ => {
+                        let field = if *focus == 0 { file_name } else { directory };
+                        edit_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
+                },
+                Modal::NewScript {
+                    name,
+                    directory,
+                    focus,
+                    ..
+                } => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "tab" => {
+                        *focus = (*focus + 1) % 2;
+                    }
+                    _ => {
+                        let field = if *focus == 0 { name } else { directory };
+                        edit_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
+                },
+                Modal::RenameFile { name, .. } => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    _ => {
+                        edit_field_key(name, &key, keystroke.key_char.as_deref(), ctrl, alt);
                     }
                 },
                 Modal::NodeSearch {
@@ -4203,6 +5375,15 @@ impl SaberApp {
         items.push(self.menu_item("Reload Project", cx, |app, _window, cx| {
             app.reload_project(cx);
         }));
+        items.push(self.menu_item("New Graph…", cx, |app, window, cx| {
+            app.open_new_graph_modal(window, cx);
+        }));
+        items.push(self.menu_item("New Text File…", cx, |app, window, cx| {
+            app.open_new_text_file_modal(window, cx);
+        }));
+        items.push(self.menu_item("New Script Node…", cx, |app, window, cx| {
+            app.open_new_script_modal(window, cx);
+        }));
         items.push(
             div()
                 .mt_1()
@@ -4400,6 +5581,8 @@ impl SaberApp {
                 FileKind::File => {
                     let active = active_path.as_deref() == Some(entry.relative_path.as_str());
                     let path = entry.relative_path.clone();
+                    let path_for_open = entry.relative_path.clone();
+                    let path_for_menu = entry.relative_path.clone();
                     let parent = parent_directory(&entry.relative_path);
                     let depth = entry.relative_path.matches('/').count();
                     let kind = if entry.name.ends_with(".excalidraw") {
@@ -4417,6 +5600,8 @@ impl SaberApp {
                     } else {
                         "file"
                     };
+                    let menu_open = self.sidebar_file_menu.as_deref() == Some(path.as_str());
+                    let actions_open = menu_open;
                     combined.push((
                         entry.relative_path.clone(),
                         div()
@@ -4426,7 +5611,7 @@ impl SaberApp {
                             .justify_between()
                             .h(px(26.0))
                             .pl(px(20.0 + depth as f32 * 12.0))
-                            .pr_3()
+                            .pr_2()
                             .when(active, |row| row.bg(rgba(0x7c9cff22)))
                             .border_l_2()
                             .border_color(if active {
@@ -4437,11 +5622,12 @@ impl SaberApp {
                             .cursor_pointer()
                             .hover(|style| style.bg(rgb(0x1d2331)))
                             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
-                                app.open_file(&path, cx);
+                                app.open_file(&path_for_open, cx);
                             }))
                             .child(
                                 div()
                                     .min_w_0()
+                                    .flex_1()
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -4458,8 +5644,77 @@ impl SaberApp {
                                         .child(kind),
                                 )
                             })
+                            .child(
+                                div()
+                                    .id(format!("file-menu-{}", entry.relative_path))
+                                    .ml_1()
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MUTED))
+                                    .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TEXT)))
+                                    .cursor_pointer()
+                                    .child(if menu_open { "▾" } else { "⋯" })
+                                    .on_click(cx.listener(
+                                        move |app, _: &gpui::ClickEvent, _window, cx| {
+                                            cx.stop_propagation();
+                                            app.sidebar_file_menu =
+                                                if app.sidebar_file_menu.as_deref()
+                                                    == Some(path_for_menu.as_str())
+                                                {
+                                                    None
+                                                } else {
+                                                    Some(path_for_menu.clone())
+                                                };
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
                             .into_any_element(),
                     ));
+                    if actions_open {
+                        let rename_path = path.clone();
+                        let delete_path = path.clone();
+                        let open_path = path.clone();
+                        combined.push((
+                            format!("{}::actions", entry.relative_path),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .pl(px(24.0 + depth as f32 * 12.0))
+                                .pr_2()
+                                .pb_1()
+                                .child(self.small_button(
+                                    format!("file-rename-{}", entry.relative_path),
+                                    "Rename".into(),
+                                    false,
+                                    cx,
+                                    move |app, window, cx| {
+                                        app.open_rename_file_modal(&rename_path, window, cx);
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!("file-delete-{}", entry.relative_path),
+                                    "Delete".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.request_delete_file(&delete_path, cx);
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!("file-open-{}", entry.relative_path),
+                                    "Open".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.open_file(&open_path, cx);
+                                    },
+                                ))
+                                .into_any_element(),
+                        ));
+                    }
                 }
             }
         }
@@ -4497,6 +5752,37 @@ impl SaberApp {
                             .text_color(rgb(MUTED))
                             .child(format!("{} entries", project.model.entries.len())),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(self.small_button(
+                        "sidebar-new-graph".into(),
+                        "+ Graph".into(),
+                        false,
+                        cx,
+                        |app, window, cx| app.open_new_graph_modal(window, cx),
+                    ))
+                    .child(self.small_button(
+                        "sidebar-new-text".into(),
+                        "+ Text".into(),
+                        false,
+                        cx,
+                        |app, window, cx| app.open_new_text_file_modal(window, cx),
+                    ))
+                    .child(self.small_button(
+                        "sidebar-new-script".into(),
+                        "+ Script".into(),
+                        false,
+                        cx,
+                        |app, window, cx| app.open_new_script_modal(window, cx),
+                    )),
             )
             .child(
                 div()
@@ -5486,6 +6772,36 @@ impl SaberApp {
                             .into_any_element(),
                     );
 
+                    if node.kind == CanvasNodeKind::Script {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("DESCRIPTION")
+                                .into_any_element(),
+                        );
+                        let doc_state = node
+                            .definition
+                            .as_ref()
+                            .and_then(docstring_key)
+                            .and_then(|key| graph.docstrings.get(&key));
+                        let (doc_text, doc_color) = match doc_state {
+                            Some(DocstringState::Loading) => ("Loading docstring…", MUTED),
+                            Some(DocstringState::Loaded(Some(text))) => (text.as_str(), 0xc4ccda),
+                            Some(DocstringState::Loaded(None)) | None => ("No docstring.", MUTED),
+                        };
+                        rows.push(
+                            div()
+                                .mt_0p5()
+                                .text_size(px(11.0))
+                                .text_color(rgb(doc_color))
+                                .child(doc_text.to_string())
+                                .into_any_element(),
+                        );
+                    }
+
                     if node.title == "literal" {
                         rows.push(
                             div()
@@ -6131,6 +7447,275 @@ impl SaberApp {
                                 .into_any_element(),
                         );
                     }
+                    if node.kind == CanvasNodeKind::Script {
+                        if let Some(definition) = node.definition.as_ref() {
+                            let test_key = node_test_key(definition);
+                            let running = test_key.as_ref().is_some_and(|key| {
+                                matches!(
+                                    self.node_test_runs.get(key),
+                                    Some(NodeTestRunState::Running)
+                                )
+                            });
+                            let tests_path = definition
+                                .catalog_path
+                                .as_deref()
+                                .map(tests_path_for_catalog);
+                            let suite = self
+                                .project
+                                .as_ref()
+                                .and_then(|project| find_test_suite(&project.model, definition));
+                            let case_count = suite.map(|suite| suite.cases.len()).unwrap_or(0);
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("TESTS · {}", case_count))
+                                    .into_any_element(),
+                            );
+                            rows.push(
+                                div()
+                                    .mt_0p5()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child(
+                                        tests_path
+                                            .clone()
+                                            .unwrap_or_else(|| "no catalog file".into()),
+                                    )
+                                    .into_any_element(),
+                            );
+                            let mut test_buttons = div().mt_1().flex().gap_1();
+                            test_buttons = test_buttons.child(self.small_button(
+                                format!("run-node-tests-{node_id}"),
+                                if running {
+                                    "Running tests…".into()
+                                } else {
+                                    "Run tests".into()
+                                },
+                                running,
+                                cx,
+                                {
+                                    let node_id = node_id.clone();
+                                    move |app, _window, cx| {
+                                        app.start_node_tests(&node_id, cx);
+                                    }
+                                },
+                            ));
+                            if tests_path.is_some() {
+                                test_buttons = test_buttons.child(self.small_button(
+                                    format!("open-node-tests-{node_id}"),
+                                    "Open tests".into(),
+                                    false,
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        move |app, _window, cx| {
+                                            app.open_tests_for_node(&node_id, cx);
+                                        }
+                                    },
+                                ));
+                                test_buttons = test_buttons.child(self.small_button(
+                                    format!("add-test-case-{node_id}"),
+                                    "+ Add case".into(),
+                                    false,
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        move |app, _window, cx| {
+                                            app.add_test_case_for_node(&node_id, cx);
+                                        }
+                                    },
+                                ));
+                            }
+                            rows.push(test_buttons.into_any_element());
+                            if let Some(suite) = suite {
+                                for issue in &suite.issues {
+                                    rows.push(
+                                        div()
+                                            .mt_1()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(ERROR))
+                                            .child(format!("{}: {}", issue.code, issue.message))
+                                            .into_any_element(),
+                                    );
+                                }
+                                for (index, case) in suite.cases.iter().enumerate() {
+                                    let summary = summarize_test_case(case);
+                                    let node_id_owned = node_id.clone();
+                                    rows.push(
+                                        div()
+                                            .mt_1()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(10.0))
+                                                    .text_color(rgb(0xc4ccda))
+                                                    .child(summary)
+                                                    .into_any_element(),
+                                            )
+                                            .child(self.small_button(
+                                                format!("delete-test-case-{node_id}-{index}"),
+                                                "×".into(),
+                                                false,
+                                                cx,
+                                                move |app, _window, cx| {
+                                                    app.delete_test_case_for_node(
+                                                        &node_id_owned,
+                                                        index,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .into_any_element(),
+                                    );
+                                }
+                            } else if tests_path.is_some() {
+                                rows.push(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("No cases indexed yet for this node.")
+                                        .into_any_element(),
+                                );
+                            }
+                            if let Some(key) = test_key {
+                                match self.node_test_runs.get(&key) {
+                                    Some(NodeTestRunState::Running) => rows.push(
+                                        div()
+                                            .mt_1()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(MUTED))
+                                            .child("Running node tests…")
+                                            .into_any_element(),
+                                    ),
+                                    Some(NodeTestRunState::Done(Ok(result))) => {
+                                        let color = if result.ok { OK } else { ERROR };
+                                        rows.push(
+                                            div()
+                                                .mt_1()
+                                                .text_size(px(10.5))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(rgb(color))
+                                                .child(format!(
+                                                    "{} · {:.0} ms",
+                                                    if result.ok { "passed" } else { "failed" },
+                                                    result.duration_ms
+                                                ))
+                                                .into_any_element(),
+                                        );
+                                        if let Some(report) = &result.report {
+                                            if let Some(errors) = report
+                                                .get("errors")
+                                                .and_then(|value| value.as_array())
+                                            {
+                                                for error in errors {
+                                                    let text = error
+                                                        .as_str()
+                                                        .map(str::to_string)
+                                                        .or_else(|| {
+                                                            error
+                                                                .get("message")
+                                                                .and_then(|value| value.as_str())
+                                                                .map(str::to_string)
+                                                        })
+                                                        .unwrap_or_else(|| error.to_string());
+                                                    rows.push(
+                                                        div()
+                                                            .text_size(px(10.0))
+                                                            .text_color(rgb(ERROR))
+                                                            .child(text)
+                                                            .into_any_element(),
+                                                    );
+                                                }
+                                            }
+                                            if let Some(nodes) = report
+                                                .get("nodes")
+                                                .and_then(|value| value.as_array())
+                                            {
+                                                for suite in nodes {
+                                                    let node_name = suite
+                                                        .get("node")
+                                                        .and_then(|value| value.as_str())
+                                                        .unwrap_or("?");
+                                                    let status = suite
+                                                        .get("status")
+                                                        .and_then(|value| value.as_str())
+                                                        .unwrap_or("?");
+                                                    let color =
+                                                        if status == "passed" { OK } else { ERROR };
+                                                    rows.push(
+                                                        div()
+                                                            .mt_0p5()
+                                                            .text_size(px(10.0))
+                                                            .text_color(rgb(color))
+                                                            .child(format!("{node_name}: {status}"))
+                                                            .into_any_element(),
+                                                    );
+                                                    if let Some(cases) = suite
+                                                        .get("cases")
+                                                        .and_then(|value| value.as_array())
+                                                    {
+                                                        for test_case in cases {
+                                                            let name = test_case
+                                                                .get("name")
+                                                                .and_then(|value| value.as_str())
+                                                                .unwrap_or("?");
+                                                            let case_status = test_case
+                                                                .get("status")
+                                                                .and_then(|value| value.as_str())
+                                                                .unwrap_or("?");
+                                                            let mark = if case_status == "passed" {
+                                                                "✓"
+                                                            } else {
+                                                                "✗"
+                                                            };
+                                                            let message = test_case
+                                                                .get("message")
+                                                                .and_then(|value| value.as_str())
+                                                                .filter(|text| !text.is_empty())
+                                                                .map(|text| format!(" — {text}"))
+                                                                .unwrap_or_default();
+                                                            rows.push(
+                                                                div()
+                                                                    .text_size(px(9.5))
+                                                                    .text_color(rgb(
+                                                                        if case_status == "passed" {
+                                                                            MUTED
+                                                                        } else {
+                                                                            ERROR
+                                                                        },
+                                                                    ))
+                                                                    .child(format!(
+                                                                        "{mark} {name}{message}"
+                                                                    ))
+                                                                    .into_any_element(),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Some(NodeTestRunState::Done(Err(error))) => rows.push(
+                                        div()
+                                            .mt_1()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(ERROR))
+                                            .child(format!("Node tests error: {error}"))
+                                            .into_any_element(),
+                                    ),
+                                    None => {}
+                                }
+                            }
+                        }
+                    }
                     let node_diagnostics: Vec<&CanvasDiagnostic> = graph
                         .diagnostics
                         .iter()
@@ -6365,11 +7950,13 @@ impl SaberApp {
                         .tabs
                         .iter()
                         .any(|tab| tab.path == *path && tab.is_dirty()),
-                    PendingAction::OpenProject(_) => false,
+                    PendingAction::OpenProject(_) | PendingAction::DeleteFile(_) => false,
                 };
+                let is_delete = matches!(action, PendingAction::DeleteFile(_));
                 let discard_label = match action {
                     PendingAction::CloseTab(_) => "Discard",
                     PendingAction::OpenProject(_) => "Discard & Open",
+                    PendingAction::DeleteFile(_) => "Delete",
                 };
                 let mut buttons = div().flex().justify_end().gap_2();
                 if can_save_close {
@@ -6401,7 +7988,11 @@ impl SaberApp {
                             .text_size(px(14.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
-                            .child("Unsaved changes"),
+                            .child(if is_delete {
+                                "Delete file"
+                            } else {
+                                "Unsaved changes"
+                            }),
                     )
                     .child(
                         div()
@@ -6569,6 +8160,194 @@ impl SaberApp {
                     )
                     .into_any_element()
             }
+            Modal::NewGraph {
+                name,
+                file_name,
+                directory,
+                focus,
+                error,
+                ..
+            } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child("New Graph"),
+                )
+                .child(render_modal_field("Graph name", name, *focus == 0))
+                .child(render_modal_field("File name", file_name, *focus == 1))
+                .child(render_modal_field(
+                    "Directory (relative to root)",
+                    directory,
+                    *focus == 2,
+                ))
+                .when_some(error.clone(), |column, error| {
+                    column.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(ERROR))
+                            .child(error),
+                    )
+                })
+                .child(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                    "Tab switches field · Enter creates an empty .excalidraw graph · Esc cancels",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(self.primary_button("Create Graph", cx, |app, window, cx| {
+                            app.submit_modal(window, cx);
+                        })),
+                )
+                .into_any_element(),
+            Modal::NewTextFile {
+                file_name,
+                directory,
+                focus,
+                error,
+            } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child("New Text File"),
+                )
+                .child(render_modal_field("File name", file_name, *focus == 0))
+                .child(render_modal_field(
+                    "Directory (relative to root)",
+                    directory,
+                    *focus == 1,
+                ))
+                .when_some(error.clone(), |column, error| {
+                    column.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(ERROR))
+                            .child(error),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(self.primary_button("Create File", cx, |app, window, cx| {
+                            app.submit_modal(window, cx);
+                        })),
+                )
+                .into_any_element(),
+            Modal::NewScript {
+                name,
+                directory,
+                focus,
+                error,
+            } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child("New Script Node (Python)"),
+                )
+                .child(render_modal_field("Node name", name, *focus == 0))
+                .child(render_modal_field(
+                    "Directory (relative to root)",
+                    directory,
+                    *focus == 1,
+                ))
+                .when_some(error.clone(), |column, error| {
+                    column.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(ERROR))
+                            .child(error),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .child("Creates <name>.py, <name>.saber fragment, and adds a .tests entry"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(self.primary_button("Create Node", cx, |app, window, cx| {
+                            app.submit_modal(window, cx);
+                        })),
+                )
+                .into_any_element(),
+            Modal::RenameFile { path, name, error } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child("Rename File"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .child(path.clone()),
+                )
+                .child(render_modal_field("New file name", name, true))
+                .when_some(error.clone(), |column, error| {
+                    column.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(ERROR))
+                            .child(error),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(self.primary_button("Rename", cx, |app, window, cx| {
+                            app.submit_modal(window, cx);
+                        })),
+                )
+                .into_any_element(),
             Modal::NodeSearch {
                 mode,
                 query,
@@ -6953,6 +8732,34 @@ fn render_field_parts(value: &str, cursor: usize) -> (String, String) {
     let cursor = clamp_cursor(value, cursor);
     (value[..cursor].to_string(), value[cursor..].to_string())
 }
+fn render_modal_field(label: &str, field: &TextField, active: bool) -> AnyElement {
+    let (before, after) = render_field_parts(&field.value, field.cursor);
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .bg(rgb(CANVAS))
+                .border_1()
+                .border_color(if active { rgb(ACCENT) } else { rgb(BORDER) })
+                .font_family("monospace")
+                .text_size(px(12.0))
+                .text_color(rgb(TEXT))
+                .child(format!("{before}▌{after}")),
+        )
+        .into_any_element()
+}
 
 fn setting_row(label: &'static str, value: String) -> AnyElement {
     div()
@@ -7119,6 +8926,7 @@ fn wire_points(graph: &CanvasGraph, wire: &saber_core::canvas::CanvasWire) -> Ve
 
 impl Render for SaberApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_selected_docstring(cx);
         let active_graph_for_panel = self.active_graph().map(|graph| {
             (
                 graph.path.clone(),
@@ -7940,6 +9748,555 @@ mod tests {
             );
         });
 
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    fn temp_fixture(label: &str) -> std::path::PathBuf {
+        let unique = format!(
+            "saber-app-test-{}-{}-{}",
+            label,
+            std::process::id(),
+            ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let root = std::path::Path::new("/tmp/opencode").join(unique);
+        let _ = std::fs::remove_dir_all(&root);
+        copy_dir_all(std::path::Path::new(&fixture_root()), &root).unwrap();
+        root
+    }
+
+    fn open_temp_project(
+        app: &gpui::Entity<SaberApp>,
+        cx: &mut gpui::VisualTestContext,
+        temp_root: &std::path::Path,
+    ) {
+        let root = temp_root.to_string_lossy().to_string();
+        app.update(cx, |app, cx| {
+            app.load_project_root(&root).unwrap();
+            app.tabs.clear();
+            app.active_tab = None;
+            cx.notify();
+        });
+    }
+
+    #[test]
+    fn trace_summary_formats_jsonl_events() {
+        let trace = "{\"kind\":\"node_start\",\"nodeName\":\"source\"}\nnot-json\n{\"kind\":\"node_end\",\"node\":\"print\",\"event\":\"done\"}\n";
+        let lines = format_trace_summary(trace);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("node_start") && lines[0].contains("source"));
+        assert_eq!(lines[1], "not-json");
+        assert!(lines[2].contains("node_end") && lines[2].contains("print"));
+    }
+
+    #[gpui::test]
+    async fn new_graph_dialog_validates_creates_and_opens(cx: &mut TestAppContext) {
+        let temp_root = temp_fixture("new-graph");
+        let root = temp_root.to_string_lossy().to_string();
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        open_temp_project(&app, cx, &temp_root);
+
+        app.update(cx, |app, _cx| {
+            app.modal = Some(Modal::NewGraph {
+                name: TextField::new("flow"),
+                file_name: TextField::new("flow.json"),
+                directory: TextField::new(""),
+                focus: 0,
+                file_name_touched: true,
+                error: None,
+            });
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::NewGraph {
+                error: Some(error), ..
+            }) => assert!(error.contains("excalidraw"), "{error}"),
+            _ => panic!("expected NewGraph validation error"),
+        });
+        app.update(cx, |app, _cx| {
+            if let Some(Modal::NewGraph {
+                file_name, error, ..
+            }) = &mut app.modal
+            {
+                *file_name = TextField::new("flow.excalidraw");
+                *error = None;
+            }
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.modal.is_none());
+            assert!(
+                std::path::Path::new(&root)
+                    .join("flow.excalidraw")
+                    .is_file()
+            );
+            assert_eq!(
+                app.active_tab().map(|tab| tab.path.as_str()),
+                Some("flow.excalidraw")
+            );
+            assert!(
+                app.project
+                    .as_ref()
+                    .unwrap()
+                    .model
+                    .entries
+                    .iter()
+                    .any(|entry| entry.relative_path == "flow.excalidraw")
+            );
+            let graph = app.active_graph().expect("new graph opened");
+            assert!(graph.graph.nodes.is_empty());
+            assert!(graph.graph.wires.is_empty());
+        });
+        // Duplicate creation is rejected by validation.
+        app.update(cx, |app, _cx| {
+            app.modal = Some(Modal::NewGraph {
+                name: TextField::new("again"),
+                file_name: TextField::new("flow.excalidraw"),
+                directory: TextField::new(""),
+                focus: 0,
+                file_name_touched: true,
+                error: None,
+            });
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::NewGraph {
+                error: Some(error), ..
+            }) => assert!(error.contains("already exists"), "{error}"),
+            _ => panic!("expected duplicate graph error"),
+        });
+
+        // Typing a graph name auto-fills the file name until manually edited.
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
+        });
+        cx.simulate_input("draft");
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::NewGraph {
+                name, file_name, ..
+            }) => {
+                assert_eq!(name.value, "draft");
+                assert_eq!(file_name.value, "draft.excalidraw");
+            }
+            _ => panic!("expected NewGraph modal"),
+        });
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
+        let temp_root = temp_fixture("scaffold");
+        let root = temp_root.to_string_lossy().to_string();
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        open_temp_project(&app, cx, &temp_root);
+
+        app.update(cx, |app, _cx| {
+            app.modal = Some(Modal::NewTextFile {
+                file_name: TextField::new("notes.md"),
+                directory: TextField::new(""),
+                focus: 0,
+                error: None,
+            });
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.modal.is_none());
+            assert!(std::path::Path::new(&root).join("notes.md").is_file());
+            assert_eq!(
+                app.active_tab().map(|tab| tab.path.as_str()),
+                Some("notes.md")
+            );
+        });
+
+        app.update(cx, |app, _cx| {
+            app.modal = Some(Modal::NewScript {
+                name: TextField::new("fresh_node"),
+                directory: TextField::new(""),
+                focus: 0,
+                error: None,
+            });
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.modal.is_none());
+            assert!(std::path::Path::new(&root).join("fresh_node.py").is_file());
+            assert!(
+                std::path::Path::new(&root)
+                    .join("fresh_node.saber")
+                    .is_file()
+            );
+            let tests =
+                std::fs::read_to_string(std::path::Path::new(&root).join(".tests")).unwrap();
+            assert!(tests.contains("fresh_node"));
+            let project = app.project.as_ref().unwrap();
+            assert!(
+                project
+                    .model
+                    .nodes
+                    .iter()
+                    .any(|node| node.name == "fresh_node")
+            );
+            let tab = app.active_tab().unwrap();
+            assert_eq!(tab.path, "fresh_node.py");
+            match &tab.body {
+                TabBody::Text(text) => {
+                    assert!(text.content.contains("def fresh_node() -> None:"));
+                    assert!(text.content.contains("NotImplementedError"));
+                }
+                _ => panic!("expected script text tab"),
+            }
+        });
+
+        // Invalid node names reset the modal with an error.
+        app.update(cx, |app, _cx| {
+            app.modal = Some(Modal::NewScript {
+                name: TextField::new("start"),
+                directory: TextField::new(""),
+                focus: 0,
+                error: None,
+            });
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::NewScript {
+                error: Some(error), ..
+            }) => assert!(error.contains("reserved"), "{error}"),
+            _ => panic!("expected scaffold validation error"),
+        });
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    async fn rename_and_delete_files_guard_dirty_tabs_and_rescan(cx: &mut TestAppContext) {
+        let temp_root = temp_fixture("file-ops");
+        let root = temp_root.to_string_lossy().to_string();
+        std::fs::write(temp_root.join("notes.txt"), "hello").unwrap();
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        open_temp_project(&app, cx, &temp_root);
+        app.update(cx, |app, cx| {
+            app.open_file("notes.txt", cx);
+        });
+
+        app.update(cx, |app, cx| {
+            let new_path = app.rename_file_to("notes.txt", "renamed.txt").unwrap();
+            assert_eq!(new_path, "renamed.txt");
+            cx.notify();
+        });
+        app.read_with(cx, |app, _| {
+            assert!(!std::path::Path::new(&root).join("notes.txt").exists());
+            assert!(std::path::Path::new(&root).join("renamed.txt").is_file());
+            assert_eq!(
+                app.active_tab().map(|tab| tab.path.as_str()),
+                Some("renamed.txt")
+            );
+            assert!(
+                app.project
+                    .as_ref()
+                    .unwrap()
+                    .model
+                    .entries
+                    .iter()
+                    .any(|entry| entry.relative_path == "renamed.txt")
+            );
+        });
+
+        // Dirty open tab blocks deletion until saved/discarded.
+        app.update(cx, |app, cx| {
+            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.path == "renamed.txt") {
+                if let TabBody::Text(text) = &mut tab.body {
+                    text.content.push_str(" dirty");
+                }
+            }
+            app.request_delete_file("renamed.txt", cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.modal.is_none());
+            assert!(app.status.contains("unsaved changes"), "{}", app.status);
+            assert!(std::path::Path::new(&root).join("renamed.txt").is_file());
+        });
+
+        // Clean tab shows confirmation, then deletes file, closes tab, rescans.
+        app.update(cx, |app, cx| {
+            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.path == "renamed.txt") {
+                if let TabBody::Text(text) = &mut tab.body {
+                    text.content = "hello".into();
+                    text.saved_content = "hello".into();
+                }
+            }
+            app.request_delete_file("renamed.txt", cx);
+        });
+        app.read_with(cx, |app, _| match &app.modal {
+            Some(Modal::Confirm {
+                action: PendingAction::DeleteFile(path),
+                ..
+            }) => assert_eq!(path, "renamed.txt"),
+            _ => panic!("expected delete confirmation"),
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.submit_modal(window, cx));
+        });
+        app.read_with(cx, |app, _| {
+            assert!(app.modal.is_none());
+            assert!(!std::path::Path::new(&root).join("renamed.txt").exists());
+            assert!(app.tabs.iter().all(|tab| tab.path != "renamed.txt"));
+            assert!(
+                app.project
+                    .as_ref()
+                    .unwrap()
+                    .model
+                    .entries
+                    .iter()
+                    .all(|entry| entry.relative_path != "renamed.txt")
+            );
+        });
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    async fn check_report_diagnostics_merge_into_graph_and_clear_on_edit(cx: &mut TestAppContext) {
+        let temp_root = temp_fixture("check-merge");
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        open_temp_project(&app, cx, &temp_root);
+        app.update(cx, |app, cx| {
+            app.open_file("reference.excalidraw", cx);
+        });
+        cx.run_until_parked();
+        let before = app.read_with(cx, |app, _| app.active_graph().unwrap().diagnostics.len());
+        let report = serde_json::json!({
+            "ok": false,
+            "compiled": 0,
+            "failed": 1,
+            "nodes": [
+                {
+                    "nodeId": "node-source",
+                    "nodeName": "source",
+                    "status": "failed",
+                    "errorType": "syntax-error",
+                    "message": "bad source"
+                }
+            ],
+            "diagnostics": [
+                {
+                    "severity": "warning",
+                    "code": "unused-pin",
+                    "message": "unused output",
+                    "elementId": "node-source"
+                },
+                {
+                    "severity": "error",
+                    "code": "graph-wide",
+                    "message": "graph problem",
+                    "elementId": "not-in-graph"
+                }
+            ],
+            "error": {
+                "phase": "compile",
+                "message": "bad source",
+                "nodeId": "node-source",
+                "nodeName": "source",
+                "type": "syntax-error"
+            }
+        });
+        let result = Ok(saber_host::workspace::CheckGraphResult {
+            ok: false,
+            exit_code: Some(1),
+            stdout: "{}".into(),
+            stderr: String::new(),
+            report: Some(report),
+            timed_out: false,
+            duration_ms: 5,
+            interpreter: Some("python".into()),
+            message: None,
+        });
+        app.update(cx, |app, cx| {
+            app.apply_check_result("reference.excalidraw", &result);
+            cx.notify();
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert!(graph.diagnostics.len() > before);
+            assert!(graph.diagnostics.iter().any(|d| {
+                d.code == "unused-pin"
+                    && d.severity == Severity::Warning
+                    && d.element_id.as_deref() == Some("node-source")
+            }));
+            assert!(graph.diagnostics.iter().any(|d| {
+                d.code == "syntax-error" && d.element_id.as_deref() == Some("node-source")
+            }));
+            assert!(
+                graph
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "graph-wide" && d.element_id.is_none())
+            );
+            assert_eq!(graph.check_diagnostics.len(), 3);
+        });
+
+        // Structural edit clears stale compiler results.
+        app.update(cx, |app, cx| {
+            if let Some(graph) = app.active_graph_mut() {
+                graph.graph.nodes.pop();
+            }
+            app.commit_active_graph(None);
+            cx.notify();
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert!(graph.check_diagnostics.is_empty());
+            assert!(
+                graph
+                    .diagnostics
+                    .iter()
+                    .all(|d| d.code != "unused-pin" && d.code != "graph-wide")
+            );
+        });
+
+        // Errors from the host fall back to a graph-level diagnostic.
+        let failed = Err("compiler unavailable".to_string());
+        app.update(cx, |app, cx| {
+            app.apply_check_result("reference.excalidraw", &failed);
+            cx.notify();
+        });
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert!(graph.diagnostics.iter().any(|d| {
+                d.code == "check-error"
+                    && d.message.contains("compiler unavailable")
+                    && d.element_id.is_none()
+            }));
+        });
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    async fn inspector_node_tests_add_delete_and_reload(cx: &mut TestAppContext) {
+        let temp_root = temp_fixture("node-tests");
+        let root = temp_root.to_string_lossy().to_string();
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        open_temp_project(&app, cx, &temp_root);
+        app.update(cx, |app, cx| {
+            app.open_file("reference.excalidraw", cx);
+        });
+        cx.run_until_parked();
+        app.update(cx, |app, cx| {
+            app.add_test_case_for_node("node-source", cx);
+        });
+        app.read_with(cx, |app, _| {
+            let project = app.project.as_ref().unwrap();
+            let suite = project
+                .model
+                .test_suites
+                .iter()
+                .find(|suite| suite.node_name == "source")
+                .expect("source suite indexed");
+            assert_eq!(suite.cases.len(), 1);
+            assert_eq!(suite.tests_path, ".tests");
+            assert_eq!(suite.cases[0].name, "case 1");
+            let raw = std::fs::read_to_string(std::path::Path::new(&root).join(".tests")).unwrap();
+            assert!(raw.contains("\"source\""));
+        });
+        app.update(cx, |app, cx| {
+            app.add_test_case_for_node("node-source", cx);
+        });
+        app.update(cx, |app, cx| {
+            app.delete_test_case_for_node("node-source", 0, cx);
+        });
+        app.read_with(cx, |app, _| {
+            let suite = app
+                .project
+                .as_ref()
+                .unwrap()
+                .model
+                .test_suites
+                .iter()
+                .find(|suite| suite.node_name == "source")
+                .unwrap();
+            assert_eq!(suite.cases.len(), 1);
+            assert_eq!(suite.cases[0].name, "case 2");
+        });
+        app.update(cx, |app, cx| {
+            app.delete_test_case_for_node("node-source", 0, cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert!(
+                app.project
+                    .as_ref()
+                    .unwrap()
+                    .model
+                    .test_suites
+                    .iter()
+                    .all(|suite| suite.node_name != "source")
+            );
+        });
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[gpui::test]
+    async fn inspector_docstring_loads_and_caches(cx: &mut TestAppContext) {
+        let temp_root = temp_fixture("docstring");
+        let script_path = temp_root.join("scripts/math.py");
+        let original = std::fs::read_to_string(&script_path).unwrap();
+        let updated = original.replace(
+            "def source() -> int:\n    return 41",
+            "def source() -> int:\n    \"\"\"Returns the source value.\"\"\"\n    return 41",
+        );
+        std::fs::write(&script_path, updated).unwrap();
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        open_temp_project(&app, cx, &temp_root);
+        app.update(cx, |app, cx| {
+            app.open_file("reference.excalidraw", cx);
+            let graph = app.active_graph_mut().unwrap();
+            graph.selected_node = Some("node-source".into());
+            graph.selected_nodes = vec!["node-source".into()];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        app.update(cx, |app, cx| {
+            app.ensure_selected_docstring(cx);
+        });
+        cx.run_until_parked();
+        let mut tries = 0;
+        loop {
+            let state = app.read_with(cx, |app, _| {
+                app.active_graph().and_then(|graph| {
+                    graph
+                        .docstrings
+                        .get("python:scripts/math.py:source")
+                        .cloned()
+                })
+            });
+            if matches!(state, Some(DocstringState::Loaded(_))) || tries > 40 {
+                break;
+            }
+            tries += 1;
+            cx.run_until_parked();
+        }
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            assert_eq!(
+                graph.docstrings.get("python:scripts/math.py:source"),
+                Some(&DocstringState::Loaded(Some(
+                    "Returns the source value.".into()
+                )))
+            );
+        });
         let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

@@ -320,6 +320,40 @@ pub fn delete_file(root: &str, relative: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot delete {}: {error}", path.display()))
 }
 
+pub fn rename_file(root: &str, relative: &str, new_relative: &str) -> Result<(), String> {
+    let (root_path, source) = resolve_relative(root, relative)?;
+    if !source.is_file() {
+        return Err(format!("file not found: {}", source.display()));
+    }
+    let (_, destination) = resolve_relative(root, new_relative)?;
+    if source == destination {
+        return Ok(());
+    }
+    let canonical_source = fs::canonicalize(&source)
+        .map_err(|error| format!("cannot resolve {}: {error}", source.display()))?;
+    if !canonical_source.starts_with(&root_path) {
+        return Err("path must stay inside the project root".to_string());
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "invalid destination path".to_string())?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|error| format!("cannot resolve {}: {error}", parent.display()))?;
+    if !canonical_parent.starts_with(&root_path) {
+        return Err("destination must stay inside the project root".to_string());
+    }
+    if destination.exists() {
+        return Err(format!(
+            "destination already exists: {}",
+            destination.display()
+        ));
+    }
+    fs::rename(&canonical_source, &destination)
+        .map_err(|error| format!("cannot rename {}: {error}", source.display()))
+}
+
 pub fn open_in_default_editor(root: &str, relative: &str) -> Result<(), String> {
     let (_, path) = resolve_relative(root, relative)?;
     if !path.is_file() {
@@ -1589,6 +1623,21 @@ mod tests {
         assert_eq!(report["ok"], false);
         assert_eq!(report["compiled"], 0);
         assert!(report["error"]["message"].as_str().is_some());
+    }
+
+    #[test]
+    fn rename_file_moves_within_root_and_refuses_overwrite() {
+        let dir = temp_project();
+        let root = dir.path().to_string_lossy().to_string();
+        write_text_file(&root, "notes/a.txt", "hello").unwrap();
+        write_text_file(&root, "notes/b.txt", "existing").unwrap();
+        rename_file(&root, "notes/a.txt", "notes/c.txt").unwrap();
+        assert!(!dir.path().join("notes/a.txt").exists());
+        assert_eq!(read_text_file(&root, "notes/c.txt").unwrap(), "hello");
+        let error = rename_file(&root, "notes/c.txt", "notes/b.txt").unwrap_err();
+        assert!(error.contains("already exists"));
+        let error = rename_file(&root, "notes/c.txt", "../escape.txt").unwrap_err();
+        assert!(error.contains("stay inside"));
     }
 
     #[test]
