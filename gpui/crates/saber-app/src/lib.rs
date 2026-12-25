@@ -2,13 +2,14 @@
 
 mod terminal;
 mod text_buffer;
+mod theme;
 
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
     QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, canvas,
-    div, point, px, rgb, rgba, size,
+    div, point, px, size,
 };
 use gpui_platform::application;
 use saber_core::canvas::{
@@ -36,7 +37,10 @@ use saber_core::graph_file::{
 use saber_core::graph_signals::parse_graph_signals_detailed;
 use saber_core::graph_vars::parse_graph_vars_detailed;
 use saber_core::history::SnapshotHistory;
-use saber_core::keybindings::default_keybindings;
+use saber_core::keybindings::{
+    KEYBINDING_ACTIONS, KeyEvent, binding_from_event, default_keybindings, event_matches_binding,
+    normalize_binding, validate_binding,
+};
 use saber_core::model::{
     FileEntry, FileKind, NodeDefinition, NodeTestSuite, ProjectModel, Severity, TestCase,
     WorkspaceFiles,
@@ -73,6 +77,11 @@ use terminal::TerminalDock;
 use text_buffer::{
     TextField, clamp_cursor, delete_next, delete_prev, insert_text, line_index_at,
     line_start_offset, line_texts, move_down, move_end, move_home, move_left, move_right, move_up,
+};
+
+use theme::{
+    THEME_OPTIONS, ThemeMode, normalize_theme_id, normalize_theme_mode, raw_rgb, rgb, rgba,
+    set_active as set_active_theme,
 };
 
 const BG: u32 = 0x0f1115;
@@ -355,6 +364,32 @@ enum SettingsField {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsSection {
+    Appearance,
+    Shortcuts,
+    OpenCode,
+    General,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 4] = [
+        SettingsSection::Appearance,
+        SettingsSection::Shortcuts,
+        SettingsSection::OpenCode,
+        SettingsSection::General,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::Shortcuts => "Shortcuts",
+            SettingsSection::OpenCode => "OpenCode",
+            SettingsSection::General => "General",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AgentField {
     Title,
     Prompt,
@@ -476,6 +511,9 @@ pub struct SaberApp {
     settings_server_url: TextField,
     settings_password: TextField,
     settings_focus: SettingsField,
+    settings_section: SettingsSection,
+    recording_binding: Option<String>,
+    binding_error: Option<String>,
     settings_testing: bool,
     settings_status: Option<(bool, String)>,
     agent_sessions: Vec<AgentSessionEntry>,
@@ -1348,9 +1386,11 @@ impl SaberApp {
             AppConfig::default()
         };
         config.normalize();
-        if config.theme.is_empty() {
-            config.theme = "dark".into();
-        }
+        config.theme = normalize_theme_id(&config.theme).to_string();
+        config.theme_mode = normalize_theme_mode(&config.theme_mode)
+            .as_str()
+            .to_string();
+        set_active_theme(&config.theme, normalize_theme_mode(&config.theme_mode));
         if config.keybindings.is_empty() {
             config.keybindings = default_keybindings()
                 .into_iter()
@@ -1385,6 +1425,9 @@ impl SaberApp {
             settings_server_url: TextField::new(initial_connection.server_url.unwrap_or_default()),
             settings_password: TextField::new(initial_connection.password.unwrap_or_default()),
             settings_focus: SettingsField::Executable,
+            settings_section: SettingsSection::Appearance,
+            recording_binding: None,
+            binding_error: None,
             settings_testing: false,
             settings_status: None,
             agent_sessions: Vec::new(),
@@ -2880,6 +2923,9 @@ impl SaberApp {
         self.settings_server_url = TextField::new(connection.server_url.unwrap_or_default());
         self.settings_password = TextField::new(connection.password.unwrap_or_default());
         self.settings_focus = SettingsField::Executable;
+        self.settings_section = SettingsSection::Appearance;
+        self.recording_binding = None;
+        self.binding_error = None;
         self.settings_testing = false;
         self.settings_status = None;
     }
@@ -2890,6 +2936,146 @@ impl SaberApp {
         self.menu_open = false;
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    fn open_settings_modal_test(&mut self) {
+        self.reset_settings_fields_from_config();
+        self.modal = Some(Modal::Settings);
+    }
+
+    fn set_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {
+        self.config.theme = normalize_theme_id(theme_id).to_string();
+        set_active_theme(
+            &self.config.theme,
+            normalize_theme_mode(&self.config.theme_mode),
+        );
+        self.save_config_best_effort();
+        self.status = format!(
+            "Theme: {} ({})",
+            THEME_OPTIONS
+                .iter()
+                .find(|option| option.id == self.config.theme)
+                .map(|option| option.label)
+                .unwrap_or("Saber"),
+            normalize_theme_mode(&self.config.theme_mode).label()
+        );
+        cx.notify();
+    }
+
+    fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        self.config.theme_mode = mode.as_str().to_string();
+        set_active_theme(&self.config.theme, mode);
+        self.save_config_best_effort();
+        self.status = format!("Color mode: {}", mode.label());
+        cx.notify();
+    }
+
+    fn start_binding_recording(&mut self, action_id: String, cx: &mut Context<Self>) {
+        self.recording_binding = Some(action_id);
+        self.binding_error = None;
+        cx.notify();
+    }
+
+    fn restore_default_keybindings(&mut self, cx: &mut Context<Self>) {
+        self.config.keybindings = default_keybindings().into_iter().collect();
+        self.recording_binding = None;
+        self.binding_error = None;
+        self.save_config_best_effort();
+        self.status = "Restored default keyboard shortcuts".into();
+        cx.notify();
+    }
+
+    fn capture_keybinding(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(action_id) = self.recording_binding.clone() else {
+            return false;
+        };
+        let keystroke = &event.keystroke;
+        let key_lower = keystroke.key.to_ascii_lowercase();
+        if key_lower == "escape" {
+            self.recording_binding = None;
+            self.binding_error = None;
+            cx.notify();
+            return true;
+        }
+        if matches!(
+            key_lower.as_str(),
+            "control" | "shift" | "alt" | "platform" | "meta" | "function" | "super" | "cmd"
+        ) {
+            return true;
+        }
+        let key_event = KeyEvent {
+            key: if keystroke.key == " " {
+                "Space".into()
+            } else {
+                keystroke.key.clone()
+            },
+            ctrl: keystroke.modifiers.control || keystroke.modifiers.platform,
+            alt: keystroke.modifiers.alt,
+            shift: keystroke.modifiers.shift,
+            meta: false,
+        };
+        let Some(raw_binding) = binding_from_event(&key_event) else {
+            return true;
+        };
+        let normalized = normalize_binding(&raw_binding);
+        let bindings: HashMap<String, String> = self
+            .config
+            .keybindings
+            .iter()
+            .map(|(action, binding)| (action.clone(), binding.clone()))
+            .collect();
+        match validate_binding(&bindings, &action_id, &normalized) {
+            Some(error) => {
+                self.binding_error = Some(error);
+            }
+            None => {
+                self.config
+                    .keybindings
+                    .insert(action_id.clone(), normalized.clone());
+                self.recording_binding = None;
+                self.binding_error = None;
+                self.save_config_best_effort();
+                let action_label = KEYBINDING_ACTIONS
+                    .iter()
+                    .find(|action| action.id == action_id)
+                    .map(|action| action.label)
+                    .unwrap_or(action_id.as_str());
+                self.status = format!("{action_label}: {normalized}");
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn binding_matches(
+        &self,
+        action_id: &str,
+        event: &KeyDownEvent,
+        allow_extra_shift: bool,
+    ) -> bool {
+        let binding = self
+            .config
+            .keybindings
+            .get(action_id)
+            .map(String::as_str)
+            .unwrap_or("");
+        if binding.trim().is_empty() {
+            return false;
+        }
+        let keystroke = &event.keystroke;
+        let key_event = KeyEvent {
+            key: if keystroke.key == " " {
+                "Space".into()
+            } else {
+                keystroke.key.clone()
+            },
+            ctrl: keystroke.modifiers.control || keystroke.modifiers.platform,
+            alt: keystroke.modifiers.alt,
+            shift: keystroke.modifiers.shift,
+            meta: false,
+        };
+        event_matches_binding(&key_event, binding, allow_extra_shift)
     }
 
     fn save_opencode_settings(&mut self, cx: &mut Context<Self>) {
@@ -5057,6 +5243,11 @@ impl SaberApp {
         let alt = keystroke.modifiers.alt;
 
         if self.modal.is_some() {
+            if matches!(self.modal, Some(Modal::Settings)) && self.recording_binding.is_some() {
+                self.capture_keybinding(event, cx);
+                cx.stop_propagation();
+                return;
+            }
             let mut close_modal = false;
             let mut submit_modal = false;
             let mut save_settings = false;
@@ -5073,29 +5264,39 @@ impl SaberApp {
                         close_modal = true;
                     }
                 }
-                Modal::Settings => match key.as_str() {
-                    "escape" => close_modal = true,
-                    "enter" => save_settings = true,
-                    "tab" => {
-                        self.settings_focus = match (self.settings_focus, keystroke.modifiers.shift)
-                        {
-                            (SettingsField::Executable, true) => SettingsField::Password,
-                            (SettingsField::Executable, false) => SettingsField::ServerUrl,
-                            (SettingsField::ServerUrl, true) => SettingsField::Executable,
-                            (SettingsField::ServerUrl, false) => SettingsField::Password,
-                            (SettingsField::Password, true) => SettingsField::ServerUrl,
-                            (SettingsField::Password, false) => SettingsField::Executable,
-                        };
+                Modal::Settings => {
+                    let opencode_section = self.settings_section == SettingsSection::OpenCode;
+                    match key.as_str() {
+                        "escape" => close_modal = true,
+                        "enter" if opencode_section => save_settings = true,
+                        "tab" if opencode_section => {
+                            self.settings_focus =
+                                match (self.settings_focus, keystroke.modifiers.shift) {
+                                    (SettingsField::Executable, true) => SettingsField::Password,
+                                    (SettingsField::Executable, false) => SettingsField::ServerUrl,
+                                    (SettingsField::ServerUrl, true) => SettingsField::Executable,
+                                    (SettingsField::ServerUrl, false) => SettingsField::Password,
+                                    (SettingsField::Password, true) => SettingsField::ServerUrl,
+                                    (SettingsField::Password, false) => SettingsField::Executable,
+                                };
+                        }
+                        _ if opencode_section => {
+                            let field = match self.settings_focus {
+                                SettingsField::Executable => &mut self.settings_executable,
+                                SettingsField::ServerUrl => &mut self.settings_server_url,
+                                SettingsField::Password => &mut self.settings_password,
+                            };
+                            apply_text_field_key(
+                                field,
+                                &key,
+                                keystroke.key_char.as_deref(),
+                                ctrl,
+                                alt,
+                            );
+                        }
+                        _ => {}
                     }
-                    _ => {
-                        let field = match self.settings_focus {
-                            SettingsField::Executable => &mut self.settings_executable,
-                            SettingsField::ServerUrl => &mut self.settings_server_url,
-                            SettingsField::Password => &mut self.settings_password,
-                        };
-                        apply_text_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
-                    }
-                },
+                }
                 Modal::AgentSession {
                     title,
                     prompt,
@@ -5346,6 +5547,8 @@ impl SaberApp {
             }
             if close_modal {
                 self.modal = None;
+                self.recording_binding = None;
+                self.binding_error = None;
                 cx.notify();
             } else if save_settings {
                 self.save_opencode_settings(cx);
@@ -5393,6 +5596,21 @@ impl SaberApp {
         let editing_text = self
             .active_tab()
             .is_some_and(|tab| matches!(tab.body, TabBody::Text(_)));
+        let editing_inline = self
+            .active_graph()
+            .is_some_and(|graph| graph.editing_comment.is_some() || graph.property_edit.is_some());
+        if !editing_text && !editing_inline && self.project.is_some() {
+            if self.binding_matches("newGraph", event, false) {
+                self.open_new_graph_modal(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.binding_matches("newCatalogNode", event, false) {
+                self.open_new_script_modal(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if !editing_text && self.active_graph().is_some() {
             if key == "escape" && self.context_menu.is_some() {
                 self.context_menu = None;
@@ -5475,32 +5693,34 @@ impl SaberApp {
                 cx.stop_propagation();
                 return;
             }
-            if !ctrl && !alt && key == "a" {
+            if self.binding_matches("insertNode", event, false) {
                 self.open_node_search(SearchMode::Insert, cx);
                 cx.stop_propagation();
                 return;
             }
-            if !ctrl && !alt && key == "s" {
+            if self.binding_matches("selectNodes", event, false) {
                 self.open_node_search(SearchMode::Select, cx);
                 cx.stop_propagation();
                 return;
             }
-            if !ctrl && !alt && key == "w" {
+            if self.binding_matches("wireSelected", event, false) {
                 self.wire_selected_nodes(cx);
                 cx.stop_propagation();
                 return;
             }
-            if !ctrl && !alt && key == "c" {
-                if keystroke.modifiers.shift {
-                    self.add_area_comment(cx);
-                } else {
-                    self.add_free_comment(cx);
-                }
+            if self.binding_matches("addLabelComment", event, false) {
+                self.add_free_comment(cx);
                 cx.stop_propagation();
                 return;
             }
-            if !ctrl && !alt && key == "[" {
+            if self.binding_matches("addAreaComment", event, false) {
+                self.add_area_comment(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.binding_matches("firstSelected", event, false) {
                 if let Some(graph) = self.active_graph_mut() {
+                    graph.sync_selection();
                     if let Some(id) = graph
                         .selected_nodes
                         .first()
@@ -5514,8 +5734,9 @@ impl SaberApp {
                 cx.stop_propagation();
                 return;
             }
-            if !ctrl && !alt && key == "]" {
+            if self.binding_matches("lastSelected", event, false) {
                 if let Some(graph) = self.active_graph_mut() {
+                    graph.sync_selection();
                     if let Some(id) = graph
                         .selected_nodes
                         .last()
@@ -5529,27 +5750,28 @@ impl SaberApp {
                 cx.stop_propagation();
                 return;
             }
-            let navigation = if ctrl {
-                match key.as_str() {
-                    "h" => Some((DirectionKey::Left, true)),
-                    "j" => Some((DirectionKey::Down, true)),
-                    "k" => Some((DirectionKey::Up, true)),
-                    "l" => Some((DirectionKey::Right, true)),
-                    _ => None,
+            let navigation = [
+                ("navigateLeft", DirectionKey::Left),
+                ("navigateDown", DirectionKey::Down),
+                ("navigateUp", DirectionKey::Up),
+                ("navigateRight", DirectionKey::Right),
+            ];
+            for (action_id, direction) in navigation {
+                if self.binding_matches(action_id, event, false) {
+                    self.navigate_graph(direction);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
                 }
-            } else if !alt {
-                match key.as_str() {
-                    "h" => Some((DirectionKey::Left, false)),
-                    "j" => Some((DirectionKey::Down, false)),
-                    "k" => Some((DirectionKey::Up, false)),
-                    "l" => Some((DirectionKey::Right, false)),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if let Some((direction, movement)) = navigation {
-                if movement {
+            }
+            let movement = [
+                ("moveLeft", DirectionKey::Left),
+                ("moveDown", DirectionKey::Down),
+                ("moveUp", DirectionKey::Up),
+                ("moveRight", DirectionKey::Right),
+            ];
+            for (action_id, direction) in movement {
+                if self.binding_matches(action_id, event, true) {
                     let step = if keystroke.modifiers.shift { 1.0 } else { 10.0 };
                     let (dx, dy) = match direction {
                         DirectionKey::Left => (-step, 0.0),
@@ -5558,12 +5780,10 @@ impl SaberApp {
                         DirectionKey::Down => (0.0, step),
                     };
                     self.move_selected_nodes(dx, dy);
-                } else {
-                    self.navigate_graph(direction);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
                 }
-                cx.notify();
-                cx.stop_propagation();
-                return;
             }
             return;
         }
@@ -10232,6 +10452,618 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_settings_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mode = normalize_theme_mode(&self.config.theme_mode);
+        let current_theme = normalize_theme_id(&self.config.theme);
+        let mut tabs = div().flex().items_center().gap_1();
+        for section in SettingsSection::ALL {
+            tabs = tabs.child(self.small_button(
+                format!("settings-tab-{:?}", section),
+                section.label().into(),
+                self.settings_section == section,
+                cx,
+                move |app, _window, cx| {
+                    app.settings_section = section;
+                    app.recording_binding = None;
+                    app.binding_error = None;
+                    cx.notify();
+                },
+            ));
+        }
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Settings"),
+            )
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "{} · {}",
+                        THEME_OPTIONS
+                            .iter()
+                            .find(|option| option.id == current_theme)
+                            .map(|option| option.label)
+                            .unwrap_or("Saber"),
+                        mode.label()
+                    )),
+            );
+
+        let content = match self.settings_section {
+            SettingsSection::Appearance => {
+                let mut theme_rows: Vec<AnyElement> = Vec::new();
+                for chunk in THEME_OPTIONS.chunks(2) {
+                    let mut row = div().flex().items_stretch().gap_2();
+                    for option in chunk {
+                        let active = current_theme == option.id;
+                        let preview = option.preview(mode);
+                        let option_id = option.id.to_string();
+                        let card = div()
+                            .id(format!("theme-card-{}", option.id))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .p_2()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(if active { 0x263452 } else { CANVAS })),
+                                Some((
+                                    if active { 2.0 } else { 1.0 },
+                                    rgb(if active { ACCENT } else { BORDER }),
+                                )),
+                                5.0,
+                            ))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                app.set_theme(&option_id, cx);
+                            }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(48.0))
+                                    .h(px(32.0))
+                                    .flex_none()
+                                    .child(chamfer_surface(
+                                        Some(raw_rgb(preview.background)),
+                                        Some((1.0, raw_rgb(preview.surface))),
+                                        3.0,
+                                    ))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(6.0))
+                                            .top(px(6.0))
+                                            .w(px(20.0))
+                                            .h(px(4.0))
+                                            .child(chamfer_surface(
+                                                Some(raw_rgb(preview.text)),
+                                                None,
+                                                1.5,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(6.0))
+                                            .bottom(px(6.0))
+                                            .right(px(6.0))
+                                            .h(px(7.0))
+                                            .child(chamfer_surface(
+                                                Some(raw_rgb(preview.surface)),
+                                                None,
+                                                2.0,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(3.0))
+                                                    .top(px(2.0))
+                                                    .w(px(8.0))
+                                                    .h(px(3.0))
+                                                    .child(chamfer_surface(
+                                                        Some(raw_rgb(preview.accent)),
+                                                        None,
+                                                        1.0,
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(TEXT))
+                                                    .child(option.label),
+                                            )
+                                            .when(active, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_size(px(9.0))
+                                                        .text_color(rgb(ACCENT))
+                                                        .child("●"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(9.0))
+                                            .text_color(rgb(MUTED))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(option.description),
+                                    ),
+                            );
+                        row = row.child(card);
+                    }
+                    if chunk.len() == 1 {
+                        row = row.child(div().flex_1());
+                    }
+                    theme_rows.push(row.into_any_element());
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child("Color mode"),
+                                    )
+                                    .child(div().text_size(px(9.5)).text_color(rgb(MUTED)).child(
+                                        "Switch every theme between its dark and light palette.",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(self.small_button(
+                                        "theme-mode-dark".into(),
+                                        "Dark".into(),
+                                        mode == ThemeMode::Dark,
+                                        cx,
+                                        |app, _window, cx| {
+                                            app.set_theme_mode(ThemeMode::Dark, cx);
+                                        },
+                                    ))
+                                    .child(self.small_button(
+                                        "theme-mode-light".into(),
+                                        "Light".into(),
+                                        mode == ThemeMode::Light,
+                                        cx,
+                                        |app, _window, cx| {
+                                            app.set_theme_mode(ThemeMode::Light, cx);
+                                        },
+                                    )),
+                            ),
+                    )
+                    .children(theme_rows)
+                    .child(
+                        div().text_size(px(9.5)).text_color(rgb(MUTED)).child(
+                            "Theme and mode are saved to config.json and applied immediately.",
+                        ),
+                    )
+                    .into_any_element()
+            }
+            SettingsSection::Shortcuts => {
+                let mut shortcut_rows: Vec<AnyElement> = Vec::new();
+                for chunk in KEYBINDING_ACTIONS.chunks(2) {
+                    let mut row = div().flex().items_center().gap_2();
+                    for action in chunk {
+                        let binding = self
+                            .config
+                            .keybindings
+                            .get(action.id)
+                            .cloned()
+                            .unwrap_or_default();
+                        let recording = self.recording_binding.as_deref() == Some(action.id);
+                        let action_id = action.id.to_string();
+                        let label = if recording {
+                            "Press keys…".to_string()
+                        } else if binding.is_empty() {
+                            "Unbound".to_string()
+                        } else {
+                            binding
+                        };
+                        let scope = match action.scope {
+                            saber_core::keybindings::KeybindingScope::Global => "global",
+                            saber_core::keybindings::KeybindingScope::Graph => "graph",
+                        };
+                        row = row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .w(px(286.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(TEXT))
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(action.label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(9.0))
+                                                .text_color(rgb(MUTED))
+                                                .child(format!("{} · {}", action.group, scope)),
+                                        ),
+                                )
+                                .child(self.small_button(
+                                    format!("keybind-btn-{}", action.id),
+                                    label,
+                                    recording,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.start_binding_recording(action_id.clone(), cx);
+                                    },
+                                )),
+                        );
+                    }
+                    shortcut_rows.push(row.into_any_element());
+                }
+                let mut content = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child("Keyboard shortcuts"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("Click a shortcut, then press the new key combination. Esc cancels recording."),
+                                    ),
+                            )
+                            .child(self.secondary_button(
+                                "Restore defaults",
+                                cx,
+                                |app, _window, cx| {
+                                    app.restore_default_keybindings(cx);
+                                },
+                            )),
+                    )
+                    .child(div().flex().flex_col().gap_1().children(shortcut_rows));
+                if let Some(error) = &self.binding_error {
+                    content = content.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(ERROR))
+                            .child(error.clone()),
+                    );
+                }
+                content.into_any_element()
+            }
+            SettingsSection::OpenCode => {
+                let (settings_status_text, settings_status_color) = if self.settings_testing {
+                    ("Testing OpenCode connection…".to_string(), MUTED)
+                } else {
+                    match &self.settings_status {
+                        Some((true, message)) => (message.clone(), OK),
+                        Some((false, message)) => (message.clone(), ERROR),
+                        None => ("Not tested".to_string(), MUTED),
+                    }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child("OpenCode connection"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child("The CLI used for background agent sessions. Credentials stay in config.json."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Executable"),
+                            )
+                            .child(
+                                input_box(
+                                    "settings-opencode-executable".into(),
+                                    &self.settings_executable.value,
+                                    self.settings_executable.cursor,
+                                    self.settings_focus == SettingsField::Executable,
+                                    "opencode",
+                                )
+                                .on_click(cx.listener(
+                                    |app, _: &gpui::ClickEvent, _window, cx| {
+                                        app.settings_focus = SettingsField::Executable;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Server URL"),
+                            )
+                            .child(
+                                input_box(
+                                    "settings-opencode-server-url".into(),
+                                    &self.settings_server_url.value,
+                                    self.settings_server_url.cursor,
+                                    self.settings_focus == SettingsField::ServerUrl,
+                                    "blank for local OpenCode",
+                                )
+                                .on_click(cx.listener(
+                                    |app, _: &gpui::ClickEvent, _window, cx| {
+                                        app.settings_focus = SettingsField::ServerUrl;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(88.0))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Password"),
+                            )
+                            .child(
+                                input_box(
+                                    "settings-opencode-password".into(),
+                                    &self.settings_password.value,
+                                    self.settings_password.cursor,
+                                    self.settings_focus == SettingsField::Password,
+                                    "optional server password",
+                                )
+                                .on_click(cx.listener(
+                                    |app, _: &gpui::ClickEvent, _window, cx| {
+                                        app.settings_focus = SettingsField::Password;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(settings_status_color))
+                            .child(settings_status_text),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.secondary_button(
+                                "Test connection",
+                                cx,
+                                |app, _window, cx| {
+                                    app.test_opencode_connection_from_settings(cx);
+                                },
+                            ))
+                            .child(self.primary_button(
+                                "Save connection",
+                                cx,
+                                |app, _window, cx| {
+                                    app.save_opencode_settings(cx);
+                                },
+                            ))
+                            .child(self.secondary_button("Clear", cx, |app, _window, cx| {
+                                app.clear_opencode_settings(cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
+            SettingsSection::General => {
+                let edge_label = self.config.edge_style.label();
+                let backend_text = if self.backend.ok {
+                    format!(
+                        "{} · {}",
+                        self.backend.display_label(),
+                        self.backend.backend_path.as_deref().unwrap_or("")
+                    )
+                } else {
+                    self.backend
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".into())
+                };
+                let config_path_text = config_path()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|error| error);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(setting_row("Config file", config_path_text))
+                    .child(setting_row(
+                        "Keybindings",
+                        format!("{} configured", self.config.keybindings.len()),
+                    ))
+                    .child(setting_row(
+                        "Recent projects",
+                        format!("{} saved", self.config.recent_projects.len()),
+                    ))
+                    .child(setting_row("Edge style", edge_label.to_string()))
+                    .child(setting_row(
+                        "Grid snap",
+                        if self.config.snap_to_grid {
+                            format!("On ({GRID_SIZE:.0} px grid)")
+                        } else {
+                            "Off".into()
+                        },
+                    ))
+                    .child(setting_row("Compiler backend", backend_text))
+                    .child(
+                        div()
+                            .mt_1()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("settings-edge-style")
+                                    .px_3()
+                                    .py_1()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        Some(rgb(PANEL_ALT)),
+                                        Some((1.0, rgb(BORDER))),
+                                        5.0,
+                                    ))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(TEXT))
+                                    .child(format!("Edge style: {edge_label}"))
+                                    .on_click(cx.listener(
+                                        |app, _: &gpui::ClickEvent, _window, cx| {
+                                            app.config.edge_style = app.config.edge_style.next();
+                                            app.save_config_best_effort();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-grid-snap")
+                                    .px_3()
+                                    .py_1()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        Some(rgb(PANEL_ALT)),
+                                        Some((1.0, rgb(BORDER))),
+                                        5.0,
+                                    ))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(TEXT))
+                                    .child(format!(
+                                        "Grid snap: {}",
+                                        if self.config.snap_to_grid {
+                                            "on"
+                                        } else {
+                                            "off"
+                                        }
+                                    ))
+                                    .on_click(cx.listener(
+                                        |app, _: &gpui::ClickEvent, _window, cx| {
+                                            app.config.snap_to_grid = !app.config.snap_to_grid;
+                                            app.save_config_best_effort();
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(header)
+            .child(tabs)
+            .child(
+                div()
+                    .min_h(px(320.0))
+                    .max_h(px(430.0))
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .child(div().flex().justify_end().child(self.primary_button(
+                "Close",
+                cx,
+                |app, window, cx| {
+                    app.modal = None;
+                    app.recording_binding = None;
+                    app.binding_error = None;
+                    window.focus(&app.focus_handle, cx);
+                    cx.notify();
+                },
+            )))
+            .into_any_element()
+    }
+
     fn render_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(modal) = self.modal.as_ref() else {
             return div().into_any_element();
@@ -10949,256 +11781,7 @@ impl SaberApp {
                     )))
                     .into_any_element()
             }
-            Modal::Settings => {
-                let config_path_text = config_path()
-                    .map(|path| path.to_string_lossy().to_string())
-                    .unwrap_or_else(|error| error);
-                let edge_label = self.config.edge_style.label();
-                let backend_text = if self.backend.ok {
-                    format!(
-                        "{} · {}",
-                        self.backend.display_label(),
-                        self.backend.backend_path.as_deref().unwrap_or("")
-                    )
-                } else {
-                    self.backend
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "unavailable".into())
-                };
-                let (settings_status_text, settings_status_color) = if self.settings_testing {
-                    ("Testing OpenCode connection…".to_string(), MUTED)
-                } else {
-                    match &self.settings_status {
-                        Some((true, message)) => (message.clone(), OK),
-                        Some((false, message)) => (message.clone(), ERROR),
-                        None => ("Not tested".to_string(), MUTED),
-                    }
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child("Settings"),
-                    )
-                    .child(setting_row("Config file", config_path_text))
-                    .child(setting_row("Theme", self.config.theme.clone()))
-                    .child(setting_row(
-                        "Keybindings",
-                        format!("{} configured", self.config.keybindings.len()),
-                    ))
-                    .child(setting_row(
-                        "Recent projects",
-                        format!("{} saved", self.config.recent_projects.len()),
-                    ))
-                    .child(setting_row("Edge style", edge_label.to_string()))
-                    .child(setting_row(
-                        "Grid snap",
-                        if self.config.snap_to_grid {
-                            format!("On ({GRID_SIZE:.0} px grid)")
-                        } else {
-                            "Off".into()
-                        },
-                    ))
-                    .child(setting_row("Compiler backend", backend_text))
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_size(px(10.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
-                            .child("OPENCODE CONNECTION"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Executable"),
-                            )
-                            .child(
-                                input_box(
-                                    "settings-opencode-executable".into(),
-                                    &self.settings_executable.value,
-                                    self.settings_executable.cursor,
-                                    self.settings_focus == SettingsField::Executable,
-                                    "opencode",
-                                )
-                                .on_click(cx.listener(
-                                    |app, _: &gpui::ClickEvent, _window, cx| {
-                                        app.settings_focus = SettingsField::Executable;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Server URL"),
-                            )
-                            .child(
-                                input_box(
-                                    "settings-opencode-server-url".into(),
-                                    &self.settings_server_url.value,
-                                    self.settings_server_url.cursor,
-                                    self.settings_focus == SettingsField::ServerUrl,
-                                    "blank for local OpenCode",
-                                )
-                                .on_click(cx.listener(
-                                    |app, _: &gpui::ClickEvent, _window, cx| {
-                                        app.settings_focus = SettingsField::ServerUrl;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Password"),
-                            )
-                            .child(
-                                input_box(
-                                    "settings-opencode-password".into(),
-                                    &self.settings_password.value,
-                                    self.settings_password.cursor,
-                                    self.settings_focus == SettingsField::Password,
-                                    "optional server password",
-                                )
-                                .on_click(cx.listener(
-                                    |app, _: &gpui::ClickEvent, _window, cx| {
-                                        app.settings_focus = SettingsField::Password;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(settings_status_color))
-                            .child(settings_status_text),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(self.secondary_button(
-                                "Test connection",
-                                cx,
-                                |app, _window, cx| {
-                                    app.test_opencode_connection_from_settings(cx);
-                                },
-                            ))
-                            .child(self.primary_button(
-                                "Save connection",
-                                cx,
-                                |app, _window, cx| {
-                                    app.save_opencode_settings(cx);
-                                },
-                            ))
-                            .child(self.secondary_button("Clear", cx, |app, _window, cx| {
-                                app.clear_opencode_settings(cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("settings-edge-style")
-                                            .px_3()
-                                            .py_1()
-                                            .relative()
-                                            .child(chamfer_surface(
-                                                Some(rgb(PANEL_ALT)),
-                                                Some((1.0, rgb(BORDER))),
-                                                5.0,
-                                            ))
-                                            .cursor_pointer()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(TEXT))
-                                            .child(format!("Edge style: {edge_label}"))
-                                            .on_click(cx.listener(
-                                                |app, _: &gpui::ClickEvent, _window, cx| {
-                                                    app.config.edge_style =
-                                                        app.config.edge_style.next();
-                                                    app.save_config_best_effort();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("settings-grid-snap")
-                                            .px_3()
-                                            .py_1()
-                                            .relative()
-                                            .child(chamfer_surface(
-                                                Some(rgb(PANEL_ALT)),
-                                                Some((1.0, rgb(BORDER))),
-                                                5.0,
-                                            ))
-                                            .cursor_pointer()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(TEXT))
-                                            .child(format!(
-                                                "Grid snap: {}",
-                                                if self.config.snap_to_grid {
-                                                    "on"
-                                                } else {
-                                                    "off"
-                                                }
-                                            ))
-                                            .on_click(cx.listener(
-                                                |app, _: &gpui::ClickEvent, _window, cx| {
-                                                    app.config.snap_to_grid =
-                                                        !app.config.snap_to_grid;
-                                                    app.save_config_best_effort();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    ),
-                            )
-                            .child(self.primary_button("Close", cx, |app, window, cx| {
-                                app.modal = None;
-                                window.focus(&app.focus_handle, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element()
-            }
+            Modal::Settings => self.render_settings_modal(cx),
             Modal::AgentSession {
                 title,
                 prompt,
@@ -11546,6 +12129,11 @@ impl SaberApp {
             }
         };
 
+        let modal_width = if matches!(self.modal, Some(Modal::Settings)) {
+            620.0
+        } else {
+            520.0
+        };
         div()
             .occlude()
             .absolute()
@@ -11559,7 +12147,7 @@ impl SaberApp {
             .bg(rgba(0x05070a99))
             .child(
                 div()
-                    .w(px(520.0))
+                    .w(px(modal_width))
                     .p_4()
                     .relative()
                     .child(chamfer_surface(
@@ -11928,6 +12516,10 @@ fn add_elbow_path_to_builder(
 
 impl Render for SaberApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        set_active_theme(
+            &self.config.theme,
+            normalize_theme_mode(&self.config.theme_mode),
+        );
         self.ensure_selected_docstring(cx);
         let active_graph_for_panel = self.active_graph().map(|graph| {
             (
@@ -13904,6 +14496,7 @@ mod tests {
         app.update(cx, |app, _cx| {
             app.reset_settings_fields_from_config();
             app.modal = Some(Modal::Settings);
+            app.settings_section = SettingsSection::OpenCode;
             app.settings_focus = SettingsField::ServerUrl;
         });
         cx.simulate_input("http://localhost:4096");
@@ -13940,6 +14533,109 @@ mod tests {
             assert_eq!(app.settings_executable.value, "opencode");
             assert_eq!(app.settings_server_url.value, "");
             assert_eq!(app.settings_password.value, "");
+        });
+    }
+
+    #[gpui::test]
+    async fn settings_theme_and_keybinding_editing(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        app.update(cx, |app, cx| {
+            app.open_settings_modal_test();
+            app.settings_section = SettingsSection::Shortcuts;
+            app.start_binding_recording("insertNode".into(), cx);
+        });
+        cx.simulate_keystrokes("i");
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.config.keybindings.get("insertNode").map(String::as_str),
+                Some("i")
+            );
+            assert!(app.recording_binding.is_none());
+            assert!(app.binding_error.is_none());
+        });
+
+        // Conflicts are rejected and keep the editor recording.
+        app.update(cx, |app, cx| {
+            app.start_binding_recording("wireSelected".into(), cx);
+        });
+        cx.simulate_keystrokes("i");
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.config
+                    .keybindings
+                    .get("wireSelected")
+                    .map(String::as_str),
+                Some("w")
+            );
+            assert!(app.recording_binding.is_some());
+            assert!(
+                app.binding_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("already used"))
+            );
+        });
+        // Esc cancels recording without closing the settings modal.
+        cx.simulate_keystrokes("escape");
+        app.read_with(cx, |app, _| {
+            assert!(app.recording_binding.is_none());
+            assert!(app.binding_error.is_none());
+            assert!(matches!(app.modal, Some(Modal::Settings)));
+        });
+
+        app.update(cx, |app, cx| {
+            app.set_theme("tokyo-night", cx);
+            app.set_theme_mode(ThemeMode::Light, cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.config.theme, "tokyo-night");
+            assert_eq!(app.config.theme_mode, "light");
+            assert_eq!(
+                normalize_theme_mode(&app.config.theme_mode),
+                ThemeMode::Light
+            );
+        });
+
+        // The edited shortcut is active immediately and the old one no longer fires.
+        app.update(cx, |app, _| {
+            app.modal = None;
+        });
+        cx.simulate_keystrokes("i");
+        app.read_with(cx, |app, _| {
+            assert!(matches!(
+                app.modal,
+                Some(Modal::NodeSearch {
+                    mode: SearchMode::Insert,
+                    ..
+                })
+            ));
+        });
+        app.update(cx, |app, _| {
+            app.modal = None;
+        });
+        cx.simulate_keystrokes("a");
+        app.read_with(cx, |app, _| {
+            assert!(app.modal.is_none());
+        });
+
+        app.update(cx, |app, cx| {
+            app.restore_default_keybindings(cx);
+        });
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.config.keybindings.get("insertNode").map(String::as_str),
+                Some("a")
+            );
+        });
+        cx.simulate_keystrokes("a");
+        app.read_with(cx, |app, _| {
+            assert!(matches!(
+                app.modal,
+                Some(Modal::NodeSearch {
+                    mode: SearchMode::Insert,
+                    ..
+                })
+            ));
         });
     }
 

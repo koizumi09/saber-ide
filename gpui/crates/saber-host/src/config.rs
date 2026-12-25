@@ -19,6 +19,44 @@ fn default_snap_to_grid() -> bool {
     true
 }
 
+fn default_theme() -> String {
+    "saber".into()
+}
+
+fn default_theme_mode() -> String {
+    "dark".into()
+}
+
+pub const SUPPORTED_THEMES: &[&str] = &[
+    "saber",
+    "tokyo-night",
+    "dracula",
+    "nord",
+    "catppuccin",
+    "gruvbox",
+    "one-dark",
+    "rose-pine",
+    "solarized",
+    "github",
+];
+
+pub fn normalize_theme_id(raw: &str) -> String {
+    let value = raw.trim().to_ascii_lowercase();
+    if SUPPORTED_THEMES.contains(&value.as_str()) {
+        value
+    } else {
+        "saber".into()
+    }
+}
+
+pub fn normalize_theme_mode(raw: &str) -> String {
+    if raw.trim().eq_ignore_ascii_case("light") {
+        "light".into()
+    } else {
+        "dark".into()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -30,8 +68,10 @@ pub struct AppConfig {
     pub edge_style: EdgeStyle,
     #[serde(default = "default_snap_to_grid")]
     pub snap_to_grid: bool,
-    #[serde(default)]
+    #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,7 +85,8 @@ impl Default for AppConfig {
             last_project: None,
             edge_style: EdgeStyle::default(),
             snap_to_grid: true,
-            theme: String::new(),
+            theme: default_theme(),
+            theme_mode: default_theme_mode(),
             keybindings: BTreeMap::new(),
             opencode: None,
         }
@@ -82,9 +123,8 @@ impl EdgeStyle {
 impl AppConfig {
     pub fn normalize(&mut self) {
         self.recent_projects = normalize_recent_projects(&self.recent_projects);
-        if self.theme.trim().is_empty() {
-            self.theme = "dark".into();
-        }
+        self.theme = normalize_theme_id(&self.theme);
+        self.theme_mode = normalize_theme_mode(&self.theme_mode);
         if let Some(connection) = self.opencode.as_mut() {
             normalize_opencode_connection(connection);
         }
@@ -285,7 +325,8 @@ mod tests {
         assert_eq!(loaded.last_project.as_deref(), Some("/tmp/demo"));
         assert_eq!(loaded.edge_style, EdgeStyle::Orthogonal);
         assert!(!loaded.snap_to_grid);
-        assert_eq!(loaded.theme, "dark");
+        assert_eq!(loaded.theme, "saber");
+        assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(
             loaded.keybindings.get("newGraph").map(String::as_str),
             Some("g")
@@ -310,10 +351,27 @@ mod tests {
         assert!(json.get("lastProject").is_some());
         assert_eq!(json["edgeStyle"], "straight");
         assert_eq!(json["snapToGrid"], true);
+        assert_eq!(json["theme"], "saber");
+        assert_eq!(json["themeMode"], "dark");
         assert_eq!(EdgeStyle::Straight.next(), EdgeStyle::Curved);
         assert_eq!(EdgeStyle::Curved.next(), EdgeStyle::Orthogonal);
         assert_eq!(EdgeStyle::Orthogonal.next(), EdgeStyle::Straight);
     }
+    #[test]
+    fn normalizes_legacy_theme_values_and_modes() {
+        let mut config = AppConfig::default();
+        config.theme = "dark".into();
+        config.theme_mode = "LIGHT".into();
+        config.normalize();
+        assert_eq!(config.theme, "saber");
+        assert_eq!(config.theme_mode, "light");
+        config.theme = "tokyo-night".into();
+        config.theme_mode = "sepia".into();
+        config.normalize();
+        assert_eq!(config.theme, "tokyo-night");
+        assert_eq!(config.theme_mode, "dark");
+    }
+
     #[test]
     fn opencode_connection_defaults_normalizes_and_roundtrips() {
         let mut config = AppConfig::default();
