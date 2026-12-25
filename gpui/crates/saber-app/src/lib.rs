@@ -6737,14 +6737,7 @@ impl SaberApp {
                     + project.model.catalog_issues.len()
             })
             .unwrap_or(0);
-        let backend_label = if self.backend.ok {
-            format!(
-                "Python {}",
-                self.backend.python_version.as_deref().unwrap_or("ready")
-            )
-        } else {
-            "backend unavailable".into()
-        };
+        let backend_label = self.backend.display_label();
         let backend_color = if self.backend.ok { OK } else { ERROR };
         div()
             .h(px(42.0))
@@ -10764,8 +10757,8 @@ impl SaberApp {
                 };
                 let backend_text = if self.backend.ok {
                     format!(
-                        "Python {} · {}",
-                        self.backend.python_version.as_deref().unwrap_or("ready"),
+                        "{} · {}",
+                        self.backend.display_label(),
                         self.backend.backend_path.as_deref().unwrap_or("")
                     )
                 } else {

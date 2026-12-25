@@ -86,28 +86,38 @@ fn write_saber_shim() -> Result<PathBuf, String> {
     let _guard = SHIM_LOCK
         .lock()
         .map_err(|_| "saber shim lock poisoned".to_string())?;
-    let backend = workspace::resolve_python_backend()?;
+    let backend = workspace::resolve_backend()?;
     let dir = saber_shim_dir();
     fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create '{}': {error}", dir.display()))?;
-    let pythonpath = match &backend.pythonpath {
-        Some(path) => Some(workspace::backend_pythonpath(path)?),
-        None => None,
-    };
 
     #[cfg(target_os = "windows")]
     {
         let mut script = String::from("@echo off\r\n");
-        if let Some(path) = &pythonpath {
-            script.push_str(&format!(
-                "set \"PYTHONPATH={}\"\r\n",
-                path.to_string_lossy()
-            ));
+        match &backend.process {
+            workspace::BackendProcess::Python {
+                interpreter,
+                pythonpath,
+            } => {
+                if let Some(path) = pythonpath {
+                    let pythonpath = workspace::backend_pythonpath(path)?;
+                    script.push_str(&format!(
+                        "set \"PYTHONPATH={}\"\r\n",
+                        pythonpath.to_string_lossy()
+                    ));
+                }
+                script.push_str(&format!(
+                    "{} -m saber_foundry %*\r\n",
+                    windows_quote(interpreter)
+                ));
+            }
+            workspace::BackendProcess::RustCli { executable } => {
+                script.push_str(&format!(
+                    "{} %*\r\n",
+                    windows_quote(&executable.to_string_lossy())
+                ));
+            }
         }
-        script.push_str(&format!(
-            "{} -m saber_foundry %*\r\n",
-            windows_quote(&backend.interpreter)
-        ));
         fs::write(dir.join("saber.cmd"), script)
             .map_err(|error| format!("cannot write saber shim: {error}"))?;
     }
@@ -116,16 +126,30 @@ fn write_saber_shim() -> Result<PathBuf, String> {
     {
         use std::os::unix::fs::PermissionsExt;
         let mut script = String::from("#!/bin/sh\n");
-        if let Some(path) = &pythonpath {
-            script.push_str(&format!(
-                "PYTHONPATH={} export PYTHONPATH\n",
-                shell_quote(&path.to_string_lossy())
-            ));
+        match &backend.process {
+            workspace::BackendProcess::Python {
+                interpreter,
+                pythonpath,
+            } => {
+                if let Some(path) = pythonpath {
+                    let pythonpath = workspace::backend_pythonpath(path)?;
+                    script.push_str(&format!(
+                        "PYTHONPATH={} export PYTHONPATH\n",
+                        shell_quote(&pythonpath.to_string_lossy())
+                    ));
+                }
+                script.push_str(&format!(
+                    "exec {} -m saber_foundry \"$@\"\n",
+                    shell_quote(interpreter)
+                ));
+            }
+            workspace::BackendProcess::RustCli { executable } => {
+                script.push_str(&format!(
+                    "exec {} \"$@\"\n",
+                    shell_quote(&executable.to_string_lossy())
+                ));
+            }
         }
-        script.push_str(&format!(
-            "exec {} -m saber_foundry \"$@\"\n",
-            shell_quote(&backend.interpreter)
-        ));
         let path = dir.join("saber");
         fs::write(&path, script).map_err(|error| format!("cannot write saber shim: {error}"))?;
         let mut permissions = fs::metadata(&path)

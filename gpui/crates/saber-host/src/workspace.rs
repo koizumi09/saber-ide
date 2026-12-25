@@ -112,6 +112,23 @@ pub struct BackendStatus {
     pub interpreter: Option<String>,
     pub backend_path: Option<String>,
     pub message: Option<String>,
+    #[serde(default)]
+    pub backend_kind: Option<String>,
+}
+
+impl BackendStatus {
+    pub fn display_label(&self) -> String {
+        if !self.ok {
+            return "backend unavailable".to_string();
+        }
+        match self.backend_kind.as_deref() {
+            Some("rust-cli") => "Rust CLI".to_string(),
+            _ => format!(
+                "Python {}",
+                self.python_version.as_deref().unwrap_or("ready")
+            ),
+        }
+    }
 }
 
 struct CapturedProcess {
@@ -625,7 +642,7 @@ pub fn check_node_compiles(
             interpreter: None,
         });
     }
-    let backend = match resolve_python_backend() {
+    let backend = match resolve_backend() {
         Ok(backend) => backend,
         Err(message) => {
             return Ok(ScriptCheckResult {
@@ -636,15 +653,9 @@ pub fn check_node_compiles(
             });
         }
     };
-    let pythonpath = match &backend.pythonpath {
-        Some(path) => Some(backend_pythonpath(path)?),
-        None => None,
-    };
-    let mut command = Command::new(&backend.interpreter);
+    let program = backend.program();
+    let mut command = backend.command("check-node")?;
     command
-        .arg("-m")
-        .arg("saber_foundry")
-        .arg("check-node")
         .arg(&catalog_path)
         .arg("--node")
         .arg(node_name)
@@ -652,12 +663,9 @@ pub fn check_node_compiles(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(pythonpath) = pythonpath {
-        command.env("PYTHONPATH", pythonpath);
-    }
     let output = command
         .output()
-        .map_err(|error| format!("cannot run '{}': {error}", backend.interpreter))?;
+        .map_err(|error| format!("cannot run '{program}': {error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let payload: serde_json::Value = match serde_json::from_str(&stdout) {
@@ -672,7 +680,7 @@ pub fn check_node_compiles(
                 ok: false,
                 available: true,
                 message: Some(message),
-                interpreter: Some(backend.interpreter),
+                interpreter: Some(program.clone()),
             });
         }
     };
@@ -698,7 +706,7 @@ pub fn check_node_compiles(
         ok,
         available: true,
         message,
-        interpreter: Some(backend.interpreter),
+        interpreter: Some(program),
     })
 }
 
@@ -874,14 +882,61 @@ pub(crate) fn backend_pythonpath(backend: &Path) -> Result<OsString, String> {
     env::join_paths(paths).map_err(|error| format!("invalid PYTHONPATH: {error}"))
 }
 
-pub(crate) struct ResolvedBackend {
-    pub(crate) interpreter: String,
-    pub(crate) pythonpath: Option<PathBuf>,
-    pub(crate) backend_path: String,
-    pub(crate) python_version: Option<String>,
+#[derive(Debug, Clone)]
+pub(crate) enum BackendProcess {
+    Python {
+        interpreter: String,
+        pythonpath: Option<PathBuf>,
+    },
+    RustCli {
+        executable: PathBuf,
+    },
 }
 
-pub(crate) fn resolve_python_backend() -> Result<ResolvedBackend, String> {
+pub(crate) struct ResolvedBackend {
+    pub(crate) process: BackendProcess,
+    pub(crate) backend_path: String,
+    pub(crate) version: Option<String>,
+}
+
+impl ResolvedBackend {
+    pub(crate) fn program(&self) -> String {
+        match &self.process {
+            BackendProcess::Python { interpreter, .. } => interpreter.clone(),
+            BackendProcess::RustCli { executable } => executable.to_string_lossy().to_string(),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.process {
+            BackendProcess::Python { .. } => "python",
+            BackendProcess::RustCli { .. } => "rust-cli",
+        }
+    }
+
+    pub(crate) fn command(&self, subcommand: &str) -> Result<Command, String> {
+        match &self.process {
+            BackendProcess::Python {
+                interpreter,
+                pythonpath,
+            } => {
+                let mut command = Command::new(interpreter);
+                command.arg("-m").arg("saber_foundry").arg(subcommand);
+                if let Some(path) = pythonpath {
+                    command.env("PYTHONPATH", backend_pythonpath(path)?);
+                }
+                Ok(command)
+            }
+            BackendProcess::RustCli { executable } => {
+                let mut command = Command::new(executable);
+                command.arg(subcommand);
+                Ok(command)
+            }
+        }
+    }
+}
+
+fn resolve_python_backend_inner() -> Result<ResolvedBackend, String> {
     if let Ok(configured) = env::var("SABER_FOUNDRY_PYTHONPATH") {
         let trimmed = configured.trim();
         if !trimmed.is_empty() {
@@ -907,10 +962,12 @@ pub(crate) fn resolve_python_backend() -> Result<ResolvedBackend, String> {
                     ))
                 });
             return Ok(ResolvedBackend {
-                interpreter,
-                pythonpath: Some(path.clone()),
+                process: BackendProcess::Python {
+                    interpreter,
+                    pythonpath: Some(path.clone()),
+                },
                 backend_path: path.to_string_lossy().to_string(),
-                python_version,
+                version: python_version,
             });
         }
     }
@@ -918,35 +975,128 @@ pub(crate) fn resolve_python_backend() -> Result<ResolvedBackend, String> {
     for interpreter in python_candidates() {
         if let Some((version, backend_path)) = probe_python_backend(&interpreter) {
             return Ok(ResolvedBackend {
-                interpreter,
-                pythonpath: None,
+                process: BackendProcess::Python {
+                    interpreter,
+                    pythonpath: None,
+                },
                 backend_path,
-                python_version: Some(version),
+                version: Some(version),
             });
         }
     }
 
     Err(
-        "Saber Foundry compiler not found. Install Python 3.14+ and the saber-foundry compiler package, or set SABER_FOUNDRY_PYTHONPATH to the compiler's src directory."
+        "Saber Foundry compiler not found. Build/install the Rust `saber` CLI or set SABER_CLI, or install the legacy Python package and set SABER_FOUNDRY_PYTHONPATH to its src directory."
             .to_string(),
     )
 }
 
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    for directory in env::split_paths(&paths) {
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn sibling_rust_cli_candidates() -> Vec<PathBuf> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [
+        "../../../../saber-foundry/target/debug/saber",
+        "../../../../saber-foundry/target/release/saber",
+    ]
+    .into_iter()
+    .map(|relative| manifest.join(relative))
+    .collect()
+}
+
+fn rust_cli_backend_at(path: PathBuf) -> Option<ResolvedBackend> {
+    if !path.is_file() {
+        return None;
+    }
+    let display_path = fs::canonicalize(&path)
+        .unwrap_or_else(|_| path.clone())
+        .to_string_lossy()
+        .to_string();
+    Some(ResolvedBackend {
+        process: BackendProcess::RustCli { executable: path },
+        backend_path: display_path,
+        version: None,
+    })
+}
+
+fn discover_rust_cli_backend() -> Option<ResolvedBackend> {
+    if let Some(path) = find_on_path("saber") {
+        if let Some(backend) = rust_cli_backend_at(path) {
+            return Some(backend);
+        }
+    }
+    for candidate in sibling_rust_cli_candidates() {
+        if let Some(backend) = rust_cli_backend_at(candidate) {
+            return Some(backend);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_backend() -> Result<ResolvedBackend, String> {
+    if let Ok(configured) = env::var("SABER_CLI") {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            return rust_cli_backend_at(path).ok_or_else(|| {
+                format!("SABER_CLI does not point to an executable file: {trimmed}")
+            });
+        }
+    }
+    let mode = env::var("SABER_BACKEND")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if mode == "python" || mode == "legacy-python" {
+        return resolve_python_backend_inner();
+    }
+    let explicit_python = env::var("SABER_FOUNDRY_PYTHONPATH")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false);
+    if explicit_python {
+        return resolve_python_backend_inner();
+    }
+    if mode == "rust" || mode == "rust-cli" {
+        return discover_rust_cli_backend().ok_or_else(|| {
+            "Rust Saber CLI not found (set SABER_CLI or build saber-foundry/target/debug/saber)"
+                .to_string()
+        });
+    }
+    if let Some(backend) = discover_rust_cli_backend() {
+        return Ok(backend);
+    }
+    resolve_python_backend_inner()
+}
+
 pub fn backend_status() -> BackendStatus {
-    match resolve_python_backend() {
-        Ok(backend) => BackendStatus {
-            ok: true,
-            python_version: backend.python_version,
-            interpreter: Some(backend.interpreter),
-            backend_path: Some(backend.backend_path),
-            message: None,
-        },
+    match resolve_backend() {
+        Ok(backend) => {
+            let kind = backend.kind().to_string();
+            BackendStatus {
+                ok: true,
+                python_version: backend.version.clone(),
+                interpreter: Some(backend.program()),
+                backend_path: Some(backend.backend_path),
+                message: None,
+                backend_kind: Some(kind),
+            }
+        }
         Err(message) => BackendStatus {
             ok: false,
             python_version: None,
             interpreter: find_python_interpreter(),
             backend_path: None,
             message: Some(message),
+            backend_kind: None,
         },
     }
 }
@@ -964,18 +1114,12 @@ pub fn run_graph_with_trace(
     if !graph_path.is_file() {
         return Err(format!("graph file not found: {}", graph_path.display()));
     }
-    let backend = resolve_python_backend()?;
-    let pythonpath = match &backend.pythonpath {
-        Some(path) => Some(backend_pythonpath(path)?),
-        None => None,
-    };
+    let backend = resolve_backend()?;
+    let program = backend.program();
     let timeout = run_timeout();
 
-    let mut command = Command::new(&backend.interpreter);
+    let mut command = backend.command("run")?;
     command
-        .arg("-m")
-        .arg("saber_foundry")
-        .arg("run")
         .arg(&graph_path)
         .arg("--root")
         .arg(&root_path)
@@ -987,9 +1131,6 @@ pub fn run_graph_with_trace(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(pythonpath) = pythonpath {
-        command.env("PYTHONPATH", pythonpath);
-    }
     match command.spawn() {
         Ok(child) => {
             let captured = match on_trace {
@@ -1046,11 +1187,11 @@ pub fn run_graph_with_trace(
                 report,
                 timed_out: captured.timed_out,
                 duration_ms: captured.duration_ms,
-                interpreter: Some(backend.interpreter),
+                interpreter: Some(program),
                 message,
             })
         }
-        Err(error) => Err(format!("cannot run '{}': {error}", backend.interpreter)),
+        Err(error) => Err(format!("cannot run '{program}': {error}")),
     }
 }
 
@@ -1059,18 +1200,12 @@ pub fn check_graph(root: &str, relative: &str) -> Result<CheckGraphResult, Strin
     if !graph_path.is_file() {
         return Err(format!("graph file not found: {}", graph_path.display()));
     }
-    let backend = resolve_python_backend()?;
-    let pythonpath = match &backend.pythonpath {
-        Some(path) => Some(backend_pythonpath(path)?),
-        None => None,
-    };
+    let backend = resolve_backend()?;
+    let program = backend.program();
     let timeout = run_timeout();
 
-    let mut command = Command::new(&backend.interpreter);
+    let mut command = backend.command("check")?;
     command
-        .arg("-m")
-        .arg("saber_foundry")
-        .arg("check")
         .arg(&graph_path)
         .arg("--root")
         .arg(&root_path)
@@ -1078,9 +1213,6 @@ pub fn check_graph(root: &str, relative: &str) -> Result<CheckGraphResult, Strin
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(pythonpath) = pythonpath {
-        command.env("PYTHONPATH", pythonpath);
-    }
     match command.spawn() {
         Ok(child) => {
             let captured = capture_process(child, timeout)?;
@@ -1113,11 +1245,11 @@ pub fn check_graph(root: &str, relative: &str) -> Result<CheckGraphResult, Strin
                 report,
                 timed_out: captured.timed_out,
                 duration_ms: captured.duration_ms,
-                interpreter: Some(backend.interpreter),
+                interpreter: Some(program),
                 message,
             })
         }
-        Err(error) => Err(format!("cannot run '{}': {error}", backend.interpreter)),
+        Err(error) => Err(format!("cannot run '{program}': {error}")),
     }
 }
 
@@ -1127,20 +1259,14 @@ pub fn run_node_tests(
     suite_timeout_secs: Option<u64>,
 ) -> Result<TestRunResult, String> {
     let (root_path, _) = resolve_relative(root, ".")?;
-    let backend = resolve_python_backend()?;
-    let pythonpath = match &backend.pythonpath {
-        Some(path) => Some(backend_pythonpath(path)?),
-        None => None,
-    };
+    let backend = resolve_backend()?;
+    let program = backend.program();
     let suite_timeout = suite_timeout_secs.unwrap_or(30).max(1);
     let suite_count = (nodes.len().max(1) as u64) + 1;
     let overall_timeout = Duration::from_secs(suite_timeout * suite_count + 15);
 
-    let mut command = Command::new(&backend.interpreter);
+    let mut command = backend.command("test")?;
     command
-        .arg("-m")
-        .arg("saber_foundry")
-        .arg("test")
         .arg("--root")
         .arg(&root_path)
         .arg("--json")
@@ -1152,12 +1278,9 @@ pub fn run_node_tests(
     for node in nodes {
         command.arg("--node").arg(node);
     }
-    if let Some(pythonpath) = pythonpath {
-        command.env("PYTHONPATH", pythonpath);
-    }
     let child = command
         .spawn()
-        .map_err(|error| format!("cannot run '{}': {error}", backend.interpreter))?;
+        .map_err(|error| format!("cannot run '{program}': {error}"))?;
     let captured = capture_process(child, overall_timeout)?;
     let mut report = None;
     let mut message = None;
@@ -1188,7 +1311,7 @@ pub fn run_node_tests(
         report,
         timed_out: captured.timed_out,
         duration_ms: captured.duration_ms,
-        interpreter: Some(backend.interpreter),
+        interpreter: Some(program),
         message,
     })
 }
@@ -1710,7 +1833,10 @@ mod tests {
         }
         assert!(status.interpreter.is_some());
         assert!(status.backend_path.is_some());
-        assert!(status.python_version.is_some());
+        match status.backend_kind.as_deref() {
+            Some("rust-cli") => assert_eq!(status.display_label(), "Rust CLI"),
+            _ => assert!(status.python_version.is_some()),
+        }
     }
 
     #[test]
