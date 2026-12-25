@@ -1,3 +1,5 @@
+import typeSystem from "../../schema/type-system.json";
+
 export type NodeLanguage = "python" | "rust";
 
 export const SUPPORTED_LANGUAGES: NodeLanguage[] = ["python", "rust"];
@@ -147,8 +149,18 @@ export type PinTypeParseResult =
   | { ok: true; type: ParsedPinType }
   | { ok: false; error: string };
 
-const PRIMITIVE_TYPES = new Set(["bool", "int", "float", "string", "bytes", "any"]);
-export const RESOURCE_TYPES = new Set(["queue", "callable", "job"]);
+const PRIMITIVE_TYPES = new Set(
+  typeSystem.canonical.primitives.map((item) => item.name),
+);
+export const RESOURCE_TYPES = new Set(
+  typeSystem.canonical.resources.map((item) => item.name),
+);
+const PRIMITIVE_RUST_TYPES = new Map(
+  typeSystem.canonical.primitives.map((item) => [item.name, item.rustType] as const),
+);
+const CONTAINER_RUST_TYPES = new Map(
+  typeSystem.canonical.containers.map((item) => [item.name, item.rustType] as const),
+);
 
 class TypeParser {
   private pos = 0;
@@ -268,26 +280,14 @@ export function validatePinTypeForLanguage(
 }
 
 function rustTypeOf(parsed: ParsedPinType): string {
-  switch (parsed.kind) {
-    case "bool":
-      return "bool";
-    case "int":
-      return "i64";
-    case "float":
-      return "f64";
-    case "string":
-      return "String";
-    case "bytes":
-      return "Vec<u8>";
-    case "any":
-      return "SaberValue";
-    case "list":
-      return `Vec<${rustTypeOf(parsed.args[0])}>`;
-    case "map":
-      return `HashMap<String, ${rustTypeOf(parsed.args[0])}>`;
-    default:
-      return "()";
+  const primitive = PRIMITIVE_RUST_TYPES.get(parsed.kind);
+  if (primitive) return primitive;
+  const container = CONTAINER_RUST_TYPES.get(parsed.kind);
+  if (container === "Vec") return `${container}<${rustTypeOf(parsed.args[0])}>`;
+  if (container === "HashMap") {
+    return `${container}<String, ${rustTypeOf(parsed.args[0])}>`;
   }
+  return "()";
 }
 
 export function rustTypeForPinType(typeName: string): string | null {

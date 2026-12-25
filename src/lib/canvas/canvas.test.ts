@@ -87,13 +87,13 @@ const branchProject = project([
 
 const referenceRaw = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL("../../../../tests/fixtures/project/reference.excalidraw", import.meta.url)),
+    fileURLToPath(new URL("../../../tests/fixtures/project/reference.excalidraw", import.meta.url)),
     "utf-8",
   ),
 );
 const branchRaw = JSON.parse(
   readFileSync(
-    fileURLToPath(new URL("../../../../tests/fixtures/project/branch.excalidraw", import.meta.url)),
+    fileURLToPath(new URL("../../../tests/fixtures/project/branch.excalidraw", import.meta.url)),
     "utf-8",
   ),
 );
@@ -867,7 +867,7 @@ describe("validation", () => {
     const raw = JSON.parse(
       readFileSync(
         fileURLToPath(
-          new URL("../../../../tests/fixtures/variables/flow.excalidraw", import.meta.url),
+          new URL("../../../tests/fixtures/variables/flow.excalidraw", import.meta.url),
         ),
         "utf8",
       ),

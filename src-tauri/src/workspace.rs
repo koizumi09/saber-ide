@@ -765,19 +765,6 @@ fn valid_backend_path(path: &Path) -> bool {
     path.join("saber_foundry").join("__init__.py").is_file()
 }
 
-fn dev_backend_path() -> Option<PathBuf> {
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("src");
-    let dev = fs::canonicalize(&dev).unwrap_or(dev);
-    if valid_backend_path(&dev) {
-        Some(dev)
-    } else {
-        None
-    }
-}
-
 fn find_python_interpreter() -> Option<String> {
     for interpreter in python_candidates() {
         if let Ok(output) = Command::new(&interpreter).arg("--version").output() {
@@ -867,30 +854,6 @@ pub(crate) fn resolve_python_backend() -> Result<ResolvedBackend, String> {
         }
     }
 
-    if let Some(dev) = dev_backend_path() {
-        let interpreter = find_python_interpreter().ok_or_else(|| {
-            "Python interpreter not found (tried SABER_PYTHON, python3, python). Install Python 3.14+ or set SABER_PYTHON."
-                .to_string()
-        })?;
-        let python_version = Command::new(&interpreter)
-            .arg("--version")
-            .output()
-            .ok()
-            .and_then(|output| {
-                parse_python_version(&format!(
-                    "{} {}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                ))
-            });
-        return Ok(ResolvedBackend {
-            interpreter,
-            pythonpath: Some(dev.clone()),
-            backend_path: dev.to_string_lossy().to_string(),
-            python_version,
-        });
-    }
-
     for interpreter in python_candidates() {
         if let Some((version, backend_path)) = probe_python_backend(&interpreter) {
             return Ok(ResolvedBackend {
@@ -903,7 +866,7 @@ pub(crate) fn resolve_python_backend() -> Result<ResolvedBackend, String> {
     }
 
     Err(
-        "Saber Foundry Python backend not found. Install Python 3.14+ and run `pip install .` from the Saber Foundry repository (or set SABER_FOUNDRY_PYTHONPATH to the backend src directory)."
+        "Saber Foundry compiler not found. Install Python 3.14+ and the saber-foundry compiler package, or set SABER_FOUNDRY_PYTHONPATH to the compiler's src directory."
             .to_string(),
     )
 }
@@ -1426,13 +1389,17 @@ mod tests {
     fn run_graph_executes_reference_example() {
         let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
-            .join("..")
             .join("tests")
             .join("fixtures")
             .join("project");
         let result = match run_graph(&examples.to_string_lossy(), "reference.excalidraw") {
             Ok(result) => result,
-            Err(error) if error.contains("Python interpreter not found") => return,
+            Err(error)
+                if error.contains("Python interpreter not found")
+                    || error.contains("compiler not found") =>
+            {
+                return;
+            }
             Err(error) => panic!("run_graph failed: {error}"),
         };
         assert!(result.ok, "stderr: {}", result.stderr);
@@ -1456,7 +1423,6 @@ mod tests {
     fn run_graph_streams_trace_events_during_execution() {
         let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
-            .join("..")
             .join("tests")
             .join("fixtures")
             .join("project");
@@ -1472,7 +1438,12 @@ mod tests {
             Some(observer),
         ) {
             Ok(result) => result,
-            Err(error) if error.contains("Python interpreter not found") => return,
+            Err(error)
+                if error.contains("Python interpreter not found")
+                    || error.contains("compiler not found") =>
+            {
+                return;
+            }
             Err(error) => panic!("run_graph_with_trace failed: {error}"),
         };
         assert!(result.ok, "stderr: {}", result.stderr);
@@ -1524,7 +1495,6 @@ mod tests {
     fn check_graph_preflights_reference_example_with_structured_report() {
         let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
-            .join("..")
             .join("tests")
             .join("fixtures")
             .join("project");
@@ -1535,7 +1505,7 @@ mod tests {
             Ok(result) => result,
             Err(error)
                 if error.contains("Python interpreter not found")
-                    || error.contains("backend not found") =>
+                    || error.contains("compiler not found") =>
             {
                 return;
             }
@@ -1648,7 +1618,12 @@ mod tests {
         .unwrap();
         let result = match run_node_tests(&dir.path().to_string_lossy(), &[], Some(10)) {
             Ok(result) => result,
-            Err(error) if error.contains("Python interpreter not found") || error.contains("backend not found") => return,
+            Err(error)
+                if error.contains("Python interpreter not found")
+                    || error.contains("compiler not found") =>
+            {
+                return;
+            }
             Err(error) => panic!("run_node_tests failed: {error}"),
         };
         assert!(result.ok, "message: {:?}, stderr: {}", result.message, result.stderr);

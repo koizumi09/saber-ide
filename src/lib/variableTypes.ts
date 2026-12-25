@@ -1,3 +1,4 @@
+import typeSystem from "../../schema/type-system.json";
 import { parsePinType } from "./languages";
 
 export type VariableTypePickerMode = "canonical" | "rust";
@@ -14,44 +15,40 @@ export interface TypeOption {
   keywords: string[];
 }
 
+function typeOption(item: {
+  name: string;
+  label: string;
+  description: string;
+  keywords: string[];
+}): TypeOption {
+  return {
+    value: item.name,
+    label: item.label,
+    description: item.description,
+    keywords: item.keywords,
+  };
+}
+
 const CANONICAL_OPTIONS: TypeOption[] = [
-  { value: "bool", label: "bool", description: "Boolean value", keywords: ["boolean", "true", "false"] },
-  { value: "int", label: "int", description: "Signed 64-bit integer", keywords: ["integer", "number"] },
-  { value: "float", label: "float", description: "Finite floating-point number", keywords: ["number", "double"] },
-  { value: "string", label: "string", description: "UTF-8 text", keywords: ["str", "text"] },
-  { value: "bytes", label: "bytes", description: "Byte string", keywords: ["byte", "binary"] },
-  { value: "any", label: "any", description: "Any canonical JSON-compatible value", keywords: ["json", "dynamic", "mixed"] },
-  { value: "list", label: "list<T>", description: "Ordered list of one element type", keywords: ["array", "vector", "sequence"] },
-  { value: "map", label: "map<string, T>", description: "String-keyed map with one value type", keywords: ["dict", "dictionary", "object", "hash"] },
-  { value: "queue", label: "queue", description: "Queue resource variable", keywords: ["resource", "channel", "jobs"] },
+  ...typeSystem.canonical.primitives.map(typeOption),
+  ...typeSystem.canonical.containers
+    .filter((item) => item.variable)
+    .map(typeOption),
+  ...typeSystem.canonical.resources
+    .filter((item) => item.variable)
+    .map(typeOption),
 ];
 
-const RUST_OPTIONS: TypeOption[] = [
-  { value: "bool", label: "bool", description: "Rust boolean", keywords: ["boolean"] },
-  { value: "i8", label: "i8", description: "Signed 8-bit integer → int", keywords: ["integer"] },
-  { value: "i16", label: "i16", description: "Signed 16-bit integer → int", keywords: ["integer"] },
-  { value: "i32", label: "i32", description: "Signed 32-bit integer → int", keywords: ["integer"] },
-  { value: "i64", label: "i64", description: "Signed 64-bit integer → int", keywords: ["integer"] },
-  { value: "i128", label: "i128", description: "Signed 128-bit integer → int", keywords: ["integer"] },
-  { value: "isize", label: "isize", description: "Pointer-sized signed integer → int", keywords: ["integer"] },
-  { value: "u8", label: "u8", description: "Unsigned 8-bit integer → int", keywords: ["integer"] },
-  { value: "u16", label: "u16", description: "Unsigned 16-bit integer → int", keywords: ["integer"] },
-  { value: "u32", label: "u32", description: "Unsigned 32-bit integer → int", keywords: ["integer"] },
-  { value: "u64", label: "u64", description: "Unsigned 64-bit integer → int", keywords: ["integer"] },
-  { value: "u128", label: "u128", description: "Unsigned 128-bit integer → int", keywords: ["integer"] },
-  { value: "usize", label: "usize", description: "Pointer-sized unsigned integer → int", keywords: ["integer"] },
-  { value: "f32", label: "f32", description: "32-bit float → float", keywords: ["float", "number"] },
-  { value: "f64", label: "f64", description: "64-bit float → float", keywords: ["float", "number"] },
-  { value: "String", label: "String", description: "Owned UTF-8 string → string", keywords: ["str", "text"] },
-  { value: "&str", label: "&str", description: "Borrowed UTF-8 string → string", keywords: ["str", "string", "text"] },
-  { value: "SaberValue", label: "SaberValue", description: "Dynamic canonical value → any", keywords: ["any", "json", "dynamic"] },
-  { value: "Vec", label: "Vec<T>", description: "Growable vector → list<T>", keywords: ["array", "list", "vector"] },
-  { value: "HashMap", label: "HashMap<String, T>", description: "Hash map → map<string, T>", keywords: ["map", "dict", "dictionary", "object"] },
-  { value: "BTreeMap", label: "BTreeMap<String, T>", description: "Ordered map → map<string, T>", keywords: ["map", "dict", "dictionary", "object", "btree"] },
-];
+const RUST_OPTIONS: TypeOption[] = typeSystem.rustTypes.map(typeOption);
 
-const RUST_CONTAINERS = new Set(["Vec", "HashMap", "BTreeMap"]);
-const CANONICAL_CONTAINERS = new Set(["list", "map"]);
+const RUST_CONTAINERS = new Set(
+  typeSystem.rustTypes
+    .filter((item) => item.kind === "container")
+    .map((item) => item.name),
+);
+const CANONICAL_CONTAINERS = new Set(
+  typeSystem.canonical.containers.map((item) => item.name),
+);
 
 export function isContainerTypeNode(
   node: TypeNode,
@@ -61,11 +58,17 @@ export function isContainerTypeNode(
 }
 
 export function defaultChildTypeNode(mode: VariableTypePickerMode): TypeNode {
-  return { name: mode === "rust" ? "i32" : "int", args: [] };
+  return {
+    name: mode === "rust" ? typeSystem.defaults.rust : typeSystem.defaults.canonical,
+    args: [],
+  };
 }
 
 export function defaultRootTypeNode(mode: VariableTypePickerMode): TypeNode {
-  return { name: mode === "rust" ? "i32" : "int", args: [] };
+  return {
+    name: mode === "rust" ? typeSystem.defaults.rust : typeSystem.defaults.canonical,
+    args: [],
+  };
 }
 
 export function typeOptionsFor(
