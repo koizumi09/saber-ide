@@ -7,8 +7,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
-    QuitMode, Render, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, canvas, div,
-    point, px, rgb, rgba, size,
+    QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, canvas,
+    div, point, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use saber_core::canvas::{
@@ -482,6 +482,7 @@ pub struct SaberApp {
     agent_creating: bool,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
+    hovered_control: Option<String>,
 }
 
 fn fixture_root() -> String {
@@ -1390,6 +1391,7 @@ impl SaberApp {
             agent_creating: false,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
+            hovered_control: None,
         }
     }
 
@@ -6435,11 +6437,6 @@ impl SaberApp {
             .top(px(screen.y))
             .w(px(width))
             .h(px(height))
-            .rounded(px(if is_area { 8.0 } else { 4.0 }))
-            .bg(card_bg)
-            .border_1()
-            .when(selected, |card| card.border_2())
-            .border_color(border)
             .overflow_hidden()
             .cursor(if is_area {
                 CursorStyle::OpenHand
@@ -6451,7 +6448,12 @@ impl SaberApp {
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.on_comment_mouse_down(comment_id.clone(), event, window, cx);
                 }),
-            );
+            )
+            .child(chamfer_surface(
+                Some(card_bg),
+                Some((if selected { 2.0 } else { 1.0 }, border)),
+                if is_area { 8.0 } else { 4.0 },
+            ));
 
         if is_area {
             card = card.child(
@@ -6462,8 +6464,7 @@ impl SaberApp {
                     .max_w(px((width - 48.0).max(20.0)))
                     .px_1()
                     .py_0p5()
-                    .rounded(px(3.0))
-                    .bg(rgba(0x0c0f15bb))
+                    .child(chamfer_surface(Some(rgba(0x0c0f15bb)), None, 3.0))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -6495,19 +6496,19 @@ impl SaberApp {
             card = card.child(
                 div()
                     .size_full()
-                    .px(px((8.0 * zoom).max(4.0)))
+                    .px(px((10.0 * zoom).max(5.0)))
                     .py(px((5.0 * zoom).max(3.0)))
-                    .border_l_2()
-                    .border_color(rgb(stroke))
                     .text_size(px(text_size))
                     .text_color(rgb(stroke))
                     .child(text),
             );
         }
 
+        let delete_button_id = format!("comment-delete-{}", comment.id);
+        let delete_hovered = self.hovered_control.as_deref() == Some(delete_button_id.as_str());
         card = card.child(
             div()
-                .id(format!("comment-delete-{}", comment.id))
+                .id(delete_button_id.clone())
                 .absolute()
                 .right_1()
                 .top_1()
@@ -6516,10 +6517,14 @@ impl SaberApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(3.0))
+                .child(chamfer_surface(
+                    delete_hovered.then(|| rgba(0xe06c7533)),
+                    None,
+                    3.0,
+                ))
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
-                .hover(|style| style.bg(rgba(0xe06c7533)).text_color(rgb(ERROR)))
+                .text_color(rgb(if delete_hovered { ERROR } else { MUTED }))
+                .on_hover(hover_listener(cx, delete_button_id))
                 .cursor_pointer()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -6606,11 +6611,13 @@ impl SaberApp {
             .top(px(screen.y))
             .w(px(node.width * zoom))
             .h(px(node.height * zoom))
-            .rounded(px(8.0 * zoom))
-            .bg(rgb(NODE_BG))
-            .border_1()
-            .border_color(border_color)
             .overflow_hidden()
+            .child(panel_surface(
+                Some(rgb(NODE_BG)),
+                Some((header_bg, HEADER_HEIGHT * zoom)),
+                Some((1.0, border_color)),
+                8.0 * zoom,
+            ))
             .cursor(CursorStyle::PointingHand)
             .on_mouse_down(
                 MouseButton::Left,
@@ -6635,7 +6642,6 @@ impl SaberApp {
                     .items_center()
                     .gap_2()
                     .px(px(10.0 * zoom))
-                    .bg(header_bg)
                     .border_b_1()
                     .border_color(rgb(BORDER))
                     .child(header)
@@ -6697,12 +6703,14 @@ impl SaberApp {
                 )
                 .child(
                     div()
+                        .relative()
                         .w(px(dot_size))
                         .h(px(dot_size))
-                        .rounded_full()
-                        .bg(pin_color)
-                        .border_1()
-                        .border_color(rgb(NODE_BG)),
+                        .child(chamfer_surface(
+                            Some(pin_color),
+                            Some((1.0, rgb(NODE_BG))),
+                            dot_size * 0.3,
+                        )),
                 )
                 .into_any_element(),
         ];
@@ -6820,8 +6828,8 @@ impl SaberApp {
                     div()
                         .px_2()
                         .py_0p5()
-                        .rounded(px(4.0))
-                        .bg(rgba(0xf2c14e22))
+                        .relative()
+                        .child(chamfer_surface(Some(rgba(0xf2c14e22)), None, 4.0))
                         .text_size(px(10.0))
                         .text_color(rgb(WARNING))
                         .child(format!("{project_issues} catalog issues")),
@@ -6893,9 +6901,8 @@ impl SaberApp {
                 div()
                     .px_2()
                     .py_1()
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(rgb(BORDER))
+                    .relative()
+                    .child(chamfer_surface(None, Some((1.0, rgb(BORDER))), 4.0))
                     .text_size(px(10.0))
                     .text_color(rgb(backend_color))
                     .child(backend_label)
@@ -6914,13 +6921,20 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
+        let id = format!("top-{label}");
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let fill = if hovered || active {
+            Some(rgb(if hovered { 0x263046 } else { PANEL_ALT }))
+        } else {
+            None
+        };
         div()
-            .id(format!("top-{label}"))
+            .id(id.clone())
             .px_2()
             .py_1()
-            .rounded(px(4.0))
-            .when(active, |button| button.bg(rgb(PANEL_ALT)))
-            .hover(|style| style.bg(rgb(0x263046)))
+            .relative()
+            .child(chamfer_surface(fill, None, 4.0))
+            .on_hover(hover_listener(cx, id))
             .cursor_pointer()
             .text_size(px(11.0))
             .text_color(rgb(TEXT))
@@ -6941,15 +6955,19 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
+        let id = format!("action-{label}");
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
         div()
-            .id(format!("action-{label}"))
+            .id(id.clone())
             .px_3()
             .py_1()
-            .rounded(px(5.0))
-            .bg(rgb(PANEL_ALT))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .hover(|style| style.bg(rgb(0x263046)))
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                Some((1.0, rgb(BORDER))),
+                5.0,
+            ))
+            .on_hover(hover_listener(cx, id))
             .cursor_pointer()
             .text_size(px(11.0))
             .text_color(rgb(TEXT))
@@ -7072,10 +7090,11 @@ impl SaberApp {
             .left(px(8.0))
             .w(px(320.0))
             .py_1()
-            .rounded(px(6.0))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(BORDER))
+            .child(chamfer_surface(
+                Some(rgb(PANEL)),
+                Some((1.0, rgb(BORDER))),
+                6.0,
+            ))
             .shadow_lg()
             .children(items)
             .into_any_element()
@@ -7277,15 +7296,23 @@ impl SaberApp {
                                         .child(kind),
                                 )
                             })
-                            .child(
+                            .child({
+                                let menu_button_id = format!("file-menu-{}", entry.relative_path);
+                                let hovered = self.hovered_control.as_deref()
+                                    == Some(menu_button_id.as_str());
                                 div()
-                                    .id(format!("file-menu-{}", entry.relative_path))
+                                    .id(menu_button_id.clone())
                                     .ml_1()
                                     .px_1()
-                                    .rounded(px(3.0))
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        hovered.then(|| rgb(0x263046)),
+                                        None,
+                                        3.0,
+                                    ))
+                                    .on_hover(hover_listener(cx, menu_button_id))
                                     .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
-                                    .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TEXT)))
+                                    .text_color(rgb(if hovered { TEXT } else { MUTED }))
                                     .cursor_pointer()
                                     .child(if menu_open { "▾" } else { "⋯" })
                                     .on_click(cx.listener(
@@ -7301,8 +7328,8 @@ impl SaberApp {
                                                 };
                                             cx.notify();
                                         },
-                                    )),
-                            )
+                                    ))
+                            })
                             .into_any_element(),
                     ));
                     if actions_open {
@@ -7494,23 +7521,25 @@ impl SaberApp {
                         let _ = &path_for_select;
                     }))
                     .child(label_row)
-                    .child(
+                    .child({
+                        let close_button_id = format!("tab-close-{index}");
+                        let hovered =
+                            self.hovered_control.as_deref() == Some(close_button_id.as_str());
                         div()
-                            .id(format!("tab-close-{index}"))
+                            .id(close_button_id.clone())
                             .ml_1()
                             .px_1()
-                            .rounded(px(3.0))
+                            .relative()
+                            .child(chamfer_surface(hovered.then(|| rgb(0x2c3445)), None, 3.0))
+                            .on_hover(hover_listener(cx, close_button_id))
                             .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .hover(|style| style.bg(rgb(0x2c3445)).text_color(rgb(TEXT)))
+                            .text_color(rgb(if hovered { TEXT } else { MUTED }))
                             .child("×")
-                            .on_click(cx.listener(
-                                move |app, _: &gpui::ClickEvent, _window, cx| {
-                                    cx.stop_propagation();
-                                    app.request_close_tab(&path_for_close, cx);
-                                },
-                            )),
-                    )
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                app.request_close_tab(&path_for_close, cx);
+                            }))
+                    })
                     .into_any_element(),
             );
         }
@@ -7539,24 +7568,27 @@ impl SaberApp {
             .items_center()
             .gap_1()
             .px_2()
-            .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
             .child(
-                div()
-                    .id("overlay-crumb-root")
-                    .px_1()
-                    .py_0p5()
-                    .rounded(px(3.0))
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
-                    .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TEXT)))
-                    .child(root_label)
-                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-                        cx.stop_propagation();
-                        app.overlay_close_all(cx);
-                    })),
+                {
+                    let hovered = self.hovered_control.as_deref() == Some("overlay-crumb-root");
+                    div()
+                        .id("overlay-crumb-root")
+                        .px_1()
+                        .py_0p5()
+                        .relative()
+                        .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
+                        .on_hover(hover_listener(cx, "overlay-crumb-root"))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(rgb(if hovered { TEXT } else { MUTED }))
+                        .child(root_label)
+                }
+                .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.overlay_close_all(cx);
+                })),
             );
         for (index, overlay) in root.overlays.iter().enumerate() {
             let current = index + 1 == root.overlays.len();
@@ -7572,22 +7604,29 @@ impl SaberApp {
                         .text_color(rgb(0x5c6678))
                         .child("›"),
                 )
-                .child(
+                .child({
+                    let crumb_id = format!("overlay-crumb-{index}");
+                    let hovered = self.hovered_control.as_deref() == Some(crumb_id.as_str());
                     div()
-                        .id(format!("overlay-crumb-{index}"))
+                        .id(crumb_id.clone())
                         .px_1()
                         .py_0p5()
-                        .rounded(px(3.0))
+                        .relative()
+                        .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
+                        .on_hover(hover_listener(cx, crumb_id))
                         .cursor_pointer()
                         .text_size(px(11.0))
-                        .text_color(if current { rgb(TEXT) } else { rgb(MUTED) })
-                        .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TEXT)))
+                        .text_color(if current || hovered {
+                            rgb(TEXT)
+                        } else {
+                            rgb(MUTED)
+                        })
                         .child(label)
                         .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                             cx.stop_propagation();
                             app.overlay_crumb_to(index, cx);
-                        })),
-                );
+                        }))
+                });
         }
         header = header
             .child(div().flex_1())
@@ -7624,13 +7663,23 @@ impl SaberApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(6.0))
-            .bg(rgb(CANVAS))
-            .border_1()
-            .border_color(rgb(ACCENT))
+            .child(panel_surface(
+                Some(rgb(CANVAS)),
+                Some((rgb(PANEL), 32.0)),
+                Some((1.0, rgb(ACCENT))),
+                6.0,
+            ))
             .shadow_lg()
             .child(header)
-            .child(self.render_canvas(active_overlay, cx));
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .mx(px(6.0))
+                    .mb(px(6.0))
+                    .child(self.render_canvas(active_overlay, cx)),
+            );
 
         div()
             .relative()
@@ -7896,10 +7945,11 @@ impl SaberApp {
                             .top(px(screen.y - 7.0))
                             .w(px(14.0))
                             .h(px(14.0))
-                            .rounded_full()
-                            .bg(rgb(ACCENT))
-                            .border_2()
-                            .border_color(rgb(0xffffff))
+                            .child(chamfer_surface(
+                                Some(rgb(ACCENT)),
+                                Some((2.0, rgb(0xffffff))),
+                                4.5,
+                            ))
                             .cursor(CursorStyle::OpenHand)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -8000,10 +8050,11 @@ impl SaberApp {
                         .top(px(menu.y))
                         .w(px(214.0))
                         .py_1()
-                        .rounded(px(6.0))
-                        .bg(rgb(PANEL))
-                        .border_1()
-                        .border_color(rgb(BORDER))
+                        .child(chamfer_surface(
+                            Some(rgb(PANEL)),
+                            Some((1.0, rgb(BORDER))),
+                            6.0,
+                        ))
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -8032,10 +8083,11 @@ impl SaberApp {
                     .top_3()
                     .px_2()
                     .py_1()
-                    .rounded(px(4.0))
-                    .bg(rgba(0x0c0f15cc))
-                    .border_1()
-                    .border_color(rgb(BORDER))
+                    .child(chamfer_surface(
+                        Some(rgba(0x0c0f15cc)),
+                        Some((1.0, rgb(BORDER))),
+                        4.0,
+                    ))
                     .text_size(px(10.0))
                     .text_color(rgb(MUTED))
                     .child(format!(
@@ -8055,8 +8107,7 @@ impl SaberApp {
                     .bottom_3()
                     .px_2()
                     .py_1()
-                    .rounded(px(4.0))
-                    .bg(rgba(0x0c0f15cc))
+                    .child(chamfer_surface(Some(rgba(0x0c0f15cc)), None, 4.0))
                     .text_size(px(9.5))
                     .text_color(rgb(MUTED))
                     .child(
@@ -8244,18 +8295,22 @@ impl SaberApp {
         let mut recent: Vec<AnyElement> = Vec::new();
         for root in &self.config.recent_projects {
             let root_copy = root.clone();
+            let item_id = format!("welcome-recent-{root}");
+            let hovered = self.hovered_control.as_deref() == Some(item_id.as_str());
             recent.push(
                 div()
-                    .id(format!("welcome-recent-{root}"))
+                    .id(item_id.clone())
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(5.0))
-                    .bg(rgb(PANEL_ALT))
-                    .border_1()
-                    .border_color(rgb(BORDER))
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                        Some((1.0, rgb(BORDER))),
+                        5.0,
+                    ))
+                    .on_hover(hover_listener(cx, item_id))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x263046)))
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                         app.request_open_project(root_copy.clone(), cx);
                     }))
@@ -8345,8 +8400,8 @@ impl SaberApp {
             .id(format!("primary-{label}"))
             .px_3()
             .py_1()
-            .rounded(px(5.0))
-            .bg(rgb(ACCENT))
+            .relative()
+            .child(chamfer_surface(Some(rgb(ACCENT)), None, 5.0))
             .cursor_pointer()
             .text_size(px(12.0))
             .text_color(rgb(0x0c0f15))
@@ -8365,10 +8420,12 @@ impl SaberApp {
             .id(format!("action-{label}"))
             .px_3()
             .py_1()
-            .rounded(px(5.0))
-            .bg(rgb(PANEL_ALT))
-            .border_1()
-            .border_color(rgb(BORDER))
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(PANEL_ALT)),
+                Some((1.0, rgb(BORDER))),
+                5.0,
+            ))
             .cursor_pointer()
             .text_size(px(12.0))
             .text_color(rgb(TEXT))
@@ -8390,19 +8447,22 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let fill = if hovered {
+            rgb(0x263046)
+        } else if active {
+            rgb(0x263452)
+        } else {
+            rgb(PANEL_ALT)
+        };
+        let border_color = if active { rgb(ACCENT) } else { rgb(BORDER) };
         div()
-            .id(id)
+            .id(id.clone())
             .px_2()
             .py_0p5()
-            .rounded(px(4.0))
-            .bg(if active {
-                rgb(0x263452)
-            } else {
-                rgb(PANEL_ALT)
-            })
-            .border_1()
-            .border_color(if active { rgb(ACCENT) } else { rgb(BORDER) })
-            .hover(|style| style.bg(rgb(0x263046)))
+            .relative()
+            .child(chamfer_surface(Some(fill), Some((1.0, border_color)), 4.0))
+            .on_hover(hover_listener(cx, id))
             .cursor_pointer()
             .text_size(px(10.0))
             .text_color(if active { rgb(TEXT) } else { rgb(0xb9c1d0) })
@@ -8437,20 +8497,25 @@ impl SaberApp {
         let field_id = format!("field-{node_id}-{target:?}");
         let node_id_owned = node_id.to_string();
         let value_owned = value.to_string();
+        let hovered = self.hovered_control.as_deref() == Some(field_id.as_str());
+        let border_color = if editing.is_some() || hovered {
+            rgb(ACCENT)
+        } else {
+            rgb(BORDER)
+        };
         div()
-            .id(field_id)
+            .id(field_id.clone())
             .flex_1()
             .min_w(px(0.0))
             .px_2()
             .py_0p5()
-            .rounded(px(4.0))
-            .bg(rgb(CANVAS))
-            .border_1()
-            .border_color(if editing.is_some() {
-                rgb(ACCENT)
-            } else {
-                rgb(BORDER)
-            })
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(CANVAS)),
+                Some((1.0, border_color)),
+                4.0,
+            ))
+            .on_hover(hover_listener(cx, field_id))
             .font_family("monospace")
             .text_size(px(10.5))
             .text_color(rgb(color))
@@ -8458,7 +8523,6 @@ impl SaberApp {
             .overflow_hidden()
             .text_ellipsis()
             .cursor(CursorStyle::IBeam)
-            .hover(|style| style.border_color(rgb(ACCENT)))
             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                 app.begin_property_edit(
                     node_id_owned.clone(),
@@ -8505,10 +8569,12 @@ impl SaberApp {
             div()
                 .mt_2()
                 .p_2()
-                .rounded(px(4.0))
-                .bg(rgb(CANVAS))
-                .border_1()
-                .border_color(rgb(BORDER))
+                .relative()
+                .child(chamfer_surface(
+                    Some(rgb(CANVAS)),
+                    Some((1.0, rgb(BORDER))),
+                    4.0,
+                ))
                 .text_size(px(11.0))
                 .text_color(rgb(TEXT))
                 .child(comment.text.clone())
@@ -8561,18 +8627,24 @@ impl SaberApp {
         for (name, value) in COMMENT_STROKE_COLORS {
             let active = current_stroke == value.to_ascii_lowercase();
             let value_owned = value.to_string();
+            let swatch_id = format!("stroke-swatch-{name}");
+            let hovered = self.hovered_control.as_deref() == Some(swatch_id.as_str());
             stroke_swatches.push(
                 div()
-                    .id(format!("stroke-swatch-{name}"))
+                    .id(swatch_id.clone())
                     .w(px(18.0))
                     .h(px(18.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(parse_hex_rgb(value).unwrap_or(0x808080)))
-                    .border_1()
-                    .when(active, |swatch| swatch.border_2())
-                    .border_color(if active { rgb(ACCENT) } else { rgb(BORDER) })
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(parse_hex_rgb(value).unwrap_or(0x808080))),
+                        Some((
+                            if active { 2.0 } else { 1.0 },
+                            rgb(if active || hovered { ACCENT } else { BORDER }),
+                        )),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, swatch_id))
                     .cursor_pointer()
-                    .hover(|style| style.border_color(rgb(ACCENT)))
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                         let value = value_owned.clone();
                         app.update_selected_comment(
@@ -8615,23 +8687,34 @@ impl SaberApp {
             let active = current_background == value.to_ascii_lowercase();
             let value_owned = value.to_string();
             let transparent = *value == "transparent";
+            let swatch_id = format!("bg-swatch-{name}");
+            let hovered = self.hovered_control.as_deref() == Some(swatch_id.as_str());
+            let swatch_border = if active {
+                rgb(ACCENT)
+            } else if hovered {
+                rgb(ACCENT)
+            } else if transparent {
+                rgb(MUTED)
+            } else {
+                rgb(BORDER)
+            };
             bg_swatches.push(
                 div()
-                    .id(format!("bg-swatch-{name}"))
+                    .id(swatch_id.clone())
                     .w(px(18.0))
                     .h(px(18.0))
-                    .rounded(px(4.0))
-                    .bg(if transparent {
-                        rgb(PANEL_ALT)
-                    } else {
-                        rgb(parse_hex_rgb(value).unwrap_or(0x808080))
-                    })
-                    .border_1()
-                    .when(transparent, |swatch| swatch.border_color(rgb(MUTED)))
-                    .when(active, |swatch| swatch.border_2())
-                    .border_color(if active { rgb(ACCENT) } else { rgb(BORDER) })
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(if transparent {
+                            rgb(PANEL_ALT)
+                        } else {
+                            rgb(parse_hex_rgb(value).unwrap_or(0x808080))
+                        }),
+                        Some((if active { 2.0 } else { 1.0 }, swatch_border)),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, swatch_id))
                     .cursor_pointer()
-                    .hover(|style| style.border_color(rgb(ACCENT)))
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                         let value = value_owned.clone();
                         app.update_selected_comment(
@@ -10255,10 +10338,12 @@ impl SaberApp {
                             .w_full()
                             .px_2()
                             .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(CANVAS))
-                            .border_1()
-                            .border_color(rgb(ACCENT))
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, rgb(ACCENT))),
+                                4.0,
+                            ))
                             .font_family("monospace")
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
@@ -10321,14 +10406,19 @@ impl SaberApp {
                             .w_full()
                             .px_2()
                             .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(CANVAS))
-                            .border_1()
-                            .border_color(if parent_active {
-                                rgb(ACCENT)
-                            } else {
-                                rgb(BORDER)
-                            })
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((
+                                    1.0,
+                                    if parent_active {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgb(BORDER)
+                                    },
+                                )),
+                                4.0,
+                            ))
                             .font_family("monospace")
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
@@ -10345,14 +10435,19 @@ impl SaberApp {
                             .w_full()
                             .px_2()
                             .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(CANVAS))
-                            .border_1()
-                            .border_color(if name_active {
-                                rgb(ACCENT)
-                            } else {
-                                rgb(BORDER)
-                            })
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((
+                                    1.0,
+                                    if name_active {
+                                        rgb(ACCENT)
+                                    } else {
+                                        rgb(BORDER)
+                                    },
+                                )),
+                                4.0,
+                            ))
                             .font_family("monospace")
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
@@ -10617,8 +10712,12 @@ impl SaberApp {
                                     .gap_2()
                                     .h(px(26.0))
                                     .px_2()
-                                    .rounded(px(4.0))
-                                    .when(active, |row| row.bg(rgb(0x263452)))
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        active.then(|| rgb(0x263452)),
+                                        None,
+                                        4.0,
+                                    ))
                                     .cursor_pointer()
                                     .on_click(cx.listener(
                                         move |app, _: &gpui::ClickEvent, _window, cx| {
@@ -10683,8 +10782,12 @@ impl SaberApp {
                                     .gap_2()
                                     .h(px(26.0))
                                     .px_2()
-                                    .rounded(px(4.0))
-                                    .when(active, |row| row.bg(rgb(0x263452)))
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        active.then(|| rgb(0x263452)),
+                                        None,
+                                        4.0,
+                                    ))
                                     .cursor_pointer()
                                     .on_click(cx.listener(
                                         move |app, _: &gpui::ClickEvent, _window, cx| {
@@ -10741,10 +10844,12 @@ impl SaberApp {
                             .w_full()
                             .px_2()
                             .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(CANVAS))
-                            .border_1()
-                            .border_color(rgb(ACCENT))
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, rgb(ACCENT))),
+                                4.0,
+                            ))
                             .font_family("monospace")
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
@@ -10823,10 +10928,12 @@ impl SaberApp {
                             .max_h(px(360.0))
                             .overflow_hidden()
                             .p_2()
-                            .rounded(px(4.0))
-                            .bg(rgb(CANVAS))
-                            .border_1()
-                            .border_color(rgb(BORDER))
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, rgb(BORDER))),
+                                4.0,
+                            ))
                             .flex()
                             .flex_col()
                             .children(rows),
@@ -11033,10 +11140,12 @@ impl SaberApp {
                                             .id("settings-edge-style")
                                             .px_3()
                                             .py_1()
-                                            .rounded(px(5.0))
-                                            .bg(rgb(PANEL_ALT))
-                                            .border_1()
-                                            .border_color(rgb(BORDER))
+                                            .relative()
+                                            .child(chamfer_surface(
+                                                Some(rgb(PANEL_ALT)),
+                                                Some((1.0, rgb(BORDER))),
+                                                5.0,
+                                            ))
                                             .cursor_pointer()
                                             .text_size(px(12.0))
                                             .text_color(rgb(TEXT))
@@ -11055,10 +11164,12 @@ impl SaberApp {
                                             .id("settings-grid-snap")
                                             .px_3()
                                             .py_1()
-                                            .rounded(px(5.0))
-                                            .bg(rgb(PANEL_ALT))
-                                            .border_1()
-                                            .border_color(rgb(BORDER))
+                                            .relative()
+                                            .child(chamfer_surface(
+                                                Some(rgb(PANEL_ALT)),
+                                                Some((1.0, rgb(BORDER))),
+                                                5.0,
+                                            ))
                                             .cursor_pointer()
                                             .text_size(px(12.0))
                                             .text_color(rgb(TEXT))
@@ -11330,10 +11441,12 @@ impl SaberApp {
                         .flex_col()
                         .gap_1()
                         .p_2()
-                        .rounded(px(5.0))
-                        .bg(rgb(CANVAS))
-                        .border_1()
-                        .border_color(rgb(BORDER))
+                        .relative()
+                        .child(chamfer_surface(
+                            Some(rgb(CANVAS)),
+                            Some((1.0, rgb(BORDER))),
+                            5.0,
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -11448,10 +11561,12 @@ impl SaberApp {
                 div()
                     .w(px(520.0))
                     .p_4()
-                    .rounded(px(8.0))
-                    .bg(rgb(PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER))
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(PANEL)),
+                        Some((1.0, rgb(BORDER))),
+                        8.0,
+                    ))
                     .shadow_lg()
                     .child(card),
             )
@@ -11480,10 +11595,12 @@ fn render_modal_field(label: &str, field: &TextField, active: bool) -> AnyElemen
                 .w_full()
                 .px_2()
                 .py_1()
-                .rounded(px(4.0))
-                .bg(rgb(CANVAS))
-                .border_1()
-                .border_color(if active { rgb(ACCENT) } else { rgb(BORDER) })
+                .relative()
+                .child(chamfer_surface(
+                    Some(rgb(CANVAS)),
+                    Some((1.0, if active { rgb(ACCENT) } else { rgb(BORDER) })),
+                    4.0,
+                ))
                 .font_family("monospace")
                 .text_size(px(12.0))
                 .text_color(rgb(TEXT))
@@ -11513,10 +11630,12 @@ fn input_box(
         .min_w(px(0.0))
         .px_2()
         .py_1()
-        .rounded(px(4.0))
-        .bg(rgb(CANVAS))
-        .border_1()
-        .border_color(rgb(if focused { ACCENT } else { BORDER }))
+        .relative()
+        .child(chamfer_surface(
+            Some(rgb(CANVAS)),
+            Some((1.0, rgb(if focused { ACCENT } else { BORDER }))),
+            4.0,
+        ))
         .font_family("monospace")
         .text_size(px(11.0))
         .text_color(rgb(if value.is_empty() && !focused {
@@ -11612,6 +11731,153 @@ fn format_check_result(
             (result.ok, lines)
         }
     }
+}
+
+/// Build a chamfered polygon path (all four corners cut at 45 degrees).
+fn build_chamfer_path(
+    bounds: Bounds<Pixels>,
+    cut: f32,
+    inset: f32,
+    stroke_width: Option<f32>,
+) -> Option<gpui::Path> {
+    let left = bounds.origin.x.as_f32() + inset;
+    let top = bounds.origin.y.as_f32() + inset;
+    let right = bounds.origin.x.as_f32() + bounds.size.width.as_f32() - inset;
+    let bottom = bounds.origin.y.as_f32() + bounds.size.height.as_f32() - inset;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let cut = cut
+        .max(0.0)
+        .min((right - left) * 0.5)
+        .min((bottom - top) * 0.5);
+    let mut builder = match stroke_width {
+        Some(width) => PathBuilder::stroke(px(width)),
+        None => PathBuilder::fill(),
+    };
+    builder.move_to(point(px(left + cut), px(top)));
+    builder.line_to(point(px(right - cut), px(top)));
+    builder.line_to(point(px(right), px(top + cut)));
+    builder.line_to(point(px(right), px(bottom - cut)));
+    builder.line_to(point(px(right - cut), px(bottom)));
+    builder.line_to(point(px(left + cut), px(bottom)));
+    builder.line_to(point(px(left), px(bottom - cut)));
+    builder.line_to(point(px(left), px(top + cut)));
+    builder.close();
+    builder.build().ok()
+}
+
+/// Build a rectangle whose top corners are chamfered and bottom corners are square.
+fn build_top_chamfer_path(
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    cut: f32,
+) -> Option<gpui::Path> {
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let cut = cut.max(0.0).min((right - left) * 0.5).min(bottom - top);
+    let mut builder = PathBuilder::fill();
+    builder.move_to(point(px(left + cut), px(top)));
+    builder.line_to(point(px(right - cut), px(top)));
+    builder.line_to(point(px(right), px(top + cut)));
+    builder.line_to(point(px(right), px(bottom)));
+    builder.line_to(point(px(left), px(bottom)));
+    builder.line_to(point(px(left), px(top + cut)));
+    builder.close();
+    builder.build().ok()
+}
+
+fn paint_chamfer(
+    bounds: Bounds<Pixels>,
+    cut: f32,
+    fill: Option<Rgba>,
+    border: Option<(f32, Rgba)>,
+    window: &mut Window,
+) {
+    if let Some(fill) = fill {
+        if let Some(path) = build_chamfer_path(bounds, cut, 0.0, None) {
+            window.paint_path(path, fill);
+        }
+    }
+    if let Some((width, color)) = border {
+        if let Some(path) = build_chamfer_path(bounds, cut, width / 2.0, Some(width)) {
+            window.paint_path(path, color);
+        }
+    }
+}
+
+/// Absolute chamfered background/border layer for any container.
+pub(crate) fn chamfer_surface(
+    fill: Option<Rgba>,
+    border: Option<(f32, Rgba)>,
+    cut: f32,
+) -> AnyElement {
+    panel_surface(fill, None, border, cut)
+}
+
+/// Absolute chamfered panel layer with an optional chamfered top header band.
+pub(crate) fn panel_surface(
+    fill: Option<Rgba>,
+    header: Option<(Rgba, f32)>,
+    border: Option<(f32, Rgba)>,
+    cut: f32,
+) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            paint_chamfer(bounds, cut, fill, None, window);
+            if let Some((header_fill, header_height)) = header {
+                let inset = border.map(|(width, _)| width).unwrap_or(0.0);
+                let left = bounds.origin.x.as_f32() + inset;
+                let top = bounds.origin.y.as_f32() + inset;
+                let right = bounds.origin.x.as_f32() + bounds.size.width.as_f32() - inset;
+                let bottom = (top + header_height)
+                    .min(bounds.origin.y.as_f32() + bounds.size.height.as_f32() - inset);
+                if let Some(path) =
+                    build_top_chamfer_path(left, top, right, bottom, (cut - inset).max(0.0))
+                {
+                    window.paint_path(path, header_fill);
+                }
+            }
+            if let Some((width, color)) = border {
+                if let Some(path) = build_chamfer_path(bounds, cut, width / 2.0, Some(width)) {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// Update the shared hovered-control id so canvas-painted chamfer surfaces can
+/// reflect hover styling with a normal GPUI repaint.
+pub(crate) fn hover_listener(
+    cx: &mut Context<SaberApp>,
+    id: impl Into<String>,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let id = id.into();
+    cx.listener(move |app, hovered: &bool, _window, cx| {
+        let changed = if *hovered {
+            app.hovered_control.as_deref() != Some(id.as_str())
+        } else {
+            app.hovered_control.as_deref() == Some(id.as_str())
+        };
+        if *hovered {
+            app.hovered_control = Some(id.clone());
+        } else if app.hovered_control.as_deref() == Some(id.as_str()) {
+            app.hovered_control = None;
+        }
+        if changed {
+            cx.notify();
+        }
+    })
 }
 
 fn wire_points(graph: &CanvasGraph, wire: &saber_core::canvas::CanvasWire) -> Vec<Vec2> {

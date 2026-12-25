@@ -1,7 +1,7 @@
 //! PTY terminal dock: session tabs, vt100 screen rendering, focus/key routing,
 //! and Run-in-terminal integration.
 
-use crate::SaberApp;
+use crate::{SaberApp, chamfer_surface, hover_listener};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, CursorStyle, FontStyle, FontWeight, HighlightStyle, Hsla,
@@ -898,22 +898,31 @@ impl SaberApp {
                                 .child(label),
                         )
                     })
-                    .child(
+                    .child({
+                        let close_hovered =
+                            self.hovered_control.as_deref() == Some(close_id.as_str());
                         div()
-                            .id(close_id)
+                            .id(close_id.clone())
                             .px_1()
-                            .rounded(px(3.0))
+                            .relative()
+                            .child(chamfer_surface(
+                                close_hovered.then(|| rgb(0x2c3445)),
+                                None,
+                                3.0,
+                            ))
+                            .on_hover(hover_listener(cx, close_id))
                             .text_size(px(11.0))
-                            .text_color(rgb(TERMINAL_MUTED))
-                            .hover(|style| style.bg(rgb(0x2c3445)).text_color(rgb(TERMINAL_TEXT)))
+                            .text_color(rgb(if close_hovered {
+                                TERMINAL_TEXT
+                            } else {
+                                TERMINAL_MUTED
+                            }))
                             .child("×")
-                            .on_click(cx.listener(
-                                move |app, _: &gpui::ClickEvent, _window, cx| {
-                                    cx.stop_propagation();
-                                    app.close_terminal_tab(index, cx);
-                                },
-                            )),
-                    )
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                app.close_terminal_tab(index, cx);
+                            }))
+                    })
                     .into_any_element(),
             );
         }
@@ -1056,36 +1065,44 @@ impl SaberApp {
                     .overflow_hidden()
                     .children(tab_elements),
             )
-            .child(
+            .child({
+                let hovered = self.hovered_control.as_deref() == Some("terminal-new-shell");
                 div()
                     .id("terminal-new-shell")
                     .px_2()
                     .py_0p5()
-                    .rounded(px(3.0))
+                    .relative()
+                    .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
+                    .on_hover(hover_listener(cx, "terminal-new-shell"))
                     .text_size(px(11.0))
                     .text_color(rgb(TERMINAL_TEXT))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x263046)))
                     .child("+ Shell")
                     .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
                         app.open_new_shell_tab(cx);
-                    })),
-            )
-            .child(
+                    }))
+            })
+            .child({
+                let hovered = self.hovered_control.as_deref() == Some("terminal-hide");
                 div()
                     .id("terminal-hide")
                     .px_2()
                     .py_0p5()
-                    .rounded(px(3.0))
+                    .relative()
+                    .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
+                    .on_hover(hover_listener(cx, "terminal-hide"))
                     .text_size(px(10.0))
-                    .text_color(rgb(TERMINAL_MUTED))
+                    .text_color(rgb(if hovered {
+                        TERMINAL_TEXT
+                    } else {
+                        TERMINAL_MUTED
+                    }))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x263046)).text_color(rgb(TERMINAL_TEXT)))
                     .child("Hide")
                     .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
                         app.hide_terminal_dock(cx);
-                    })),
-            );
+                    }))
+            });
 
         let drag_handle = div()
             .id("terminal-drag-handle")
