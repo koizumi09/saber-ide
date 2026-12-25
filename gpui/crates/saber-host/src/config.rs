@@ -15,7 +15,11 @@ pub const MAX_RECENT_PROJECTS: usize = 8;
 pub const CONFIG_DIR_NAME: &str = "saber-ide";
 pub const CONFIG_FILE_NAME: &str = "config.json";
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+fn default_snap_to_grid() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     #[serde(default)]
@@ -24,6 +28,8 @@ pub struct AppConfig {
     pub last_project: Option<String>,
     #[serde(default)]
     pub edge_style: EdgeStyle,
+    #[serde(default = "default_snap_to_grid")]
+    pub snap_to_grid: bool,
     #[serde(default)]
     pub theme: String,
     #[serde(default)]
@@ -32,12 +38,45 @@ pub struct AppConfig {
     pub opencode: Option<OpenCodeConnection>,
 }
 
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            recent_projects: Vec::new(),
+            last_project: None,
+            edge_style: EdgeStyle::default(),
+            snap_to_grid: true,
+            theme: String::new(),
+            keybindings: BTreeMap::new(),
+            opencode: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EdgeStyle {
     #[default]
+    Straight,
     Curved,
     Orthogonal,
+}
+
+impl EdgeStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            EdgeStyle::Straight => "Straight",
+            EdgeStyle::Curved => "Curved",
+            EdgeStyle::Orthogonal => "Orthogonal",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            EdgeStyle::Straight => EdgeStyle::Curved,
+            EdgeStyle::Curved => EdgeStyle::Orthogonal,
+            EdgeStyle::Orthogonal => EdgeStyle::Straight,
+        }
+    }
 }
 
 impl AppConfig {
@@ -237,6 +276,7 @@ mod tests {
         let mut config = AppConfig::default();
         config.add_recent_project("/tmp/demo");
         config.edge_style = EdgeStyle::Orthogonal;
+        config.snap_to_grid = false;
         config.keybindings.insert("newGraph".into(), "g".into());
         save_config_to(&path, &config).unwrap();
 
@@ -244,6 +284,7 @@ mod tests {
         assert_eq!(loaded.recent_projects, vec!["/tmp/demo"]);
         assert_eq!(loaded.last_project.as_deref(), Some("/tmp/demo"));
         assert_eq!(loaded.edge_style, EdgeStyle::Orthogonal);
+        assert!(!loaded.snap_to_grid);
         assert_eq!(loaded.theme, "dark");
         assert_eq!(
             loaded.keybindings.get("newGraph").map(String::as_str),
@@ -267,7 +308,11 @@ mod tests {
         let json = serde_json::to_value(&config).unwrap();
         assert!(json.get("recentProjects").is_some());
         assert!(json.get("lastProject").is_some());
-        assert_eq!(json["edgeStyle"], "curved");
+        assert_eq!(json["edgeStyle"], "straight");
+        assert_eq!(json["snapToGrid"], true);
+        assert_eq!(EdgeStyle::Straight.next(), EdgeStyle::Curved);
+        assert_eq!(EdgeStyle::Curved.next(), EdgeStyle::Orthogonal);
+        assert_eq!(EdgeStyle::Orthogonal.next(), EdgeStyle::Straight);
     }
     #[test]
     fn opencode_connection_defaults_normalizes_and_roundtrips() {

@@ -142,6 +142,139 @@ pub fn orthogonal_route(source: Vec2, waypoints: &[Vec2], target: Vec2) -> Vec<V
     simplify_orthogonal_path(&result)
 }
 
+/// Direct polyline through source, user waypoints, and target.
+pub fn straight_route(source: Vec2, waypoints: &[Vec2], target: Vec2) -> Vec<Vec2> {
+    let mut points = Vec::with_capacity(waypoints.len() + 2);
+    points.push(source);
+    points.extend_from_slice(waypoints);
+    points.push(target);
+    points
+}
+
+/// Radius used for rounded orthogonal corners, matching the Svelte editor.
+pub const ELBOW_CORNER_RADIUS: f32 = 16.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ElbowSegment {
+    Line(Vec2),
+    Quad { control: Vec2, to: Vec2 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElbowPath {
+    pub start: Vec2,
+    pub segments: Vec<ElbowSegment>,
+}
+
+fn is_jog(route: &[Vec2], index: usize) -> bool {
+    if index < 2 || index > route.len().saturating_sub(2) {
+        return false;
+    }
+    let a = route[index - 2];
+    let b = route[index - 1];
+    let c = route[index];
+    let d = route[index + 1];
+    point_distance(b, c) < 1.0
+        && point_distance(a, b) >= 1.0
+        && point_distance(c, d) >= 1.0
+        && (b.x - a.x) * (d.x - c.x) + (b.y - a.y) * (d.y - c.y) > 0.0
+}
+
+/// Build the rounded orthogonal path from an axis-aligned route: remove small
+/// jogs, then round every corner with a quadratic curve using `radius`.
+/// Mirrors `elbowPath` in the Svelte editor.
+pub fn elbow_path(route: &[Vec2], radius: f32) -> Option<ElbowPath> {
+    if route.is_empty() {
+        return None;
+    }
+    if route.len() == 1 {
+        return Some(ElbowPath {
+            start: route[0],
+            segments: Vec::new(),
+        });
+    }
+    let points: Vec<Vec2> = route
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !is_jog(route, *index) && !is_jog(route, index + 1))
+        .map(|(_, point)| *point)
+        .collect();
+    if points.len() == 1 {
+        return Some(ElbowPath {
+            start: points[0],
+            segments: Vec::new(),
+        });
+    }
+    let mut subpoints: Vec<Vec2> = Vec::new();
+    for index in 1..points.len() - 1 {
+        let previous = points[index - 1];
+        let point = points[index];
+        let next = points[index + 1];
+        let previous_is_horizontal = (point.y - previous.y).abs() < (point.x - previous.x).abs();
+        let next_is_horizontal = (next.y - point.y).abs() < (next.x - point.x).abs();
+        let corner = radius
+            .min(point_distance(point, next) / 2.0)
+            .min(point_distance(point, previous) / 2.0);
+        if previous_is_horizontal {
+            subpoints.push(Vec2::new(
+                point.x
+                    + if previous.x < point.x {
+                        -corner
+                    } else {
+                        corner
+                    },
+                point.y,
+            ));
+        } else {
+            subpoints.push(Vec2::new(
+                point.x,
+                point.y
+                    + if previous.y < point.y {
+                        -corner
+                    } else {
+                        corner
+                    },
+            ));
+        }
+        subpoints.push(point);
+        if next_is_horizontal {
+            subpoints.push(Vec2::new(
+                point.x + if next.x < point.x { -corner } else { corner },
+                point.y,
+            ));
+        } else {
+            subpoints.push(Vec2::new(
+                point.x,
+                point.y + if next.y < point.y { -corner } else { corner },
+            ));
+        }
+    }
+    let mut segments = Vec::with_capacity(subpoints.len() / 3 + 2);
+    for chunk in subpoints.chunks_exact(3) {
+        segments.push(ElbowSegment::Line(chunk[0]));
+        segments.push(ElbowSegment::Quad {
+            control: chunk[1],
+            to: chunk[2],
+        });
+    }
+    let last = *points.last().expect("at least two points");
+    segments.push(ElbowSegment::Line(last));
+    Some(ElbowPath {
+        start: points[0],
+        segments,
+    })
+}
+
+/// Build a rounded elbow path directly from endpoints and user waypoints.
+pub fn elbow_path_from_anchors(
+    source: Vec2,
+    waypoints: &[Vec2],
+    target: Vec2,
+    radius: f32,
+) -> Option<ElbowPath> {
+    elbow_path(&orthogonal_route(source, waypoints, target), radius)
+}
+
 /// Points for the rounded elbow path. Returns the route points after removing
 /// jogs; the GPUI painter applies the 16px corner radius when stroking.
 pub fn elbow_route_points(source: Vec2, waypoints: &[Vec2], target: Vec2) -> Vec<Vec2> {
@@ -192,6 +325,45 @@ mod tests {
                 Vec2::new(100.0, 60.0),
             ]
         );
+    }
+
+    #[test]
+    fn straight_route_keeps_user_waypoints() {
+        let route = straight_route(
+            Vec2::new(0.0, 0.0),
+            &[Vec2::new(20.0, 40.0)],
+            Vec2::new(100.0, 80.0),
+        );
+        assert_eq!(
+            route,
+            vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(20.0, 40.0),
+                Vec2::new(100.0, 80.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn elbow_path_rounds_corners_with_quadratics() {
+        let path = elbow_path_from_anchors(
+            Vec2::new(0.0, 0.0),
+            &[],
+            Vec2::new(100.0, 60.0),
+            ELBOW_CORNER_RADIUS,
+        )
+        .unwrap();
+        assert_eq!(path.start, Vec2::new(0.0, 0.0));
+        assert!(
+            path.segments
+                .iter()
+                .any(|segment| matches!(segment, ElbowSegment::Quad { .. }))
+        );
+        if let Some(ElbowSegment::Line(last)) = path.segments.last() {
+            assert_eq!(*last, Vec2::new(100.0, 60.0));
+        } else {
+            panic!("elbow path must end on the target");
+        }
     }
 
     #[test]

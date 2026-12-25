@@ -15,6 +15,8 @@ pub const PIN_SIZE: f32 = 20.0;
 pub const PIN_INSET: f32 = 16.0;
 pub const MIN_VARIABLE_EXEC_PINS: usize = 2;
 pub const MAX_VARIABLE_EXEC_PINS: usize = 16;
+/// World-space spacing of the canvas dot/line grid. Nodes snap to this grid.
+pub const GRID_SIZE: f32 = 36.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec2 {
@@ -107,6 +109,25 @@ pub struct WirePoint {
     pub y: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireStyle {
+    Straight,
+    #[default]
+    Curved,
+    Orthogonal,
+}
+
+impl WireStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            WireStyle::Straight => "straight",
+            WireStyle::Curved => "curved",
+            WireStyle::Orthogonal => "orthogonal",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CanvasWire {
@@ -121,7 +142,7 @@ pub struct CanvasWire {
     #[serde(default)]
     pub waypoints: Vec<WirePoint>,
     #[serde(default)]
-    pub elbowed: bool,
+    pub style: WireStyle,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -492,6 +513,22 @@ pub struct CubicSegment {
 
 /// Smooth cubic segments through a wire's waypoints, matching the Catmull-Rom
 /// style tangents used by `smoothPathThrough` in `edgePath.ts`.
+/// Snap a single world coordinate to the nearest multiple of `grid`.
+pub fn snap_to_grid(value: f32, grid: f32) -> f32 {
+    if grid <= 0.0 {
+        return value;
+    }
+    (value / grid).round() * grid
+}
+
+/// Snap a world point to the canvas grid (`GRID_SIZE`).
+pub fn snap_point_to_grid(point: Vec2) -> Vec2 {
+    Vec2::new(
+        snap_to_grid(point.x, GRID_SIZE),
+        snap_to_grid(point.y, GRID_SIZE),
+    )
+}
+
 pub fn cubic_segments_through(points: &[Vec2]) -> Vec<CubicSegment> {
     if points.len() < 2 {
         return Vec::new();
@@ -514,9 +551,9 @@ pub fn cubic_segments_through(points: &[Vec2]) -> Vec<CubicSegment> {
     segments
 }
 
-/// Cubic segments for a wire in graph/world coordinates. Returns an empty
-/// vector when either endpoint pin is missing.
-pub fn wire_segments(graph: &CanvasGraph, wire: &CanvasWire) -> Vec<CubicSegment> {
+/// Anchor points for a wire: source pin, user waypoints, target pin.
+/// Returns an empty vector when either endpoint pin is missing.
+pub fn wire_anchor_points(graph: &CanvasGraph, wire: &CanvasWire) -> Vec<Vec2> {
     let source = pin_absolute_in_graph(graph, &wire.source_node_id, &wire.source_pin_id);
     let target = pin_absolute_in_graph(graph, &wire.target_node_id, &wire.target_pin_id);
     let (Some(source), Some(target)) = (source, target) else {
@@ -530,6 +567,15 @@ pub fn wire_segments(graph: &CanvasGraph, wire: &CanvasWire) -> Vec<CubicSegment
             .map(|point| Vec2::new(point.x, point.y)),
     );
     points.push(target);
+    points
+}
+
+/// Cubic segments for a curved wire in graph/world coordinates.
+pub fn wire_segments(graph: &CanvasGraph, wire: &CanvasWire) -> Vec<CubicSegment> {
+    let points = wire_anchor_points(graph, wire);
+    if points.is_empty() {
+        return Vec::new();
+    }
     cubic_segments_through(&points)
 }
 
@@ -649,6 +695,16 @@ mod tests {
         assert!((after.x - anchor.x).abs() < 0.001);
         assert!((after.y - anchor.y).abs() < 0.001);
         assert!((viewport.zoom - 1.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn snaps_coordinates_and_points_to_grid() {
+        assert_eq!(snap_to_grid(0.0, GRID_SIZE), 0.0);
+        assert_eq!(snap_to_grid(17.9, GRID_SIZE), 0.0);
+        assert_eq!(snap_to_grid(18.1, GRID_SIZE), 36.0);
+        assert_eq!(snap_to_grid(-19.0, GRID_SIZE), -36.0);
+        let snapped = snap_point_to_grid(Vec2::new(70.0, 100.0));
+        assert_eq!(snapped, Vec2::new(72.0, 108.0));
     }
 
     #[test]

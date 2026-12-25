@@ -13,9 +13,10 @@ use gpui::{
 use gpui_platform::application;
 use saber_core::canvas::{
     CanvasComment, CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasNodeKind, CanvasPin, EventMode,
-    HEADER_HEIGHT, MAX_VARIABLE_EXEC_PINS, MIN_VARIABLE_EXEC_PINS, PIN_INSET, PinKind, PinSide,
-    Vec2, Viewport, WirePoint, create_node_at, dynamic_exec_side_for_builtin, layout_pins,
-    pin_absolute_in_graph, pin_absolute_position, pin_relative_position, row_y, wire_segments,
+    GRID_SIZE, HEADER_HEIGHT, MAX_VARIABLE_EXEC_PINS, MIN_VARIABLE_EXEC_PINS, PIN_INSET, PinKind,
+    PinSide, Vec2, Viewport, WirePoint, WireStyle, create_node_at, dynamic_exec_side_for_builtin,
+    layout_pins, pin_absolute_in_graph, pin_absolute_position, pin_relative_position, row_y,
+    snap_to_grid, wire_anchor_points, wire_segments,
 };
 use saber_core::catalog::{basename, normalize_relative_path, parent_directory};
 use saber_core::clipboard::{GraphClipboard, copy_selection, paste_clipboard};
@@ -24,6 +25,9 @@ use saber_core::comments::{
     comment_stroke_color,
 };
 use saber_core::diagnostics::parse_check_report_diagnostics;
+use saber_core::edge_path::{
+    ELBOW_CORNER_RADIUS, ElbowSegment, elbow_path_from_anchors, orthogonal_route,
+};
 use saber_core::excalidraw::{import_excalidraw_graph, serialize_canvas_graph};
 use saber_core::graph_file::{
     CreateGraphInput, prepare_new_graph, prepare_new_text_file, renamed_relative_path,
@@ -575,33 +579,44 @@ fn point_segment_distance(point: Vec2, start: Vec2, end: Vec2) -> f32 {
 }
 
 fn sample_wire_polyline(graph: &CanvasGraph, wire: &saber_core::canvas::CanvasWire) -> Vec<Vec2> {
-    if wire.elbowed {
-        return wire_points(graph, wire);
+    let anchors = wire_anchor_points(graph, wire);
+    if anchors.len() < 2 {
+        return anchors;
     }
-    let segments = wire_segments(graph, wire);
-    let mut points = Vec::new();
-    for segment in segments {
-        let steps = 10;
-        for step in 0..=steps {
-            let t = step as f32 / steps as f32;
-            let one_minus = 1.0 - t;
-            let x = one_minus.powi(3) * segment.start.x
-                + 3.0 * one_minus.powi(2) * t * segment.c1.x
-                + 3.0 * one_minus * t * t * segment.c2.x
-                + t.powi(3) * segment.end.x;
-            let y = one_minus.powi(3) * segment.start.y
-                + 3.0 * one_minus.powi(2) * t * segment.c1.y
-                + 3.0 * one_minus * t * t * segment.c2.y
-                + t.powi(3) * segment.end.y;
-            if points
-                .last()
-                .is_none_or(|last: &Vec2| (last.x - x).abs() > 0.01 || (last.y - y).abs() > 0.01)
-            {
-                points.push(Vec2::new(x, y));
+    match wire.style {
+        WireStyle::Straight => anchors,
+        WireStyle::Orthogonal => {
+            let source = anchors[0];
+            let target = *anchors.last().expect("at least two anchors");
+            let waypoints = &anchors[1..anchors.len() - 1];
+            orthogonal_route(source, waypoints, target)
+        }
+        WireStyle::Curved => {
+            let segments = wire_segments(graph, wire);
+            let mut points = Vec::new();
+            for segment in segments {
+                let steps = 10;
+                for step in 0..=steps {
+                    let t = step as f32 / steps as f32;
+                    let one_minus = 1.0 - t;
+                    let x = one_minus.powi(3) * segment.start.x
+                        + 3.0 * one_minus.powi(2) * t * segment.c1.x
+                        + 3.0 * one_minus * t * t * segment.c2.x
+                        + t.powi(3) * segment.end.x;
+                    let y = one_minus.powi(3) * segment.start.y
+                        + 3.0 * one_minus.powi(2) * t * segment.c1.y
+                        + 3.0 * one_minus * t * t * segment.c2.y
+                        + t.powi(3) * segment.end.y;
+                    if points.last().is_none_or(|last: &Vec2| {
+                        (last.x - x).abs() > 0.01 || (last.y - y).abs() > 0.01
+                    }) {
+                        points.push(Vec2::new(x, y));
+                    }
+                }
             }
+            points
         }
     }
-    points
 }
 
 fn wire_hit_distance(
@@ -1672,13 +1687,18 @@ impl SaberApp {
         world: Vec2,
         cx: &mut Context<Self>,
     ) {
+        let snap = self.config.snap_to_grid;
         let inserted_id = {
             let Some(graph) = self.active_graph_mut() else {
                 return;
             };
-            let node = create_node_at(&definition, world.x, world.y, |prefix| {
+            let mut node = create_node_at(&definition, world.x, world.y, |prefix| {
                 new_entity_id(&graph.graph, prefix)
             });
+            if snap {
+                node.x = snap_to_grid(node.x, GRID_SIZE);
+                node.y = snap_to_grid(node.y, GRID_SIZE);
+            }
             let node_id = node.id.clone();
             graph.graph.nodes.push(node);
             graph.select_only_node(&node_id);
@@ -1930,7 +1950,7 @@ impl SaberApp {
         cx.notify();
     }
 
-    fn set_selected_wire_style(&mut self, elbowed: bool, cx: &mut Context<Self>) {
+    fn set_selected_wire_style(&mut self, style: WireStyle, cx: &mut Context<Self>) {
         let changed = {
             let Some(graph) = self.active_graph_mut() else {
                 return;
@@ -1941,20 +1961,16 @@ impl SaberApp {
             let Some(wire) = graph.graph.wires.iter_mut().find(|wire| wire.id == wire_id) else {
                 return;
             };
-            if wire.elbowed == elbowed {
+            if wire.style == style {
                 false
             } else {
-                wire.elbowed = elbowed;
+                wire.style = style;
                 true
             }
         };
         if changed {
             self.commit_active_graph(None);
-            self.status = if elbowed {
-                "Wire style: orthogonal".into()
-            } else {
-                "Wire style: curved".into()
-            };
+            self.status = format!("Wire style: {}", style.label());
         }
         cx.notify();
     }
@@ -2208,7 +2224,7 @@ impl SaberApp {
     }
 
     fn wire_selected_nodes(&mut self, cx: &mut Context<Self>) {
-        let elbowed = self.config.edge_style == EdgeStyle::Orthogonal;
+        let style = wire_style_for_config(self.config.edge_style);
         let (added, skipped_pairs, skipped_ambiguous, selected_count) = {
             let Some(graph_state) = self.active_graph_mut() else {
                 return;
@@ -2249,7 +2265,7 @@ impl SaberApp {
                         &wire_id,
                         &candidate.source_pin_id,
                         &candidate.target_pin_id,
-                        elbowed,
+                        style,
                     ) else {
                         continue;
                     };
@@ -6016,7 +6032,21 @@ impl SaberApp {
                 moved,
             } => {
                 let world = world.unwrap_or(start_world);
-                let delta = Vec2::new(world.x - start_world.x, world.y - start_world.y);
+                let raw_delta = Vec2::new(world.x - start_world.x, world.y - start_world.y);
+                let delta = if self.config.snap_to_grid {
+                    let (primary_x, primary_y) = origins
+                        .iter()
+                        .find(|(node_id, _, _)| node_id == &id)
+                        .or_else(|| origins.first())
+                        .map(|(_, x, y)| (*x, *y))
+                        .unwrap_or((0.0, 0.0));
+                    Vec2::new(
+                        snap_to_grid(primary_x + raw_delta.x, GRID_SIZE) - primary_x,
+                        snap_to_grid(primary_y + raw_delta.y, GRID_SIZE) - primary_y,
+                    )
+                } else {
+                    raw_delta
+                };
                 if let Some(graph) = self.active_graph_mut() {
                     for (node_id, origin_x, origin_y) in &origins {
                         if let Some(node) = graph.graph.node_mut(node_id) {
@@ -6250,7 +6280,7 @@ impl SaberApp {
                             )
                         })
                     });
-                let elbowed = self.config.edge_style == EdgeStyle::Orthogonal;
+                let style = wire_style_for_config(self.config.edge_style);
                 let outcome = {
                     let Some(graph) = self.active_graph_mut() else {
                         return;
@@ -6283,7 +6313,7 @@ impl SaberApp {
                                         &wire_id,
                                         &source_pin_id,
                                         &target_pin_id,
-                                        elbowed,
+                                        style,
                                     ) {
                                         graph.graph.wires.push(wire);
                                         Some(Ok((source_pin_id, target_pin_id)))
@@ -7658,6 +7688,7 @@ impl SaberApp {
                 .map(|start| (start, graph_state.pointer_world)),
             _ => None,
         };
+        let preview_style = wire_style_for_config(self.config.edge_style);
 
         let wire_layer = canvas(
             move |bounds: Bounds<Pixels>, _window: &mut Window, _cx: &mut App| {
@@ -7672,7 +7703,7 @@ impl SaberApp {
             },
             move |bounds, _, window, _| {
                 let origin = bounds.origin;
-                let spacing = 36.0 * viewport.zoom;
+                let spacing = GRID_SIZE * viewport.zoom;
                 if spacing >= 10.0 {
                     let mut grid = PathBuilder::stroke(px(1.0));
                     let start_x = viewport.pan.x.rem_euclid(spacing);
@@ -7714,34 +7745,54 @@ impl SaberApp {
                     };
                     let mut builder = PathBuilder::stroke(px(width));
 
-                    if wire.elbowed {
-                        let points = wire_points(&paint_graph, wire);
-                        if let Some(first) = points.first() {
-                            let first = viewport.world_to_screen(*first);
-                            builder.move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
-                            for point_world in points.iter().skip(1) {
-                                let screen = viewport.world_to_screen(*point_world);
-                                builder.line_to(point(
-                                    origin.x + px(screen.x),
-                                    origin.y + px(screen.y),
-                                ));
+                    match wire.style {
+                        WireStyle::Straight => {
+                            let points = wire_points(&paint_graph, wire);
+                            if let Some(first) = points.first() {
+                                let first = viewport.world_to_screen(*first);
+                                builder
+                                    .move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
+                                for point_world in points.iter().skip(1) {
+                                    let screen = viewport.world_to_screen(*point_world);
+                                    builder.line_to(point(
+                                        origin.x + px(screen.x),
+                                        origin.y + px(screen.y),
+                                    ));
+                                }
                             }
                         }
-                    } else {
-                        let segments = wire_segments(&paint_graph, wire);
-                        if let Some(first) = segments.first() {
-                            let start = viewport.world_to_screen(first.start);
-                            builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                        WireStyle::Curved => {
+                            let segments = wire_segments(&paint_graph, wire);
+                            if let Some(first) = segments.first() {
+                                let start = viewport.world_to_screen(first.start);
+                                builder
+                                    .move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                            }
+                            for segment in &segments {
+                                let c1 = viewport.world_to_screen(segment.c1);
+                                let c2 = viewport.world_to_screen(segment.c2);
+                                let end = viewport.world_to_screen(segment.end);
+                                builder.cubic_bezier_to(
+                                    point(origin.x + px(end.x), origin.y + px(end.y)),
+                                    point(origin.x + px(c1.x), origin.y + px(c1.y)),
+                                    point(origin.x + px(c2.x), origin.y + px(c2.y)),
+                                );
+                            }
                         }
-                        for segment in &segments {
-                            let c1 = viewport.world_to_screen(segment.c1);
-                            let c2 = viewport.world_to_screen(segment.c2);
-                            let end = viewport.world_to_screen(segment.end);
-                            builder.cubic_bezier_to(
-                                point(origin.x + px(end.x), origin.y + px(end.y)),
-                                point(origin.x + px(c1.x), origin.y + px(c1.y)),
-                                point(origin.x + px(c2.x), origin.y + px(c2.y)),
-                            );
+                        WireStyle::Orthogonal => {
+                            let points = wire_points(&paint_graph, wire);
+                            if points.len() >= 2 {
+                                let source = points[0];
+                                let target = *points.last().expect("at least two points");
+                                add_elbow_path_to_builder(
+                                    &mut builder,
+                                    origin,
+                                    &viewport,
+                                    source,
+                                    &points[1..points.len() - 1],
+                                    target,
+                                );
+                            }
                         }
                     }
                     if let Ok(path) = builder.build() {
@@ -7753,13 +7804,31 @@ impl SaberApp {
                     let start = viewport.world_to_screen(start_world);
                     let end = viewport.world_to_screen(end_world);
                     let mut builder = PathBuilder::stroke(px(2.4));
-                    let mid_x = (start.x + end.x) * 0.5;
-                    builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
-                    builder.cubic_bezier_to(
-                        point(origin.x + px(end.x), origin.y + px(end.y)),
-                        point(origin.x + px(mid_x), origin.y + px(start.y)),
-                        point(origin.x + px(mid_x), origin.y + px(end.y)),
-                    );
+                    match preview_style {
+                        WireStyle::Straight => {
+                            builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                            builder.line_to(point(origin.x + px(end.x), origin.y + px(end.y)));
+                        }
+                        WireStyle::Curved => {
+                            let mid_x = (start.x + end.x) * 0.5;
+                            builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                            builder.cubic_bezier_to(
+                                point(origin.x + px(end.x), origin.y + px(end.y)),
+                                point(origin.x + px(mid_x), origin.y + px(start.y)),
+                                point(origin.x + px(mid_x), origin.y + px(end.y)),
+                            );
+                        }
+                        WireStyle::Orthogonal => {
+                            add_elbow_path_to_builder(
+                                &mut builder,
+                                origin,
+                                &viewport,
+                                start_world,
+                                &[],
+                                end_world,
+                            );
+                        }
+                    }
                     if let Ok(path) = builder.build() {
                         window.paint_path(path, rgb(0x9fb8ff));
                     }
@@ -7991,7 +8060,7 @@ impl SaberApp {
                     .text_size(px(9.5))
                     .text_color(rgb(MUTED))
                     .child(
-                        "A add node · S select · C note · Shift+C area · W wire · Del delete · drag background to marquee · Alt/middle-drag pan · Ctrl+C/V/D · Ctrl+Z undo",
+                        "A add node · S select · C note · Shift+C area · W wire · Del delete · drag background to marquee · Alt/middle-drag pan · nodes snap to grid · Ctrl+C/V/D · Ctrl+Z undo",
                     ),
             )
             .child(
@@ -8002,6 +8071,24 @@ impl SaberApp {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(self.small_button(
+                        "canvas-snap-toggle".into(),
+                        format!(
+                            "Snap: {}",
+                            if self.config.snap_to_grid { "on" } else { "off" }
+                        ),
+                        self.config.snap_to_grid,
+                        cx,
+                        |app, _window, cx| {
+                            app.config.snap_to_grid = !app.config.snap_to_grid;
+                            app.save_config_best_effort();
+                            app.status = format!(
+                                "Grid snap {}",
+                                if app.config.snap_to_grid { "on" } else { "off" }
+                            );
+                            cx.notify();
+                        },
+                    ))
                     .child(self.small_button(
                         "canvas-open-vars".into(),
                         format!("Vars ({})", graph_state.variables.len()),
@@ -8703,20 +8790,28 @@ impl SaberApp {
             div()
                 .mt_1()
                 .flex()
+                .flex_wrap()
                 .gap_1()
+                .child(self.small_button(
+                    format!("wire-style-straight-{}", wire.id),
+                    "Straight".into(),
+                    wire.style == WireStyle::Straight,
+                    cx,
+                    |app, _window, cx| app.set_selected_wire_style(WireStyle::Straight, cx),
+                ))
                 .child(self.small_button(
                     format!("wire-style-curved-{}", wire.id),
                     "Curved".into(),
-                    !wire.elbowed,
+                    wire.style == WireStyle::Curved,
                     cx,
-                    |app, _window, cx| app.set_selected_wire_style(false, cx),
+                    |app, _window, cx| app.set_selected_wire_style(WireStyle::Curved, cx),
                 ))
                 .child(self.small_button(
                     format!("wire-style-orthogonal-{}", wire.id),
                     "Orthogonal".into(),
-                    wire.elbowed,
+                    wire.style == WireStyle::Orthogonal,
                     cx,
-                    |app, _window, cx| app.set_selected_wire_style(true, cx),
+                    |app, _window, cx| app.set_selected_wire_style(WireStyle::Orthogonal, cx),
                 ))
                 .into_any_element(),
         );
@@ -10751,10 +10846,7 @@ impl SaberApp {
                 let config_path_text = config_path()
                     .map(|path| path.to_string_lossy().to_string())
                     .unwrap_or_else(|error| error);
-                let edge_label = match self.config.edge_style {
-                    EdgeStyle::Curved => "Curved",
-                    EdgeStyle::Orthogonal => "Orthogonal",
-                };
+                let edge_label = self.config.edge_style.label();
                 let backend_text = if self.backend.ok {
                     format!(
                         "{} · {}",
@@ -10797,11 +10889,13 @@ impl SaberApp {
                         "Recent projects",
                         format!("{} saved", self.config.recent_projects.len()),
                     ))
+                    .child(setting_row("Edge style", edge_label.to_string()))
                     .child(setting_row(
-                        "Diagnostics layout",
-                        match self.config.edge_style {
-                            EdgeStyle::Curved => "Curved connections".into(),
-                            EdgeStyle::Orthogonal => "Orthogonal connections".into(),
+                        "Grid snap",
+                        if self.config.snap_to_grid {
+                            format!("On ({GRID_SIZE:.0} px grid)")
+                        } else {
+                            "Off".into()
                         },
                     ))
                     .child(setting_row("Compiler backend", backend_text))
@@ -10932,27 +11026,59 @@ impl SaberApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .id("settings-edge-style")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(5.0))
-                                    .bg(rgb(PANEL_ALT))
-                                    .border_1()
-                                    .border_color(rgb(BORDER))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(TEXT))
-                                    .child(format!("Edge style: {edge_label}"))
-                                    .on_click(cx.listener(
-                                        |app, _: &gpui::ClickEvent, _window, cx| {
-                                            app.config.edge_style = match app.config.edge_style {
-                                                EdgeStyle::Curved => EdgeStyle::Orthogonal,
-                                                EdgeStyle::Orthogonal => EdgeStyle::Curved,
-                                            };
-                                            app.save_config_best_effort();
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("settings-edge-style")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(5.0))
+                                            .bg(rgb(PANEL_ALT))
+                                            .border_1()
+                                            .border_color(rgb(BORDER))
+                                            .cursor_pointer()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(TEXT))
+                                            .child(format!("Edge style: {edge_label}"))
+                                            .on_click(cx.listener(
+                                                |app, _: &gpui::ClickEvent, _window, cx| {
+                                                    app.config.edge_style =
+                                                        app.config.edge_style.next();
+                                                    app.save_config_best_effort();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-grid-snap")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(5.0))
+                                            .bg(rgb(PANEL_ALT))
+                                            .border_1()
+                                            .border_color(rgb(BORDER))
+                                            .cursor_pointer()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(TEXT))
+                                            .child(format!(
+                                                "Grid snap: {}",
+                                                if self.config.snap_to_grid {
+                                                    "on"
+                                                } else {
+                                                    "off"
+                                                }
+                                            ))
+                                            .on_click(cx.listener(
+                                                |app, _: &gpui::ClickEvent, _window, cx| {
+                                                    app.config.snap_to_grid =
+                                                        !app.config.snap_to_grid;
+                                                    app.save_config_best_effort();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
                             )
                             .child(self.primary_button("Close", cx, |app, window, cx| {
                                 app.modal = None;
@@ -11489,21 +11615,49 @@ fn format_check_result(
 }
 
 fn wire_points(graph: &CanvasGraph, wire: &saber_core::canvas::CanvasWire) -> Vec<Vec2> {
-    let Some(source) =
-        saber_core::canvas::pin_absolute_in_graph(graph, &wire.source_node_id, &wire.source_pin_id)
-    else {
-        return Vec::new();
+    wire_anchor_points(graph, wire)
+}
+
+fn wire_style_for_config(style: EdgeStyle) -> WireStyle {
+    match style {
+        EdgeStyle::Straight => WireStyle::Straight,
+        EdgeStyle::Curved => WireStyle::Curved,
+        EdgeStyle::Orthogonal => WireStyle::Orthogonal,
+    }
+}
+
+fn add_elbow_path_to_builder(
+    builder: &mut PathBuilder,
+    origin: Point<Pixels>,
+    viewport: &Viewport,
+    source: Vec2,
+    waypoints: &[Vec2],
+    target: Vec2,
+) {
+    let Some(path) = elbow_path_from_anchors(source, waypoints, target, ELBOW_CORNER_RADIUS) else {
+        return;
     };
-    let Some(target) =
-        saber_core::canvas::pin_absolute_in_graph(graph, &wire.target_node_id, &wire.target_pin_id)
-    else {
-        return Vec::new();
-    };
-    let mut points = Vec::with_capacity(wire.waypoints.len() + 2);
-    points.push(source);
-    points.extend(wire.waypoints.iter().map(|p| Vec2::new(p.x, p.y)));
-    points.push(target);
-    points
+    let start = viewport.world_to_screen(path.start);
+    builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+    for segment in path.segments {
+        match segment {
+            ElbowSegment::Line(to) => {
+                let screen = viewport.world_to_screen(to);
+                builder.line_to(point(origin.x + px(screen.x), origin.y + px(screen.y)));
+            }
+            ElbowSegment::Quad { control, to } => {
+                let control_screen = viewport.world_to_screen(control);
+                let end_screen = viewport.world_to_screen(to);
+                builder.curve_to(
+                    point(origin.x + px(end_screen.x), origin.y + px(end_screen.y)),
+                    point(
+                        origin.x + px(control_screen.x),
+                        origin.y + px(control_screen.y),
+                    ),
+                );
+            }
+        }
+    }
 }
 
 impl Render for SaberApp {
@@ -12980,6 +13134,69 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn canvas_node_drag_snaps_to_grid(cx: &mut TestAppContext) {
+        let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+        focus_app(&app, cx);
+        app.update(cx, |app, _cx| {
+            app.config.snap_to_grid = true;
+        });
+        let node_id = app.update(cx, |app, cx| {
+            let graph = app.active_graph_mut().unwrap();
+            graph.graph.comments.clear();
+            graph.graph.wires.clear();
+            let node = graph.graph.nodes.first_mut().unwrap();
+            node.x = 100.0;
+            node.y = 100.0;
+            node.width = 180.0;
+            node.height = 100.0;
+            cx.notify();
+            node.id.clone()
+        });
+        cx.run_until_parked();
+        let start = screen_point(&app, cx, Vec2::new(120.0, 112.0));
+        let end = screen_point(&app, cx, Vec2::new(160.0, 125.0));
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let node = app
+                .active_graph()
+                .unwrap()
+                .graph
+                .node(&node_id)
+                .unwrap()
+                .clone();
+            assert_eq!(node.x, 144.0);
+            assert_eq!(node.y, 108.0);
+            assert_eq!(node.x % GRID_SIZE, 0.0);
+            assert_eq!(node.y % GRID_SIZE, 0.0);
+        });
+
+        app.update(cx, |app, cx| {
+            app.config.snap_to_grid = false;
+            cx.notify();
+        });
+        let before = app.read_with(cx, |app, _| {
+            let node = app.active_graph().unwrap().graph.node(&node_id).unwrap();
+            (node.x, node.y)
+        });
+        let start = screen_point(&app, cx, Vec2::new(before.0 + 20.0, before.1 + 12.0));
+        let end = screen_point(&app, cx, Vec2::new(before.0 + 31.0, before.1 + 19.0));
+        cx.simulate_mouse_move(start, None, Modifiers::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            let node = app.active_graph().unwrap().graph.node(&node_id).unwrap();
+            assert!((node.x - (before.0 + 11.0)).abs() < 0.5, "x was {}", node.x);
+            assert!((node.y - (before.1 + 7.0)).abs() < 0.5, "y was {}", node.y);
+        });
+    }
+
+    #[gpui::test]
     async fn canvas_clipboard_copy_paste_cut_and_duplicate_undo(cx: &mut TestAppContext) {
         let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
         focus_app(&app, cx);
@@ -13092,7 +13309,7 @@ mod tests {
             );
         });
         app.update(cx, |app, cx| {
-            app.set_selected_wire_style(true, cx);
+            app.set_selected_wire_style(WireStyle::Orthogonal, cx);
         });
         app.read_with(cx, |app, _| {
             let wire = app
@@ -13103,10 +13320,24 @@ mod tests {
                 .iter()
                 .find(|wire| wire.id == wire_id)
                 .unwrap();
-            assert!(wire.elbowed);
+            assert_eq!(wire.style, WireStyle::Orthogonal);
         });
         app.update(cx, |app, cx| {
-            app.set_selected_wire_style(false, cx);
+            app.set_selected_wire_style(WireStyle::Straight, cx);
+        });
+        app.read_with(cx, |app, _| {
+            let wire = app
+                .active_graph()
+                .unwrap()
+                .graph
+                .wires
+                .iter()
+                .find(|wire| wire.id == wire_id)
+                .unwrap();
+            assert_eq!(wire.style, WireStyle::Straight);
+        });
+        app.update(cx, |app, cx| {
+            app.set_selected_wire_style(WireStyle::Curved, cx);
             app.remove_wire_waypoint(&wire_id, 0, cx);
         });
         app.read_with(cx, |app, _| {
@@ -13118,7 +13349,7 @@ mod tests {
                 .iter()
                 .find(|wire| wire.id == wire_id)
                 .unwrap();
-            assert!(!wire.elbowed);
+            assert_eq!(wire.style, WireStyle::Curved);
             assert!(wire.waypoints.is_empty());
         });
         app.update(cx, |app, cx| {

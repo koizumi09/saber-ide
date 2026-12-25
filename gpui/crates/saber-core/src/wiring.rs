@@ -1,7 +1,7 @@
 //! Pin lookup and wire connection validation, mirrored from
 //! `src/lib/canvas/wiring.ts`.
 
-use crate::canvas::{CanvasGraph, CanvasNode, CanvasPin, CanvasWire, PinKind};
+use crate::canvas::{CanvasGraph, CanvasNode, CanvasPin, CanvasWire, PinKind, WireStyle};
 use crate::literals::infer_literal_type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +137,7 @@ pub fn build_wire(
     wire_id: &str,
     source_pin_id: &str,
     target_pin_id: &str,
-    elbowed: bool,
+    style: WireStyle,
 ) -> Option<CanvasWire> {
     let (source_node, source_pin) = find_pin(graph, source_pin_id)?;
     let (target_node, target_pin) = find_pin(graph, target_pin_id)?;
@@ -155,7 +155,7 @@ pub fn build_wire(
             None
         },
         waypoints: Vec::new(),
-        elbowed,
+        style,
     })
 }
 

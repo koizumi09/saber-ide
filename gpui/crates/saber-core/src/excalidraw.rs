@@ -8,7 +8,7 @@
 use crate::canvas::{
     CanvasComment, CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasNodeKind, CanvasPin,
     CanvasWire, EventMode, MIN_VARIABLE_EXEC_PINS, PIN_SIZE, PinKind, PinSide, Vec2, WirePoint,
-    layout_pins, measure_node, pin_relative_position, sort_side_pins,
+    WireStyle, layout_pins, measure_node, pin_relative_position, sort_side_pins,
 };
 use crate::comments::{
     STICKY_AREA_GROUP_ID, comment_background_color, comment_has_default_background,
@@ -105,7 +105,7 @@ pub struct SceneArrow {
     pub start: Point,
     pub end: Point,
     pub waypoints: Vec<Point>,
-    pub elbowed: bool,
+    pub wire_style: WireStyle,
     pub has_fixed_segments: bool,
     pub start_binding_id: Option<String>,
     pub end_binding_id: Option<String>,
@@ -213,6 +213,26 @@ fn parse_string_array(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn parse_wire_style(obj: &Map<String, Value>, elbowed: bool) -> WireStyle {
+    if let Some(raw) = obj
+        .get("customData")
+        .and_then(|data| data.get("saberWireStyle"))
+        .and_then(Value::as_str)
+    {
+        match raw {
+            "straight" => return WireStyle::Straight,
+            "curved" => return WireStyle::Curved,
+            "orthogonal" => return WireStyle::Orthogonal,
+            _ => {}
+        }
+    }
+    if elbowed {
+        WireStyle::Orthogonal
+    } else {
+        WireStyle::Curved
+    }
+}
+
 pub fn parse_excalidraw_scene(data: &Value) -> Result<Vec<SceneElement>, String> {
     let Some(doc) = data.as_object() else {
         return Err("scene must be a JSON object".into());
@@ -306,6 +326,7 @@ pub fn parse_excalidraw_scene(data: &Value) -> Result<Vec<SceneElement>, String>
                         y: y + point.y,
                     })
                     .collect();
+                let elbowed = obj.get("elbowed").and_then(Value::as_bool).unwrap_or(false);
                 elements.push(SceneElement::Arrow(SceneArrow {
                     id: id.clone(),
                     start: Point {
@@ -317,7 +338,7 @@ pub fn parse_excalidraw_scene(data: &Value) -> Result<Vec<SceneElement>, String>
                         y: y + last.y,
                     },
                     waypoints,
-                    elbowed: obj.get("elbowed").and_then(Value::as_bool).unwrap_or(false),
+                    wire_style: parse_wire_style(obj, elbowed),
                     has_fixed_segments: obj
                         .get("fixedSegments")
                         .and_then(Value::as_array)
@@ -395,7 +416,7 @@ struct SpatialWire {
     source_pin_id: String,
     target_pin_id: String,
     waypoints: Vec<Point>,
-    elbowed: bool,
+    style: WireStyle,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1013,7 +1034,7 @@ fn extract_spatial(elements: &[SceneElement]) -> ExtractedSpatial {
             &target.id
         };
         *wire_counts.entry(key.clone()).or_insert(0) += 1;
-        let waypoints = if arrow.elbowed && !arrow.has_fixed_segments {
+        let waypoints = if arrow.wire_style == WireStyle::Orthogonal && !arrow.has_fixed_segments {
             Vec::new()
         } else {
             arrow.waypoints.clone()
@@ -1023,7 +1044,7 @@ fn extract_spatial(elements: &[SceneElement]) -> ExtractedSpatial {
             source_pin_id: source.id.clone(),
             target_pin_id: target.id.clone(),
             waypoints,
-            elbowed: arrow.elbowed,
+            style: arrow.wire_style,
         });
     }
 
@@ -2269,7 +2290,7 @@ pub fn import_excalidraw_graph(
                     y: point.y,
                 })
                 .collect(),
-            elbowed: spatial_wire.elbowed,
+            style: spatial_wire.style,
         });
     }
 
@@ -2778,7 +2799,7 @@ pub fn serialize_canvas_graph(graph: &CanvasGraph) -> Value {
             .iter()
             .map(|point| Vec2::new(point.x, point.y))
             .collect();
-        let route_points: Vec<Vec2> = if wire.elbowed {
+        let route_points: Vec<Vec2> = if wire.style == WireStyle::Orthogonal {
             orthogonal_route(source_center, &waypoints, target_center)
         } else {
             let mut points = Vec::with_capacity(waypoints.len() + 2);
@@ -2817,7 +2838,7 @@ pub fn serialize_canvas_graph(graph: &CanvasGraph) -> Value {
             .map(|point| [point.x - min_x, point.y - min_y])
             .collect();
         let mut fixed_segments: Vec<Value> = Vec::new();
-        if wire.elbowed && !waypoints.is_empty() && local_points.len() >= 4 {
+        if wire.style == WireStyle::Orthogonal && !waypoints.is_empty() && local_points.len() >= 4 {
             for point_index in 2..=local_points.len() - 2 {
                 fixed_segments.push(json!({
                     "index": point_index,
@@ -2840,15 +2861,20 @@ pub fn serialize_canvas_graph(graph: &CanvasGraph) -> Value {
         wire_el.insert("height".into(), json!(height));
         wire_el.insert(
             "roundness".into(),
-            if wire.elbowed {
-                Value::Null
-            } else {
+            if wire.style == WireStyle::Curved {
                 json!({ "type": 2 })
+            } else {
+                Value::Null
             },
         );
         wire_el.insert("points".into(), json!(local_points));
-        wire_el.insert("elbowed".into(), json!(wire.elbowed));
-        if wire.elbowed {
+        wire_el.insert(
+            "customData".into(),
+            json!({ "saberWireStyle": wire.style.label() }),
+        );
+        let elbowed = wire.style == WireStyle::Orthogonal;
+        wire_el.insert("elbowed".into(), json!(elbowed));
+        if elbowed {
             wire_el.insert(
                 "fixedSegments".into(),
                 if fixed_segments.is_empty() {
@@ -2983,7 +3009,7 @@ mod tests {
             .iter()
             .find(|wire| wire.id == "wire-source-x")
             .unwrap();
-        assert!(!source_wire.elbowed);
+        assert_eq!(source_wire.style, WireStyle::Curved);
         assert!(source_wire.waypoints.is_empty());
         assert_eq!(source_wire.kind, PinKind::Data);
         assert_eq!(source_wire.data_type.as_deref(), Some("int"));
@@ -3030,6 +3056,59 @@ mod tests {
         assert_eq!(first.graph.nodes, second.graph.nodes);
         assert_eq!(first.graph.wires, second.graph.wires);
         assert_eq!(first.graph.comments, second.graph.comments);
+    }
+
+    #[test]
+    fn wire_style_roundtrips_and_legacy_arrows_default_to_curved() {
+        let root = fixture_root();
+        let project = load_project_from_dir(&root);
+        let mut first =
+            import_excalidraw_file(&root.join("reference.excalidraw"), Some(&project), &[], &[])
+                .unwrap();
+        first.graph.wires[0].style = WireStyle::Straight;
+        first.graph.wires[0].waypoints = vec![WirePoint { x: 12.0, y: 34.0 }];
+        first.graph.wires[1].style = WireStyle::Orthogonal;
+        first.graph.wires[2].style = WireStyle::Curved;
+        let doc = serialize_canvas_graph(&first.graph);
+        let second = import_excalidraw_graph(&doc, Some(&project), &[], &[]);
+        assert!(
+            second.diagnostics.is_empty(),
+            "diagnostics: {:?}",
+            second.diagnostics
+        );
+        assert_eq!(second.graph.wires[0].style, WireStyle::Straight);
+        assert_eq!(
+            second.graph.wires[0].waypoints,
+            first.graph.wires[0].waypoints
+        );
+        assert_eq!(second.graph.wires[1].style, WireStyle::Orthogonal);
+        assert_eq!(second.graph.wires[2].style, WireStyle::Curved);
+
+        // Files written by the Svelte/Tauri app have no customData marker.
+        let mut legacy =
+            import_excalidraw_file(&root.join("reference.excalidraw"), Some(&project), &[], &[])
+                .unwrap();
+        assert_eq!(legacy.graph.wires[0].style, WireStyle::Curved);
+        legacy.graph.wires[0].style = WireStyle::Straight;
+        let doc = serialize_canvas_graph(&legacy.graph);
+        let mut wire_count = 0usize;
+        for element in doc["elements"].as_array().unwrap() {
+            if element["type"] == "arrow"
+                && element["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("wire"))
+            {
+                wire_count += 1;
+                assert!(element.get("elbowed").is_some());
+                let expected = if element["id"] == legacy.graph.wires[0].id.as_str() {
+                    "straight"
+                } else {
+                    "curved"
+                };
+                assert_eq!(element["customData"]["saberWireStyle"], expected);
+            }
+        }
+        assert_eq!(wire_count, legacy.graph.wires.len());
     }
 
     #[test]

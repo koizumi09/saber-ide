@@ -153,7 +153,7 @@ mod tests {
             is_error: false,
             data_type: Some("int".into()),
             waypoints: Vec::new(),
-            elbowed: false,
+            style: crate::canvas::WireStyle::Straight,
         });
         graph.comments.push(CanvasComment {
             id: "c".into(),
