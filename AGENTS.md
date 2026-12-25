@@ -70,6 +70,55 @@ Relevant environment overrides: `SABER_PYTHON`, `SABER_FOUNDRY_PYTHONPATH`, `SAB
 - **Styling:** prefer theme CSS variables (`src/themes.css`, `src/app.css`). Terminal uses a dedicated dark xterm palette.
 - Do not commit `node_modules`, `dist`, `src-tauri/target`, `src-tauri/gen`, or caches.
 
+## GPUI port (branch `gpui-port`)
+
+The desktop UI is being ported from Svelte/Tauri to GPUI on the `gpui-port` branch. The Tauri app stays alive on `main`; do not delete or rewrite the Svelte/Tauri sources while the port is in progress.
+
+Port scope and decisions:
+
+- Reasonably reproduce core IDE features; this is not a pixel-parity rewrite.
+- Work lives in a separate Cargo workspace under `gpui/` with three crates: `saber-core` (pure graph/catalog/type logic), `saber-host` (workspace/compiler/OpenCode process integration extracted from `src-tauri/src`, without Tauri types), and `saber-app` (GPUI views and binary).
+- **Minimal dependencies.** Prefer GPUI (`gpui` + `gpui_platform`) and small purpose-built widgets over large component toolkits. Add dependencies deliberately and document non-obvious ones here.
+- **Linux first.** Target Wayland and X11 (`gpui_platform` features `wayland`, `x11`), using the existing XWayland/Xvfb setup for automated visual checks.
+- **Canvas and node management first.** Nested overlays, variables/signals, validation, persistence, and compile/check feedback are the first priorities.
+- **Terminal is deferred.** MVP Run opens a popup/panel showing process output; do not port the full PTY terminal dock until the canvas authoring loop is solid.
+- **OpenCode agent authoring is deferred** out of the MVP.
+- The compiler boundary is unchanged: invoke the Python compiler out of process and consume CLI JSON/JSONL; never import compiler code in-process.
+- Graph persistence must stay compatible with the Tauri app: `.excalidraw` plus `.saber`, `.tests`, `.vars`, `.signals` sidecars.
+- Settings currently stored in browser `localStorage` move to a JSON config file in the platform config directory (not required to share storage with Tauri).
+
+### Visual driving and testing
+
+There is no DOM or browser DevTools in GPUI. Use these layers:
+
+1. **In-process headless screenshots and interaction tests (primary).** `gpui/crates/saber-app/tests/visual.rs` opens the real app view in GPUI's `HeadlessAppContext` with the wgpu headless renderer and captures a PNG without a desktop session or compositor. Run:
+   ```bash
+   cd gpui
+   cargo test -p saber-app --test visual -- --nocapture
+   ```
+   The image is written to `gpui/target/tmp/visual/reference_graph.png` (GPUI's test platform renders at 2x scale, so 1180x680 logical is 2360x1360 pixels). Enable GPUI's `test-support` feature in dev-dependencies when extending this harness. Keep pure canvas transform, hit-testing, routing, and interaction state machines in `saber-core` so most behavior is testable without rendering; `saber-app` unit tests use `#[gpui::test]` with `VisualTestContext` to drive keyboard/mouse interactions (palette node insertion, undo/redo/delete, pin-drag wiring, wire undo, comment creation/editing/drag/delete, node property editing + undo, variable binding/dynamic exec pins, sidecar open/save/reload) via `cargo test -p saber-app --lib`. Pure core tests run without GPUI rendering: `cd gpui && cargo test -p saber-core`.
+2. **Live app on the development desktop (Wayland).** GPUI opens natively on the COSMIC Wayland session. Run:
+   ```bash
+   cd gpui
+   cargo run -p saber-app --bin saber-ide-gpui
+   ```
+   Snapshot the desktop with `cosmic-screenshot --interactive=false --modal=false --notify=false --save-dir /tmp/opencode`; it prints the saved `Screenshot_*.png` path. Crop/resize with Python PIL or ffmpeg before inspecting. `xdotool` cannot drive native Wayland windows, and `ffmpeg -f x11grab` on `:1` does not capture the Wayland window (XWayland root is black), so do not use those for live snapshots.
+3. **Headless Linux / interactive automation.** For CI or isolated runs use `xvfb-run -a` with Mesa lavapipe for software Vulkan. Verify X11-under-Xvfb input automation when it is first needed; prefer the in-process GPUI test context for deterministic interaction tests rather than OS-level coordinate clicking.
+4. **`gpui-agent` MCP is optional, not the default.** It provides element snapshots with refs, clicks, typing, drags, screenshots, and probes, but requires a patched GPUI checkout and a dev-only in-app crate. Do not introduce it unless coordinate-based driving and headless tests prove insufficient; if adopted, keep it behind a non-default feature and document the branch/version patch here.
+
+`saber-core` holds the pure Phase 1 model: Excalidraw import/serialization, graph validation, `.vars`/`.signals`/`.tests` sidecars, snapshot history, routing/wiring/order/navigation, node creation from catalog/builtin definitions (`canvas::create_node_at`), node configuration/pin edit helpers (`node_edit`: literal value/type sync, event name/signal/mode, variable pin sync, dynamic exec pins, start/return/break_tuple pins, callable reference), comment color helpers, and the keybinding model, with fixture and unit tests. `saber-host` holds the extracted Phase 2 host services from `src-tauri/src/workspace.rs` (workspace scan/read/write/create/delete, project directory creation, compiler check/run/test/status, docstrings) plus JSON config persistence. `saber-app` is the Phase 2 app shell plus the canvas-authoring slices: it scans real project directories through `saber-host`, builds `ProjectModel` through `saber-core`, renders the directory tree, opens graph/text tabs with per-tab state, saves graph and text files, confirms dirty tab/project switches, runs graph validation and shows diagnostics in the inspector/bottom panel, and provides async Check/Run output popups. Canvas authoring currently supports the `A` insert palette (built-ins, catalog nodes, and literal/event factory nodes via `create_node_at`), the `S` node-search selector, pin-drag wire creation with validation/preview, click wire selection, `W` best-effort wiring in selection order, multi-select via Shift/Ctrl-click, node drag with multi-node movement, Delete/Backspace node/wire/comment removal, keyboard navigation (`H/J/K/L`) and movement (`Ctrl+H/J/K/L`, Shift for 1px), undo/redo (`Ctrl+Z`, `Ctrl+Shift+Z`/`Ctrl+Y`) backed by per-tab `SnapshotHistory<CanvasGraph>`, and a canvas HUD. Comments render area/label notes with `C` (free note at pointer) and `Shift+C` (area around selection), inline text editing, drag/resize, sticky-area node dragging, and inspector color/background/sticky styling. The inspector also edits node configuration: literal values, emit/listen event names/signals/dispatch mode, variable bindings from `.vars`, start inputs, return outputs, break_tuple outputs, dynamic exec pins, and callable reference/frozen settings. `.vars` and `.signals` sidecars can be opened/created from the canvas toolbar and inspector; saving them reloads variables/signals, resyncs variable node pins, and refreshes sidecar diagnostics. The fixture project is still used by `SaberApp::new` for the deterministic visual test; the production binary uses a CLI path argument, `SABER_PROJECT`, or the `lastProject` from config and shows a welcome/recent-projects view otherwise.
+
+App config lives at `$SABER_IDE_CONFIG_DIR/config.json` if set, else `$XDG_CONFIG_HOME/saber-ide/config.json`, else `$HOME/.config/saber-ide/config.json`. It currently persists recent projects, last project, edge style, theme name, and normalized keybindings as camelCase JSON. Host tests:
+```bash
+cd gpui
+SABER_FOUNDRY_PYTHONPATH=../saber-foundry/src cargo test -p saber-host
+```
+Compiler-dependent host tests skip only when the backend is unavailable; set `SABER_FOUNDRY_PYTHONPATH` to exercise check/run/tests/docstring paths. Headless visual tests do not set this variable unless explicitly requested, so the live screenshot may show `backend unavailable`.
+
+GPUI toolchain note: `gpui = 0.3.0` requires Rust **1.101+** (`gpui-macros 0.3.0` uses `str::trim_prefix`, which the system Rust 1.99.1 does not accept). On this machine a standalone 1.101 toolchain is at `/tmp/opencode/rust-1.101.0/bin`; prepend it to `PATH` for GPUI cargo commands.
+
+When adding scripts, test harnesses, fixture generators, debug overlays, or feature-gated instrumentation for the GPUI port, document the command, environment requirements, and any release-build exclusions in this section. Do not leave test/automation hooks enabled in release builds.
+
 ## Tests and verification
 
 Run from repository root:

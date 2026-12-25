@@ -7,3 +7,4 @@ vite.config.*.timestamp-*
 __pycache__/
 *.pyc
 .venv/
+gpui/target

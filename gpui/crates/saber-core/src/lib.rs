@@ -1,0 +1,22 @@
+//! Pure Saber IDE domain logic: canvas model, layout, routing, Excalidraw
+//! persistence, catalog/type handling, and validation. No UI or IO lives here.
+
+pub mod canvas;
+pub mod catalog;
+pub mod clipboard;
+pub mod comments;
+pub mod diagnostics;
+pub mod edge_path;
+pub mod excalidraw;
+pub mod graph_signals;
+pub mod graph_vars;
+pub mod history;
+pub mod keybindings;
+pub mod literals;
+pub mod model;
+pub mod navigation;
+pub mod node_edit;
+pub mod order;
+pub mod tests_file;
+pub mod validation;
+pub mod wiring;
