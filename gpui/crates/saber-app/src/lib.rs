@@ -6,6 +6,7 @@ mod commands;
 mod edit_actions;
 mod fonts;
 mod graph_actions;
+mod icons;
 mod input;
 mod inspector_ui;
 mod modal_actions;
@@ -30,6 +31,7 @@ use gpui::{
     WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
+use icons::material_icon;
 use saber_core::agent_node::{
     AgentNodeInput, agent_editable_paths, agent_session_title, compose_agent_prompt,
     prepare_agent_node, validate_agent_node_input,

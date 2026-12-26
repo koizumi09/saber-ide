@@ -1,5 +1,6 @@
 use super::*;
-use crate::shell_ui::custom_nodes_for_panel;
+use crate::icons::icon_svg;
+use crate::shell_ui::{custom_nodes_for_panel, file_icon_name};
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
 fn manual_new_node_state(name: &str) -> NewNodeState {
@@ -1094,6 +1095,36 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
 
     state.cycle_focus(false);
     assert_ne!(state.focus, NewNodeFocus::Name);
+}
+
+#[test]
+fn material_icon_glyphs_cover_sidebar_icons() {
+    for name in [
+        "folder",
+        "folder_open",
+        "search",
+        "account_tree",
+        "code",
+        "menu_book",
+        "data_object",
+        "sensors",
+        "checklist",
+        "article",
+        "description",
+        "schema",
+        "extension",
+    ] {
+        let svg = icon_svg(name).unwrap_or_else(|| panic!("missing icon svg for {name}"));
+        assert!(svg.starts_with(b"<svg"), "invalid icon svg for {name}");
+    }
+    assert_eq!(file_icon_name("foo.excalidraw"), "account_tree");
+    assert_eq!(file_icon_name(".saber"), "menu_book");
+    assert_eq!(file_icon_name(".vars"), "data_object");
+    assert_eq!(file_icon_name(".signals"), "sensors");
+    assert_eq!(file_icon_name(".tests"), "checklist");
+    assert_eq!(file_icon_name("script.py"), "code");
+    assert_eq!(file_icon_name("notes.md"), "article");
+    assert_eq!(file_icon_name("blob.bin"), "description");
 }
 
 #[test]

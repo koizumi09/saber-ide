@@ -1,5 +1,37 @@
 use super::*;
 
+pub(crate) fn file_icon_name(name: &str) -> &'static str {
+    if name.ends_with(".excalidraw") {
+        "account_tree"
+    } else if name.ends_with(".saber") {
+        "menu_book"
+    } else if name.ends_with(".vars") {
+        "data_object"
+    } else if name.ends_with(".signals") {
+        "sensors"
+    } else if name.ends_with(".tests") {
+        "checklist"
+    } else if name.ends_with(".py")
+        || name.ends_with(".rs")
+        || name.ends_with(".ts")
+        || name.ends_with(".js")
+    {
+        "code"
+    } else if name.ends_with(".md") {
+        "article"
+    } else if name.ends_with(".json")
+        || name.ends_with(".toml")
+        || name.ends_with(".yaml")
+        || name.ends_with(".yml")
+    {
+        "data_object"
+    } else if name.ends_with(".proto") {
+        "schema"
+    } else {
+        "description"
+    }
+}
+
 pub(crate) fn custom_nodes_for_panel(nodes: &[NodeDefinition], query: &str) -> Vec<NodeDefinition> {
     let needle = query.trim().to_lowercase();
     let mut definitions: Vec<NodeDefinition> = nodes
@@ -518,7 +550,11 @@ impl SaberApp {
                     .rounded(px(2.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(0x1d2331)))
-                    .child(node_icon(is_graph, rgb(color)))
+                    .child(material_icon(
+                        if is_graph { "account_tree" } else { "code" },
+                        13.0,
+                        rgb(color),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -611,7 +647,15 @@ impl SaberApp {
                             .child(format!("{} custom", total_custom)),
                     ),
             )
-            .child(div().w_full().flex().child(search_field))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(material_icon("search", 13.0, rgb(MUTED)))
+                    .child(search_field),
+            )
             .child(results)
             .into_any_element()
     }
@@ -692,7 +736,15 @@ impl SaberApp {
                                     .text_color(rgb(MUTED))
                                     .child(if is_collapsed { "▶" } else { "▼" }),
                             )
-                            .child(folder_icon(rgb(0xb7a26d)))
+                            .child(material_icon(
+                                if is_collapsed {
+                                    "folder"
+                                } else {
+                                    "folder_open"
+                                },
+                                14.0,
+                                rgb(0xb7a26d),
+                            ))
                             .child(
                                 div()
                                     .text_size(px(12.0))
@@ -760,8 +812,9 @@ impl SaberApp {
                                     );
                                 }),
                             )
-                            .child(file_icon(
-                                kind,
+                            .child(material_icon(
+                                file_icon_name(&entry.name),
+                                13.0,
                                 rgb(match kind {
                                     "graph" => ACCENT,
                                     "script" => OK,
