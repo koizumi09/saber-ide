@@ -404,6 +404,330 @@ impl SaberApp {
         .into_any_element()
     }
 
+    fn render_new_variable_modal(
+        &self,
+        state: &NewVariableState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let existing = self
+            .active_graph()
+            .map(|graph| graph.variables.clone())
+            .unwrap_or_default();
+        let graph_path = self
+            .active_graph()
+            .map(|graph| graph.path.clone())
+            .unwrap_or_default();
+        let active = state.focus;
+        let validation = state.value_status();
+        let name_error = state.name_error(&existing);
+        let can_submit = state.can_submit(&existing);
+        let category = state.category;
+
+        let name_field = input_box(
+            "new-variable-name".to_string(),
+            &state.name.value,
+            state.name.cursor,
+            active == VariableField::Name,
+            "variable_name",
+        )
+        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+            if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                state.focus = VariableField::Name;
+                state.type_picker_open = false;
+                cx.notify();
+            }
+        }));
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(category.title()),
+            )
+            .child(div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
+                if graph_path.is_empty() {
+                    "Shared mutable state for this graph activation (.vars)".to_string()
+                } else {
+                    format!("Graph: {graph_path} · stored in .vars")
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Variable name"),
+                    )
+                    .child(name_field),
+            );
+
+        if category == VariableCategory::General {
+            let type_open = state.type_picker_open;
+            let combo = div()
+                .id("new-variable-general-type")
+                .w_full()
+                .px_2()
+                .py_1()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(chamfer_surface(
+                    Some(rgb(CANVAS)),
+                    Some((
+                        1.0,
+                        if active == VariableField::Type {
+                            rgb(ACCENT)
+                        } else {
+                            rgb(BORDER)
+                        },
+                    )),
+                    4.0,
+                ))
+                .cursor_pointer()
+                .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                    if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                        state.focus = VariableField::Type;
+                        state.type_picker_open = !state.type_picker_open;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .font_family(code_font_family())
+                        .text_size(px(12.0))
+                        .text_color(rgb(TEXT))
+                        .child(state.general_type()),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(rgb(MUTED))
+                        .child(if type_open { "▴" } else { "▾" }),
+                );
+            let mut type_section = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(MUTED))
+                        .child("Type"),
+                )
+                .child(combo);
+            if type_open {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for (index, option) in GENERAL_VARIABLE_TYPES.iter().enumerate() {
+                    let selected = index == state.general_type_index;
+                    rows.push(
+                        div()
+                            .id(format!("new-variable-type-option-{index}"))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2()
+                            .py_1()
+                            .relative()
+                            .child(chamfer_surface(selected.then(|| rgb(0x263452)), None, 3.0))
+                            .cursor_pointer()
+                            .font_family(code_font_family())
+                            .text_size(px(11.0))
+                            .text_color(rgb(if selected { TEXT } else { 0xc4ccda }))
+                            .child((*option).to_string())
+                            .when(selected, |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(ACCENT))
+                                        .child("selected"),
+                                )
+                            })
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                                    state.select_general_type(index);
+                                    state.focus = VariableField::Value;
+                                    cx.notify();
+                                }
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                type_section = type_section.child(
+                    div()
+                        .id("new-variable-type-options")
+                        .w_full()
+                        .max_h(px(170.0))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .relative()
+                        .child(chamfer_surface(
+                            Some(rgb(PANEL_ALT)),
+                            Some((1.0, rgb(BORDER))),
+                            4.0,
+                        ))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .children(rows),
+                );
+            }
+            body = body.child(type_section);
+        } else if category == VariableCategory::Rust {
+            let rust_type_field = input_box(
+                "new-variable-rust-type".to_string(),
+                &state.rust_type.value,
+                state.rust_type.cursor,
+                active == VariableField::Type,
+                "i32",
+            )
+            .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                    state.focus = VariableField::Type;
+                    state.type_picker_open = false;
+                    cx.notify();
+                }
+            }));
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Rust type"),
+                    )
+                    .child(rust_type_field),
+            );
+        }
+
+        let value_placeholder = match category {
+            VariableCategory::General => "0, true, \"text\", [1, 2]",
+            VariableCategory::Python => "None, True, 3, \"text\", [1, 2]",
+            VariableCategory::Rust => "0, true, \"text\", [1, 2]",
+        };
+        let value_label = match category {
+            VariableCategory::General => "Initial value (JSON)",
+            VariableCategory::Python => "Initial value (Python literal)",
+            VariableCategory::Rust => "Initial value (JSON)",
+        };
+        let value_field = input_box(
+            "new-variable-value".to_string(),
+            &state.value.value,
+            state.value.cursor,
+            active == VariableField::Value,
+            value_placeholder,
+        )
+        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+            if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                state.focus = VariableField::Value;
+                state.type_picker_open = false;
+                cx.notify();
+            }
+        }));
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child(value_label),
+                    )
+                    .child(value_field),
+            )
+            .child(match validation {
+                Ok(message) => div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(OK))
+                    .child(format!("✓ {message}"))
+                    .into_any_element(),
+                Err(message) => div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(ERROR))
+                    .child(message)
+                    .into_any_element(),
+            });
+        if let Some(error) = name_error.clone().or_else(|| state.error.clone()) {
+            body = body.child(
+                div()
+                    .p_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(0x2a1a1f)),
+                        Some((1.0, rgb(ERROR))),
+                        4.0,
+                    ))
+                    .text_size(px(10.5))
+                    .text_color(rgb(ERROR))
+                    .child(error),
+            );
+        }
+        body = body.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(MUTED))
+                .child(match category {
+                    VariableCategory::General => {
+                        "Type selects a canonical Saber type. Value is validated as JSON for that type."
+                    }
+                    VariableCategory::Python => {
+                        "Python variables infer their type from the initializer literal."
+                    }
+                    VariableCategory::Rust => {
+                        "Enter a Rust type (e.g. i32, String, Vec<i64>). Value is JSON."
+                    }
+                }),
+        );
+
+        let cancel = self.new_node_action_button(
+            "new-variable-cancel",
+            "Cancel",
+            false,
+            true,
+            cx,
+            |app, window, cx| {
+                app.modal = None;
+                window.focus(&app.focus_handle, cx);
+                cx.notify();
+            },
+        );
+        let submit = self.new_node_action_button(
+            "new-variable-submit",
+            "Create Variable",
+            true,
+            can_submit,
+            cx,
+            |app, window, cx| {
+                app.submit_new_variable_modal(window, cx);
+            },
+        );
+        body.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(cancel)
+                .child(submit),
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(modal) = self.modal.as_ref() else {
             return div().into_any_element();
@@ -1528,6 +1852,7 @@ impl SaberApp {
                     .child(footer)
                     .into_any_element()
             }
+            Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
             Modal::RenameFile { path, name, error } => div()
                 .flex()
                 .flex_col()

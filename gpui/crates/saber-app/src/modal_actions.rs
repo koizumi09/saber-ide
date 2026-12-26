@@ -6,6 +6,10 @@ impl SaberApp {
             self.submit_new_node_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::NewVariable(_))) {
+            self.submit_new_variable_modal(window, cx);
+            return;
+        }
         let Some(modal) = self.modal.take() else {
             return;
         };
@@ -394,7 +398,8 @@ impl SaberApp {
             Modal::Settings
             | Modal::Output { .. }
             | Modal::NodeSearch { .. }
-            | Modal::NewNode(_) => {
+            | Modal::NewNode(_)
+            | Modal::NewVariable(_) => {
                 window.focus(&self.focus_handle, cx);
             }
         }

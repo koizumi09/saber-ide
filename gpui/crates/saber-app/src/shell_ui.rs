@@ -1,5 +1,39 @@
 use super::*;
 
+pub(crate) fn graph_languages_in_graph(graph: &CanvasGraph) -> Vec<&'static str> {
+    let mut has_python = false;
+    let mut has_rust = false;
+    for node in &graph.nodes {
+        let Some(definition) = node.definition.as_ref() else {
+            continue;
+        };
+        let language = definition.language.as_deref().or_else(|| {
+            definition.script.as_deref().and_then(|script| {
+                if script.ends_with(".rs") {
+                    Some("rust")
+                } else if script.ends_with(".py") {
+                    Some("python")
+                } else {
+                    None
+                }
+            })
+        });
+        match language {
+            Some("python") => has_python = true,
+            Some("rust") => has_rust = true,
+            _ => {}
+        }
+    }
+    let mut languages = Vec::new();
+    if has_python {
+        languages.push("python");
+    }
+    if has_rust {
+        languages.push("rust");
+    }
+    languages
+}
+
 impl SaberApp {
     pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let project_label = self
@@ -434,6 +468,276 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn variable_row(
+        &self,
+        variable: &saber_core::model::GraphVariableDef,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let type_label = if variable.kind.as_deref() == Some("queue") {
+            format!(
+                "queue · cap {}",
+                variable
+                    .capacity
+                    .unwrap_or(saber_core::graph_vars::DEFAULT_QUEUE_CAPACITY)
+            )
+        } else if variable.language.as_deref() == Some("rust") {
+            variable
+                .declared_type
+                .clone()
+                .unwrap_or_else(|| variable.data_type.clone())
+        } else {
+            variable.data_type.clone()
+        };
+        let general = variable.language.is_none();
+        div()
+            .id(format!("graph-variable-{}", variable.name))
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(22.0))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .rounded(px(2.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x1d2331)))
+            .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                app.open_sidecar(".vars", cx);
+            }))
+            .child(
+                div()
+                    .w(px(8.0))
+                    .text_size(px(8.0))
+                    .text_color(rgb(if general { DATA_PIN } else { ACCENT }))
+                    .child("●"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(11.5))
+                    .text_color(rgb(0xc9d2e3))
+                    .child(variable.name.clone()),
+            )
+            .child(
+                div()
+                    .max_w(px(105.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(9.0))
+                    .text_color(rgb(MUTED))
+                    .child(type_label),
+            )
+            .into_any_element()
+    }
+
+    fn variable_section_title(
+        &self,
+        label: &'static str,
+        add_id: String,
+        category: VariableCategory,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .mt_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0x9aa5bb))
+                    .child(label),
+            )
+            .child(
+                self.small_button(add_id, "+".into(), false, cx, move |app, window, cx| {
+                    app.open_new_variable_modal(category, window, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_graph_variables_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut panel = div()
+            .id("sidebar-graph-variables")
+            .flex_none()
+            .max_h(px(320.0))
+            .overflow_y_scroll()
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .px_2()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("GRAPH VARIABLES"),
+            );
+        let Some(graph) = self.active_graph() else {
+            return panel
+                .child(
+                    div()
+                        .px_1()
+                        .py_1()
+                        .text_size(px(10.5))
+                        .text_color(rgb(MUTED))
+                        .child("Open a graph to view its variables."),
+                )
+                .into_any_element();
+        };
+        let variables = graph.variables.clone();
+        let graph_path = graph.path.clone();
+        let variable_issue_count = graph
+            .base_diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.starts_with("flow.vars:"))
+            .count();
+        let languages = graph_languages_in_graph(&graph.graph);
+        if variable_issue_count > 0 {
+            panel = panel.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(rgba(0xe06c7566))
+                    .bg(rgba(0xe06c7514))
+                    .text_size(px(10.0))
+                    .text_color(rgb(ERROR))
+                    .child(format!(
+                        "{variable_issue_count} variable issue{}",
+                        if variable_issue_count == 1 { "" } else { "s" }
+                    )),
+            );
+        }
+        panel = panel.child(
+            div()
+                .text_size(px(9.0))
+                .text_color(rgb(0x6f788b))
+                .child(graph_path),
+        );
+
+        // General (language-agnostic) section.
+        panel = panel.child(self.variable_section_title(
+            "General",
+            "add-general-variable".into(),
+            VariableCategory::General,
+            cx,
+        ));
+        let general: Vec<_> = variables
+            .iter()
+            .filter(|variable| variable.language.is_none())
+            .collect();
+        if general.is_empty() {
+            panel = panel.child(
+                div()
+                    .pl(px(8.0))
+                    .text_size(px(10.0))
+                    .text_color(rgb(0x6f788b))
+                    .child("None"),
+            );
+        } else {
+            for variable in general {
+                panel = panel.child(self.variable_row(variable, cx));
+            }
+        }
+
+        // Language specific parent section.
+        panel = panel.child(
+            div()
+                .mt_2()
+                .text_size(px(9.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(0x6f788b))
+                .child("LANGUAGE SPECIFIC"),
+        );
+        if languages.is_empty() {
+            panel = panel.child(
+                div()
+                    .pl(px(4.0))
+                    .text_size(px(10.0))
+                    .text_color(rgb(0x6f788b))
+                    .child("No script nodes with a language in this graph."),
+            );
+        } else {
+            for language in languages {
+                let (label, add_id, category) = match language {
+                    "rust" => (
+                        "Rust",
+                        "add-rust-variable".to_string(),
+                        VariableCategory::Rust,
+                    ),
+                    _ => (
+                        "Python",
+                        "add-python-variable".to_string(),
+                        VariableCategory::Python,
+                    ),
+                };
+                panel = panel.child(
+                    div()
+                        .ml_1()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(rgb(BORDER))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(0x8c96ab))
+                                        .child(label),
+                                )
+                                .child(self.small_button(
+                                    add_id,
+                                    "+".into(),
+                                    false,
+                                    cx,
+                                    move |app, window, cx| {
+                                        app.open_new_variable_modal(category, window, cx);
+                                    },
+                                )),
+                        )
+                        .children({
+                            let matching: Vec<_> = variables
+                                .iter()
+                                .filter(|variable| variable.language.as_deref() == Some(language))
+                                .collect();
+                            if matching.is_empty() {
+                                vec![
+                                    div()
+                                        .pl(px(6.0))
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(0x6f788b))
+                                        .child("None")
+                                        .into_any_element(),
+                                ]
+                            } else {
+                                matching
+                                    .into_iter()
+                                    .map(|variable| self.variable_row(variable, cx))
+                                    .collect()
+                            }
+                        }),
+                );
+            }
+        }
+        panel.into_any_element()
+    }
+
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = self.project.as_ref() else {
             return div()
@@ -741,12 +1045,13 @@ impl SaberApp {
             .child(
                 div()
                     .flex_1()
-                    .min_h(px(0.0))
+                    .min_h(px(120.0))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
                     .children(combined.into_iter().map(|(_, row)| row)),
             )
+            .child(self.render_graph_variables_panel(cx))
             .into_any_element()
     }
 

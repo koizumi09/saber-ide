@@ -548,6 +548,38 @@ impl SaberApp {
                         }
                     }
                 },
+                Modal::NewVariable(state) => match key.as_str() {
+                    "escape" => {
+                        if state.type_picker_open {
+                            state.type_picker_open = false;
+                        } else {
+                            close_modal = true;
+                        }
+                    }
+                    "enter" => submit_modal = true,
+                    "tab" => state.cycle_focus(keystroke.modifiers.shift),
+                    "up" | "arrowup"
+                        if state.category == VariableCategory::General
+                            && state.focus == VariableField::Type =>
+                    {
+                        state.cycle_general_type(-1);
+                    }
+                    "down" | "arrowdown"
+                        if state.category == VariableCategory::General
+                            && state.focus == VariableField::Type =>
+                    {
+                        state.cycle_general_type(1);
+                    }
+                    "space"
+                        if state.category == VariableCategory::General
+                            && state.focus == VariableField::Type =>
+                    {
+                        state.type_picker_open = !state.type_picker_open;
+                    }
+                    _ => {
+                        state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
+                },
                 Modal::RenameFile { name, .. } => match key.as_str() {
                     "escape" => close_modal = true,
                     "enter" => submit_modal = true,

@@ -17,6 +17,10 @@ mod shell_ui;
 mod terminal;
 mod text_buffer;
 mod theme;
+mod variable_modal;
+pub(crate) use variable_modal::{
+    GENERAL_VARIABLE_TYPES, NewVariableState, VariableCategory, VariableField,
+};
 mod widgets;
 
 #[cfg(test)]
@@ -505,6 +509,7 @@ enum Modal {
         error: Option<String>,
     },
     NewNode(NewNodeState),
+    NewVariable(NewVariableState),
     RenameFile {
         path: String,
         name: TextField,

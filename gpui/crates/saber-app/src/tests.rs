@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell_ui::graph_languages_in_graph;
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
 fn manual_new_node_state(name: &str) -> NewNodeState {
@@ -1093,6 +1094,209 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
 
     state.cycle_focus(false);
     assert_ne!(state.focus, NewNodeFocus::Name);
+}
+
+#[gpui::test]
+async fn graph_variable_sidebar_sections_follow_graph_node_languages(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let mut graph = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.clone());
+    assert_eq!(graph_languages_in_graph(&graph), vec!["python"]);
+    let mut changed = false;
+    for node in &mut graph.nodes {
+        if let Some(definition) = node.definition.as_mut()
+            && definition.language.as_deref() == Some("python")
+        {
+            definition.language = Some("rust".into());
+            changed = true;
+            break;
+        }
+    }
+    assert!(changed);
+    assert_eq!(graph_languages_in_graph(&graph), vec!["python", "rust"]);
+    assert!(graph_languages_in_graph(&CanvasGraph::default()).is_empty());
+}
+
+#[gpui::test]
+async fn new_variable_modals_validate_and_create_general_python_and_rust_variables(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("graph-variables");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    // General modal starts with int -> 0 and validates the typed value live.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_variable_modal(VariableCategory::General, window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected new variable modal");
+        };
+        assert_eq!(state.category, VariableCategory::General);
+        assert_eq!(state.general_type(), "int");
+        assert_eq!(state.value.value, "0");
+        assert!(state.value_status().is_ok());
+        state.name = TextField::new("answer");
+        state.value = TextField::new("42");
+        state.focus = VariableField::Type;
+        state.type_picker_open = true;
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _cx| {
+        if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+            state.type_picker_open = false;
+            state.focus = VariableField::Name;
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let graph = app.active_graph().unwrap();
+        let variable = graph.variables.iter().find(|v| v.name == "answer").unwrap();
+        assert_eq!(variable.data_type, "int");
+        assert_eq!(variable.language, None);
+        assert_eq!(variable.initial_value, Some(serde_json::json!(42)));
+    });
+    let vars = std::fs::read_to_string(std::path::Path::new(&root).join("reference.vars")).unwrap();
+    assert!(vars.contains("\"answer\""));
+    assert!(vars.contains("\"type\": \"int\""));
+
+    // Invalid value is rejected live and does not create a variable.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_variable_modal(VariableCategory::General, window, cx);
+        });
+    });
+    let existing = app.read_with(cx, |app, _| app.active_graph().unwrap().variables.clone());
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected new variable modal");
+        };
+        state.name = TextField::new("nope");
+        state.value = TextField::new("\"not an int\"");
+        assert!(state.value_status().is_err());
+        assert!(!state.can_submit(&existing));
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewVariable(state)) => assert!(state.error.is_some()),
+        _ => panic!("expected invalid variable modal to stay open"),
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            return;
+        };
+        state.value = TextField::new("5");
+        state.select_general_type(
+            GENERAL_VARIABLE_TYPES
+                .iter()
+                .position(|ty| *ty == "list<int>")
+                .unwrap(),
+        );
+        state.name = TextField::new("numbers");
+        state.value = TextField::new("[1, 2, 3]");
+        assert!(state.value_status().unwrap().contains("list<int>"));
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let variable = graph
+            .variables
+            .iter()
+            .find(|v| v.name == "numbers")
+            .unwrap();
+        assert_eq!(variable.data_type, "list<int>");
+        assert_eq!(variable.initial_value, Some(serde_json::json!([1, 2, 3])));
+    });
+
+    // Python modal parses a Python literal and infers its type.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_variable_modal(VariableCategory::Python, window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected new variable modal");
+        };
+        assert_eq!(state.category, VariableCategory::Python);
+        state.name = TextField::new("label");
+        state.value = TextField::new("\"hello\"");
+        assert!(state.value_status().unwrap().contains("string"));
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let variable = graph.variables.iter().find(|v| v.name == "label").unwrap();
+        assert_eq!(variable.language.as_deref(), Some("python"));
+        assert_eq!(variable.data_type, "string");
+        assert_eq!(variable.initial_value, Some(serde_json::json!("hello")));
+        assert!(variable.declared_type.is_none());
+    });
+
+    // Rust modal parses the Rust type and validates the JSON value.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_variable_modal(VariableCategory::Rust, window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected new variable modal");
+        };
+        assert_eq!(state.category, VariableCategory::Rust);
+        state.name = TextField::new("total");
+        state.rust_type = TextField::new("i64");
+        state.value = TextField::new("7");
+        assert!(state.value_status().unwrap().contains("int"));
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let variable = graph.variables.iter().find(|v| v.name == "total").unwrap();
+        assert_eq!(variable.language.as_deref(), Some("rust"));
+        assert_eq!(variable.declared_type.as_deref(), Some("i64"));
+        assert_eq!(variable.data_type, "int");
+        assert_eq!(variable.initial_value, Some(serde_json::json!(7)));
+    });
+
+    // Duplicate names are blocked.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_variable_modal(VariableCategory::General, window, cx);
+        });
+    });
+    let existing = app.read_with(cx, |app, _| app.active_graph().unwrap().variables.clone());
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected new variable modal");
+        };
+        state.name = TextField::new("answer");
+        state.value = TextField::new("1");
+        assert!(state.name_error(&existing).is_some());
+        assert!(!state.can_submit(&existing));
+    });
+    app.update(cx, |app, _cx| app.modal = None);
+    let _ = std::fs::remove_dir_all(&temp_root);
 }
 
 #[gpui::test]

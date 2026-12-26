@@ -704,6 +704,470 @@ pub fn parse_graph_vars_detailed(raw: Option<&str>) -> GraphVarsParseResult {
     }
 }
 
+struct PythonLiteralParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl PythonLiteralParser {
+    fn new(text: &str) -> Self {
+        Self {
+            chars: text.chars().collect(),
+            pos: 0,
+        }
+    }
+
+    fn parse(mut self) -> Result<Value, String> {
+        self.skip_ws();
+        if self.pos >= self.chars.len() {
+            return Err("value is empty".into());
+        }
+        let value = self.parse_value()?;
+        self.skip_ws();
+        if self.pos != self.chars.len() {
+            return Err(format!(
+                "unexpected character '{}' at position {}",
+                self.chars[self.pos],
+                self.pos + 1
+            ));
+        }
+        Ok(value)
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn match_word(&mut self, word: &str) -> bool {
+        let word_chars: Vec<char> = word.chars().collect();
+        if self.pos + word_chars.len() > self.chars.len() {
+            return false;
+        }
+        if self.chars[self.pos..self.pos + word_chars.len()] != word_chars[..] {
+            return false;
+        }
+        if let Some(next) = self.chars.get(self.pos + word_chars.len())
+            && (next.is_ascii_alphanumeric() || *next == '_')
+        {
+            return false;
+        }
+        self.pos += word_chars.len();
+        true
+    }
+
+    fn parse_value(&mut self) -> Result<Value, String> {
+        self.skip_ws();
+        let Some(ch) = self.peek() else {
+            return Err("unexpected end of value".into());
+        };
+        if self.match_word("None") {
+            return Ok(Value::Null);
+        }
+        if self.match_word("True") {
+            return Ok(Value::Bool(true));
+        }
+        if self.match_word("False") {
+            return Ok(Value::Bool(false));
+        }
+        if ch == '\'' || ch == '"' {
+            return self.parse_string(false).map(Value::String);
+        }
+        if (ch == 'r' || ch == 'R')
+            && matches!(self.chars.get(self.pos + 1), Some('\'') | Some('"'))
+        {
+            self.pos += 1;
+            return self.parse_string(true).map(Value::String);
+        }
+        match ch {
+            '[' => self.parse_sequence('[', ']'),
+            '(' => self.parse_tuple(),
+            '{' => self.parse_dict(),
+            '+' | '-' | '.' => self.parse_number().map(Value::Number),
+            _ if ch.is_ascii_digit() => self.parse_number().map(Value::Number),
+            _ => Err(format!(
+                "unexpected character '{ch}' at position {}",
+                self.pos + 1
+            )),
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<serde_json::Number, String> {
+        let start = self.pos;
+        let mut pos = self.pos;
+        if matches!(self.chars.get(pos), Some('+') | Some('-')) {
+            pos += 1;
+        }
+        let unsigned_start = pos;
+        let radix = if self.chars.get(pos) == Some(&'0') {
+            match self.chars.get(pos + 1) {
+                Some('x') | Some('X') => Some(16),
+                Some('o') | Some('O') => Some(8),
+                Some('b') | Some('B') => Some(2),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (number_text, mut is_float);
+        if let Some(radix) = radix {
+            pos += 2;
+            let digits_start = pos;
+            while let Some(ch) = self.chars.get(pos) {
+                if ch.is_digit(radix) || *ch == '_' {
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if pos == digits_start {
+                return Err(format!("invalid number at position {}", start + 1));
+            }
+            let digits: String = self.chars[unsigned_start + 2..pos]
+                .iter()
+                .filter(|ch| **ch != '_')
+                .collect();
+            let sign = if self.chars[start] == '-' {
+                -1i128
+            } else {
+                1i128
+            };
+            let Some(value) = i128::from_str_radix(&digits, radix).ok() else {
+                return Err(format!("invalid number at position {}", start + 1));
+            };
+            let value = value.saturating_mul(sign);
+            let number = if value >= 0
+                && let Ok(value) = i64::try_from(value)
+            {
+                serde_json::Number::from(value)
+            } else {
+                serde_json::Number::from_f64(value as f64)
+                    .ok_or_else(|| format!("invalid number at position {}", start + 1))?
+            };
+            self.pos = pos;
+            self.check_number_tail(start)?;
+            return Ok(number);
+        }
+        let mut saw_digits = false;
+        while let Some(ch) = self.chars.get(pos) {
+            if ch.is_ascii_digit() || *ch == '_' {
+                saw_digits = true;
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        is_float = false;
+        let decimal_start = pos;
+        if self.chars.get(pos) == Some(&'.') {
+            is_float = true;
+            pos += 1;
+            while let Some(ch) = self.chars.get(pos) {
+                if ch.is_ascii_digit() || *ch == '_' {
+                    saw_digits = true;
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if !saw_digits {
+            return Err(format!("invalid number at position {}", start + 1));
+        }
+        if matches!(self.chars.get(pos), Some('e') | Some('E')) {
+            is_float = true;
+            pos += 1;
+            if matches!(self.chars.get(pos), Some('+') | Some('-')) {
+                pos += 1;
+            }
+            let exp_start = pos;
+            while let Some(ch) = self.chars.get(pos) {
+                if ch.is_ascii_digit() || *ch == '_' {
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if pos == exp_start {
+                return Err(format!("invalid number at position {}", start + 1));
+            }
+        }
+        let _ = decimal_start;
+        number_text = self.chars[start..pos]
+            .iter()
+            .filter(|ch| **ch != '_')
+            .collect::<String>();
+        self.pos = pos;
+        self.check_number_tail(start)?;
+        if is_float
+            || number_text.contains('.')
+            || number_text.contains('e')
+            || number_text.contains('E')
+        {
+            let value: f64 = number_text
+                .parse()
+                .map_err(|_| format!("invalid number '{}'", number_text))?;
+            return serde_json::Number::from_f64(value)
+                .ok_or_else(|| format!("invalid number '{}'", number_text));
+        }
+        if let Ok(value) = number_text.parse::<i64>() {
+            return Ok(serde_json::Number::from(value));
+        }
+        if let Ok(value) = number_text.parse::<u64>() {
+            return Ok(serde_json::Number::from(value));
+        }
+        let value: f64 = number_text
+            .parse()
+            .map_err(|_| format!("invalid number '{}'", number_text))?;
+        serde_json::Number::from_f64(value)
+            .ok_or_else(|| format!("invalid number '{}'", number_text))
+    }
+
+    fn check_number_tail(&self, start: usize) -> Result<(), String> {
+        if let Some(next) = self.peek()
+            && (next.is_ascii_alphabetic() || next == '_')
+        {
+            return Err(format!(
+                "invalid number near '{}{next}' at position {}",
+                self.chars[start..self.pos].iter().collect::<String>(),
+                start + 1
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse_string(&mut self, raw: bool) -> Result<String, String> {
+        let quote = self.peek().ok_or_else(|| "expected string".to_string())?;
+        let triple = self.chars.get(self.pos + 1) == Some(&quote)
+            && self.chars.get(self.pos + 2) == Some(&quote);
+        let delimiter_len = if triple { 3 } else { 1 };
+        self.pos += delimiter_len;
+        let mut result = String::new();
+        loop {
+            if self.pos >= self.chars.len() {
+                return Err("unterminated string".into());
+            }
+            if delimiter_len == 3
+                && self.pos + 3 <= self.chars.len()
+                && self.chars[self.pos..self.pos + 3]
+                    .iter()
+                    .all(|ch| *ch == quote)
+            {
+                self.pos += 3;
+                return Ok(result);
+            }
+            if delimiter_len == 1 && self.chars[self.pos] == quote {
+                self.pos += 1;
+                return Ok(result);
+            }
+            let ch = self.chars[self.pos];
+            if ch == '\n' && delimiter_len == 1 {
+                return Err(format!("unterminated string at position {}", self.pos + 1));
+            }
+            if !raw && ch == '\\' {
+                self.pos += 1;
+                let Some(escape) = self.peek() else {
+                    return Err("unterminated escape sequence".into());
+                };
+                self.pos += 1;
+                match escape {
+                    'n' => result.push('\n'),
+                    'r' => result.push('\r'),
+                    't' => result.push('\t'),
+                    'b' => result.push('\u{0008}'),
+                    'f' => result.push('\u{000c}'),
+                    'v' => result.push('\u{000b}'),
+                    'a' => result.push('\u{0007}'),
+                    '\\' => result.push('\\'),
+                    '\'' => result.push('\''),
+                    '"' => result.push('"'),
+                    '0' => result.push('\0'),
+                    'x' => result.push(self.parse_hex_escape(2)?),
+                    'u' => result.push(self.parse_hex_escape(4)?),
+                    'U' => result.push(self.parse_hex_escape(8)?),
+                    '\n' => {}
+                    other => {
+                        result.push('\\');
+                        result.push(other);
+                    }
+                }
+            } else {
+                result.push(ch);
+                self.pos += 1;
+            }
+        }
+    }
+
+    fn parse_hex_escape(&mut self, length: usize) -> Result<char, String> {
+        if self.pos + length > self.chars.len() {
+            return Err(format!("invalid hex escape at position {}", self.pos + 1));
+        }
+        let hex: String = self.chars[self.pos..self.pos + length].iter().collect();
+        let value = u32::from_str_radix(&hex, 16)
+            .map_err(|_| format!("invalid hex escape at position {}", self.pos + 1))?;
+        let ch = char::from_u32(value)
+            .ok_or_else(|| format!("invalid hex escape at position {}", self.pos + 1))?;
+        self.pos += length;
+        Ok(ch)
+    }
+
+    fn parse_sequence(&mut self, open: char, close: char) -> Result<Value, String> {
+        if self.peek() != Some(open) {
+            return Err(format!("expected '{open}'"));
+        }
+        self.pos += 1;
+        let mut values = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.peek() == Some(close) {
+                self.pos += 1;
+                return Ok(Value::Array(values));
+            }
+            values.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => {
+                    self.pos += 1;
+                }
+                Some(ch) if ch == close => {
+                    self.pos += 1;
+                    return Ok(Value::Array(values));
+                }
+                _ => {
+                    return Err(format!(
+                        "expected ',' or '{close}' at position {}",
+                        self.pos + 1
+                    ));
+                }
+            }
+        }
+    }
+
+    fn parse_tuple(&mut self) -> Result<Value, String> {
+        if self.peek() != Some('(') {
+            return Err("expected '('".into());
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if self.peek() == Some(')') {
+            self.pos += 1;
+            return Ok(Value::Array(Vec::new()));
+        }
+        let mut values = Vec::new();
+        let mut had_comma = false;
+        loop {
+            self.skip_ws();
+            if self.peek() == Some(')') {
+                self.pos += 1;
+                break;
+            }
+            values.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => {
+                    had_comma = true;
+                    self.pos += 1;
+                }
+                Some(')') => {
+                    self.pos += 1;
+                    break;
+                }
+                _ => {
+                    return Err(format!("expected ',' or ')' at position {}", self.pos + 1));
+                }
+            }
+        }
+        if !had_comma && values.len() == 1 {
+            Ok(values.pop().unwrap())
+        } else {
+            Ok(Value::Array(values))
+        }
+    }
+
+    fn parse_dict(&mut self) -> Result<Value, String> {
+        if self.peek() != Some('{') {
+            return Err("expected '{'".into());
+        }
+        self.pos += 1;
+        let mut map = Map::new();
+        loop {
+            self.skip_ws();
+            if self.peek() == Some('}') {
+                self.pos += 1;
+                return Ok(Value::Object(map));
+            }
+            let key = self.parse_value()?;
+            let Value::String(key) = key else {
+                return Err(format!(
+                    "map keys must be strings (position {})",
+                    self.pos + 1
+                ));
+            };
+            self.skip_ws();
+            if self.peek() != Some(':') {
+                return Err(format!(
+                    "expected ':' after key at position {}",
+                    self.pos + 1
+                ));
+            }
+            self.pos += 1;
+            let value = self.parse_value()?;
+            map.insert(key, value);
+            self.skip_ws();
+            match self.peek() {
+                Some(',') => {
+                    self.pos += 1;
+                }
+                Some('}') => {
+                    self.pos += 1;
+                    return Ok(Value::Object(map));
+                }
+                _ => {
+                    return Err(format!("expected ',' or '}}' at position {}", self.pos + 1));
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_python_literal(text: &str) -> Result<Value, String> {
+    PythonLiteralParser::new(text).parse()
+}
+
+pub fn parse_python_variable_value(text: &str) -> Result<(String, Value), String> {
+    if text.trim().is_empty() {
+        return Err("Initial value is required.".into());
+    }
+    let value = parse_python_literal(text)?;
+    let inferred = infer_python_value_type(&value);
+    let coerced = coerce_value_for_type(&value, &inferred)?;
+    Ok((inferred, coerced))
+}
+
+pub fn parse_json_variable_value(text: &str) -> Result<Value, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Initial value is required.".into());
+    }
+    serde_json::from_str(trimmed)
+        .map_err(|error| format!("Initial value must be valid JSON: {error}"))
+}
+
+pub fn variable_value_error(value: &Value, type_name: &str) -> Option<String> {
+    coerce_value_for_type(value, type_name).err()
+}
+
+pub fn variable_default_text(type_name: &str) -> Result<String, String> {
+    let canonical = parse_canonical_value_type(type_name)?;
+    let value = default_value_for_type(&canonical)?;
+    Ok(serde_json::to_string(&value).unwrap_or_else(|_| "null".into()))
+}
+
 pub fn parse_graph_vars(raw: Option<&str>) -> Vec<GraphVariableDef> {
     parse_graph_vars_detailed(raw).variables
 }
@@ -850,5 +1314,49 @@ mod tests {
             "map<string, int>"
         );
         assert!(parse_rust_variable_type("Widget").is_err());
+    }
+
+    #[test]
+    fn parses_python_literals_and_variable_values() {
+        assert_eq!(parse_python_literal("None").unwrap(), Value::Null);
+        assert_eq!(parse_python_literal("True").unwrap(), json!(true));
+        assert_eq!(parse_python_literal("-42").unwrap(), json!(-42));
+        assert_eq!(parse_python_literal("1.5").unwrap(), json!(1.5));
+        assert_eq!(parse_python_literal("0x10").unwrap(), json!(16));
+        assert_eq!(
+            parse_python_literal("'hi\\n'").unwrap(),
+            Value::String("hi\n".into())
+        );
+        assert_eq!(
+            parse_python_literal("[1, True, \"x\",]").unwrap(),
+            json!([1, true, "x"])
+        );
+        assert_eq!(
+            parse_python_literal("{'a': [1, 2], \"b\": None}").unwrap(),
+            json!({"a": [1, 2], "b": null})
+        );
+        assert_eq!(parse_python_literal("(7)").unwrap(), json!(7));
+        assert!(parse_python_literal("").is_err());
+        assert!(parse_python_literal("'unterminated").is_err());
+        assert!(parse_python_literal("{1: 2}").is_err());
+
+        let (ty, value) = parse_python_variable_value("[1, 2]").unwrap();
+        assert_eq!(ty, "list<int>");
+        assert_eq!(value, json!([1, 2]));
+        assert!(parse_python_variable_value("").is_err());
+    }
+
+    #[test]
+    fn validates_json_initial_values_for_types() {
+        assert_eq!(parse_json_variable_value("42").unwrap(), json!(42));
+        assert!(parse_json_variable_value("not json").is_err());
+        assert!(parse_json_variable_value("").is_err());
+        assert!(variable_value_error(&json!(42), "int").is_none());
+        assert!(variable_value_error(&json!("42"), "int").is_some());
+        assert!(variable_value_error(&json!([1, 2]), "list<int>").is_none());
+        assert!(variable_value_error(&json!([1, "x"]), "list<int>").is_some());
+        assert_eq!(variable_default_text("int").unwrap(), "0");
+        assert_eq!(variable_default_text("string").unwrap(), "\"\"");
+        assert_eq!(variable_default_text("list<int>").unwrap(), "[]");
     }
 }
