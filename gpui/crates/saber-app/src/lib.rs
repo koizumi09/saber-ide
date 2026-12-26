@@ -134,6 +134,7 @@ const ACCENT: u32 = 0x7c9cff;
 const NODE_BG: u32 = 0x1a202c;
 const NODE_HEADER: u32 = 0x24304a;
 const NODE_SELECTED: u32 = 0x3a4d78;
+const DATA_PIN: u32 = 0x6ea8fe;
 const GRID: u32 = 0x161c28;
 const WARNING: u32 = 0xf2c14e;
 const ERROR: u32 = 0xe06c75;
