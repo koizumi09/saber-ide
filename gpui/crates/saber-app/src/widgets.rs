@@ -282,6 +282,62 @@ pub(crate) fn panel_surface(
     .into_any_element()
 }
 
+/// Track the comment whose bounds are currently hovered so edit/delete affordances
+/// can be revealed without disturbing the shared button hover state.
+pub(crate) fn comment_hover_listener(
+    cx: &mut Context<SaberApp>,
+    id: impl Into<String>,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let id = id.into();
+    cx.listener(move |app, hovered: &bool, _window, cx| {
+        if *hovered {
+            if app.hovered_comment.as_deref() != Some(id.as_str()) {
+                app.hovered_comment = Some(id.clone());
+                cx.notify();
+            }
+        } else if app.hovered_comment.as_deref() == Some(id.as_str()) {
+            app.hovered_comment = None;
+            cx.notify();
+        }
+    })
+}
+
+/// Paint a resize bracket that follows a chamfered bottom-right corner.
+pub(crate) fn chamfer_resize_handle(
+    cut: f32,
+    inset: f32,
+    stroke_width: f32,
+    color: Rgba,
+) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let width = bounds.size.width.as_f32();
+            let height = bounds.size.height.as_f32();
+            let right = bounds.origin.x.as_f32() + width - inset;
+            let bottom = bounds.origin.y.as_f32() + height - inset;
+            let cut = cut.max(0.0).min(width * 0.5).min(height * 0.5);
+            let arm = (width - cut - inset).clamp(0.0, 8.0);
+            if cut <= 0.0 || arm <= 0.0 {
+                return;
+            }
+            let mut builder = PathBuilder::stroke(px(stroke_width));
+            builder.move_to(point(px(right), px(bottom - cut - arm)));
+            builder.line_to(point(px(right), px(bottom - cut)));
+            builder.line_to(point(px(right - cut), px(bottom)));
+            builder.line_to(point(px(right - cut - arm), px(bottom)));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
+    .into_any_element()
+}
+
 /// Update the shared hovered-control id so canvas-painted chamfer surfaces can
 /// reflect hover styling with a normal GPUI repaint.
 pub(crate) fn hover_listener(
@@ -310,11 +366,199 @@ pub(crate) fn wire_points(graph: &CanvasGraph, wire: &saber_core::canvas::Canvas
     wire_anchor_points(graph, wire)
 }
 
+fn trace_pin_shape(
+    builder: &mut PathBuilder,
+    kind: PinKind,
+    center_x: f32,
+    center_y: f32,
+    radius: f32,
+) {
+    match kind {
+        PinKind::Exec => {
+            // Diamond with clipped/chamfered tips, matching the Excalidraw port shape.
+            let cut = 0.18f32;
+            let diamond = radius / (1.0 - cut);
+            let inner = diamond * cut;
+            let outer = diamond * (1.0 - cut);
+            let points = [
+                (center_x - outer, center_y - inner),
+                (center_x - inner, center_y - outer),
+                (center_x + inner, center_y - outer),
+                (center_x + outer, center_y - inner),
+                (center_x + outer, center_y + inner),
+                (center_x + inner, center_y + outer),
+                (center_x - inner, center_y + outer),
+                (center_x - outer, center_y + inner),
+            ];
+            builder.move_to(point(px(points[0].0), px(points[0].1)));
+            for &(x, y) in &points[1..] {
+                builder.line_to(point(px(x), px(y)));
+            }
+            builder.close();
+        }
+        PinKind::Data => {
+            let kappa = radius * 0.552_284_8;
+            builder.move_to(point(px(center_x + radius), px(center_y)));
+            builder.cubic_bezier_to(
+                point(px(center_x), px(center_y + radius)),
+                point(px(center_x + radius), px(center_y + kappa)),
+                point(px(center_x + kappa), px(center_y + radius)),
+            );
+            builder.cubic_bezier_to(
+                point(px(center_x - radius), px(center_y)),
+                point(px(center_x - kappa), px(center_y + radius)),
+                point(px(center_x - radius), px(center_y + kappa)),
+            );
+            builder.cubic_bezier_to(
+                point(px(center_x), px(center_y - radius)),
+                point(px(center_x - radius), px(center_y - kappa)),
+                point(px(center_x - kappa), px(center_y - radius)),
+            );
+            builder.cubic_bezier_to(
+                point(px(center_x + radius), px(center_y)),
+                point(px(center_x + kappa), px(center_y - radius)),
+                point(px(center_x + radius), px(center_y - kappa)),
+            );
+            builder.close();
+        }
+    }
+}
+
+/// Paint a raised connected pin or recessed disconnected pin.
+pub(crate) fn pin_surface(kind: PinKind, connected: bool, color: Rgba) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let width = bounds.size.width.as_f32();
+            let height = bounds.size.height.as_f32();
+            let size = width.min(height).max(1.0);
+            let center_x = bounds.origin.x.as_f32() + width * 0.5;
+            let center_y = bounds.origin.y.as_f32() + height * 0.5;
+            let radius = size * if connected { 0.33 } else { 0.30 };
+
+            if connected {
+                let halo = Rgba {
+                    r: color.r,
+                    g: color.g,
+                    b: color.b,
+                    a: 0.24,
+                };
+                let mut halo_builder = PathBuilder::fill();
+                trace_pin_shape(&mut halo_builder, kind, center_x, center_y, radius * 1.38);
+                if let Ok(path) = halo_builder.build() {
+                    window.paint_path(path, halo);
+                }
+            }
+
+            let fill = if connected { color } else { rgb(CANVAS) };
+            let mut fill_builder = PathBuilder::fill();
+            trace_pin_shape(&mut fill_builder, kind, center_x, center_y, radius);
+            if let Ok(path) = fill_builder.build() {
+                window.paint_path(path, fill);
+            }
+
+            let (stroke_width, stroke_color) = if connected {
+                ((size * 0.09).clamp(0.8, 1.6), rgb(NODE_BG))
+            } else {
+                ((size * 0.14).clamp(1.2, 2.2), color)
+            };
+            let mut stroke_builder = PathBuilder::stroke(px(stroke_width));
+            trace_pin_shape(&mut stroke_builder, kind, center_x, center_y, radius);
+            if let Ok(path) = stroke_builder.build() {
+                window.paint_path(path, stroke_color);
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
+    .into_any_element()
+}
+
 pub(crate) fn wire_style_for_config(style: EdgeStyle) -> WireStyle {
     match style {
         EdgeStyle::Straight => WireStyle::Straight,
         EdgeStyle::Curved => WireStyle::Curved,
         EdgeStyle::Orthogonal => WireStyle::Orthogonal,
+    }
+}
+
+/// Paint one graph wire in window coordinates using the shared viewport and
+/// wire-style path geometry.
+pub(crate) fn paint_graph_wire(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    viewport: &Viewport,
+    graph: &CanvasGraph,
+    wire: &saber_core::canvas::CanvasWire,
+    selected: bool,
+    edge_severity: &HashMap<String, Severity>,
+) {
+    let color = if selected {
+        rgb(0xc4d4ff)
+    } else {
+        match edge_severity.get(&wire.id) {
+            Some(Severity::Error) => rgb(ERROR),
+            Some(Severity::Warning) => rgb(WARNING),
+            None if wire.is_error => rgb(ERROR),
+            None if wire.kind == PinKind::Exec => rgb(0x8892a6),
+            None => rgb(ACCENT),
+        }
+    };
+    let width = if selected {
+        3.6
+    } else {
+        (2.0 * viewport.zoom).clamp(1.2, 4.0)
+    };
+    let mut builder = PathBuilder::stroke(px(width));
+    match wire.style {
+        WireStyle::Straight => {
+            let points = wire_points(graph, wire);
+            if let Some(first) = points.first() {
+                let first = viewport.world_to_screen(*first);
+                builder.move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
+                for point_world in points.iter().skip(1) {
+                    let screen = viewport.world_to_screen(*point_world);
+                    builder.line_to(point(origin.x + px(screen.x), origin.y + px(screen.y)));
+                }
+            }
+        }
+        WireStyle::Curved => {
+            let segments = wire_segments(graph, wire);
+            if let Some(first) = segments.first() {
+                let start = viewport.world_to_screen(first.start);
+                builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+            }
+            for segment in &segments {
+                let c1 = viewport.world_to_screen(segment.c1);
+                let c2 = viewport.world_to_screen(segment.c2);
+                let end = viewport.world_to_screen(segment.end);
+                builder.cubic_bezier_to(
+                    point(origin.x + px(end.x), origin.y + px(end.y)),
+                    point(origin.x + px(c1.x), origin.y + px(c1.y)),
+                    point(origin.x + px(c2.x), origin.y + px(c2.y)),
+                );
+            }
+        }
+        WireStyle::Orthogonal => {
+            let points = wire_points(graph, wire);
+            if points.len() >= 2 {
+                let source = points[0];
+                let target = *points.last().expect("at least two points");
+                add_elbow_path_to_builder(
+                    &mut builder,
+                    origin,
+                    viewport,
+                    source,
+                    &points[1..points.len() - 1],
+                    target,
+                );
+            }
+        }
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
     }
 }
 

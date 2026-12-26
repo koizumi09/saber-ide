@@ -21,19 +21,15 @@ impl SaberApp {
         let is_area = comment.kind == "area";
         let stroke = comment_stroke_rgb(comment);
         let background = comment_background_rgba(comment);
-        let card_bg = match background {
-            Some(color) => rgba(color),
-            None if is_area => rgba(0x0f1219cc),
-            None => rgba(0x0c0f15dd),
-        };
-        let border = if selected { rgb(ACCENT) } else { rgb(stroke) };
         let text = editing
             .map(|edit| format!("{}▌", edit.field.value))
             .unwrap_or_else(|| comment.text.clone());
-        let text_size = (if is_area { 11.5 } else { 13.0 } * zoom).clamp(8.0, 20.0);
+        let text_size = ((if is_area { 11.5 } else { 13.0 }) * zoom).clamp(8.0, 20.0);
         let comment_id = comment.id.clone();
         let delete_id = comment.id.clone();
-        let resize_id = comment.id.clone();
+        let hover_id = format!("comment-hover-{}", comment.id);
+        let hovered = self.hovered_comment.as_deref() == Some(hover_id.as_str());
+        let show_controls = selected || hovered || editing.is_some();
 
         let mut card = div()
             .id(format!("comment-{}", comment.id))
@@ -43,32 +39,66 @@ impl SaberApp {
             .w(px(width))
             .h(px(height))
             .overflow_hidden()
-            .cursor(if is_area {
-                CursorStyle::OpenHand
-            } else {
-                CursorStyle::PointingHand
-            })
+            .cursor(CursorStyle::OpenHand)
+            .on_hover(comment_hover_listener(cx, hover_id))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.on_comment_mouse_down(comment_id.clone(), event, window, cx);
                 }),
-            )
-            .child(chamfer_surface(
-                Some(card_bg),
-                Some((if selected { 2.0 } else { 1.0 }, border)),
-                if is_area { 8.0 } else { 4.0 },
-            ));
+            );
 
         if is_area {
+            let area_cut = 8.0f32;
+            let card_bg = match background {
+                Some(color) => rgba(color),
+                None => rgba(0x0f1219cc),
+            };
+            let border = if selected { rgb(ACCENT) } else { rgb(stroke) };
+            card = card.child(chamfer_surface(
+                Some(card_bg),
+                Some((if selected { 2.0 } else { 1.0 }, border)),
+                area_cut,
+            ));
+
+            let drag_id = format!("comment-drag-{}", comment.id);
+            let drag_hovered = self.hovered_control.as_deref() == Some(drag_id.as_str());
+            let drag_comment_id = comment.id.clone();
+            card = card.child(
+                div()
+                    .id(drag_id.clone())
+                    .absolute()
+                    .left(px(4.0))
+                    .top(px(4.0))
+                    .w(px(18.0))
+                    .h(px(26.0))
+                    .cursor(CursorStyle::OpenHand)
+                    .on_hover(hover_listener(cx, drag_id))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.on_comment_mouse_down(drag_comment_id.clone(), event, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(6.0))
+                            .top(px(4.0))
+                            .w(px(3.0))
+                            .h(px(18.0))
+                            .bg(rgb(if drag_hovered { ACCENT } else { stroke })),
+                    ),
+            );
             card = card.child(
                 div()
                     .absolute()
-                    .left(px(10.0))
+                    .left(px(18.0))
                     .top(px(8.0))
-                    .max_w(px((width - 48.0).max(20.0)))
+                    .max_w(px((width - 56.0).max(20.0)))
                     .px_1()
                     .py_0p5()
+                    .relative()
                     .child(chamfer_surface(Some(rgba(0x0c0f15bb)), None, 3.0))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -78,30 +108,59 @@ impl SaberApp {
                     .text_color(rgb(stroke))
                     .child(text),
             );
+            let resize_id = format!("comment-resize-{}", comment.id);
+            let resize_comment_id = comment.id.clone();
+            let inset = if selected { 1.0 } else { 0.5 };
+            let handle_stroke = if selected { 2.0 } else { 1.5 };
             card = card.child(
                 div()
-                    .id(format!("comment-resize-{}", comment.id))
+                    .id(resize_id)
                     .absolute()
                     .right_0()
                     .bottom_0()
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .border_r_2()
-                    .border_b_2()
-                    .border_color(rgb(stroke))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .relative()
                     .cursor(CursorStyle::ResizeRight)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.on_comment_resize_mouse_down(resize_id.clone(), event, window, cx);
+                            this.on_comment_resize_mouse_down(
+                                resize_comment_id.clone(),
+                                event,
+                                window,
+                                cx,
+                            );
                         }),
-                    ),
+                    )
+                    .child(chamfer_resize_handle(
+                        area_cut,
+                        inset,
+                        handle_stroke,
+                        rgb(stroke),
+                    )),
             );
         } else {
+            let fill = background.map(rgba);
+            let outline = selected.then(|| (1.5, rgb(ACCENT)));
+            if fill.is_some() || outline.is_some() {
+                card = card.child(chamfer_surface(fill, outline, 4.0));
+            }
+            let pipe_width = (2.5 * zoom).clamp(2.0, 4.0);
+            card = card.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(pipe_width))
+                    .bg(rgb(stroke)),
+            );
             card = card.child(
                 div()
                     .size_full()
-                    .px(px((10.0 * zoom).max(5.0)))
+                    .pl(px(pipe_width + (8.0 * zoom).max(4.0)))
+                    .pr(px((8.0 * zoom).max(4.0)))
                     .py(px((5.0 * zoom).max(3.0)))
                     .text_size(px(text_size))
                     .text_color(rgb(stroke))
@@ -109,40 +168,42 @@ impl SaberApp {
             );
         }
 
-        let delete_button_id = format!("comment-delete-{}", comment.id);
-        let delete_hovered = self.hovered_control.as_deref() == Some(delete_button_id.as_str());
-        card = card.child(
-            div()
-                .id(delete_button_id.clone())
-                .absolute()
-                .right_1()
-                .top_1()
-                .w(px(16.0))
-                .h(px(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(chamfer_surface(
-                    delete_hovered.then(|| rgba(0xe06c7533)),
-                    None,
-                    3.0,
-                ))
-                .text_size(px(11.0))
-                .text_color(rgb(if delete_hovered { ERROR } else { MUTED }))
-                .on_hover(hover_listener(cx, delete_button_id))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+        if show_controls {
+            let delete_button_id = format!("comment-delete-{}", comment.id);
+            let delete_hovered = self.hovered_control.as_deref() == Some(delete_button_id.as_str());
+            card = card.child(
+                div()
+                    .id(delete_button_id.clone())
+                    .absolute()
+                    .right_1()
+                    .top_1()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(chamfer_surface(
+                        delete_hovered.then(|| rgba(0xe06c7533)),
+                        None,
+                        3.0,
+                    ))
+                    .text_size(px(11.0))
+                    .text_color(rgb(if delete_hovered { ERROR } else { MUTED }))
+                    .on_hover(hover_listener(cx, delete_button_id))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child("×")
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
                         cx.stop_propagation();
-                    }),
-                )
-                .child("×")
-                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
-                    cx.stop_propagation();
-                    this.delete_comment(&delete_id, cx);
-                })),
-        );
+                        this.delete_comment(&delete_id, cx);
+                    })),
+            );
+        }
 
         card.into_any_element()
     }
@@ -152,6 +213,8 @@ impl SaberApp {
         node: &CanvasNode,
         graph: &GraphState,
         severity: Option<Severity>,
+        edge_severity_map: &HashMap<String, Severity>,
+        selected_wire: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let zoom = graph.viewport.zoom;
@@ -161,16 +224,17 @@ impl SaberApp {
             rgb(ACCENT)
         } else {
             match severity {
-                Some(Severity::Error) => rgb(ERROR),
-                Some(Severity::Warning) => rgb(WARNING),
+                Some(Severity::Error) => rgba(with_alpha(ERROR, 0x99)),
+                Some(Severity::Warning) => rgba(with_alpha(WARNING, 0x99)),
                 None => rgb(BORDER),
             }
         };
-        let header_bg = if selected {
-            rgb(NODE_SELECTED)
-        } else {
-            rgb(NODE_HEADER)
-        };
+        let border_width = if selected { 1.5 } else { 1.0 };
+        let header_bg = rgba(with_alpha(
+            if selected { NODE_SELECTED } else { NODE_HEADER },
+            0xe8,
+        ));
+        let node_bg = rgba(with_alpha(NODE_BG, 0xe8));
         let kind_label = match node.kind {
             CanvasNodeKind::Script => "script",
             CanvasNodeKind::Graph => "graph",
@@ -178,26 +242,78 @@ impl SaberApp {
             CanvasNodeKind::Unresolved => "unresolved",
         };
         let layout = layout_pins(&node.pins);
+        let pin_is_connected = |pin_id: &str| {
+            graph.graph.wires.iter().any(|wire| {
+                (wire.source_node_id == node.id && wire.source_pin_id == pin_id)
+                    || (wire.target_node_id == node.id && wire.target_pin_id == pin_id)
+            })
+        };
 
         let mut pins: Vec<AnyElement> = Vec::new();
         for (index, pin) in layout.left.iter().enumerate() {
-            pins.push(self.render_pin(node, pin, true, index, zoom, cx));
+            let connected = pin_is_connected(&pin.id);
+            let relative =
+                pin_relative_position(node, &pin.id).unwrap_or(Vec2::new(PIN_INSET, row_y(index)));
+            pins.push(self.render_pin(node, pin, relative, connected, zoom, cx));
         }
         for (index, pin) in layout.right.iter().enumerate() {
-            pins.push(self.render_pin(node, pin, false, index, zoom, cx));
+            let connected = pin_is_connected(&pin.id);
+            let relative = pin_relative_position(node, &pin.id)
+                .unwrap_or(Vec2::new(node.width - PIN_INSET, row_y(index)));
+            pins.push(self.render_pin(node, pin, relative, connected, zoom, cx));
         }
 
         let title_size = (13.0 * zoom).clamp(8.0, 22.0);
         let kind_size = (9.0 * zoom).clamp(7.0, 14.0);
-        let badge = match severity {
-            Some(Severity::Error) => Some(("!", ERROR)),
-            Some(Severity::Warning) => Some(("!", WARNING)),
-            None => None,
-        };
+
+        let attached_wires: Vec<saber_core::canvas::CanvasWire> = graph
+            .graph
+            .wires
+            .iter()
+            .filter(|wire| {
+                let source_attached = wire.source_node_id == node.id
+                    && node.pins.iter().any(|pin| pin.id == wire.source_pin_id);
+                let target_attached = wire.target_node_id == node.id
+                    && node.pins.iter().any(|pin| pin.id == wire.target_pin_id);
+                source_attached || target_attached
+            })
+            .cloned()
+            .collect();
+        let wire_overlay = (!attached_wires.is_empty()).then(|| {
+            let overlay_graph = graph.graph.clone();
+            let viewport = graph.viewport;
+            let origin_slot = self.canvas_origin.clone();
+            let edge_severity = edge_severity_map.clone();
+            let selected_wire = selected_wire.map(str::to_string);
+            canvas(
+                |_, _, _| {},
+                move |_bounds, _, window, _| {
+                    let canvas_origin = origin_slot.get();
+                    let origin = point(px(canvas_origin.x), px(canvas_origin.y));
+                    for wire in &attached_wires {
+                        let selected = selected_wire.as_deref() == Some(wire.id.as_str());
+                        paint_graph_wire(
+                            window,
+                            origin,
+                            &viewport,
+                            &overlay_graph,
+                            wire,
+                            selected,
+                            &edge_severity,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .left_0()
+            .top_0()
+            .size_full()
+            .into_any_element()
+        });
 
         let node_id = node.id.clone();
         let node_id_right = node.id.clone();
-        let mut header = div()
+        let header = div()
             .flex_1()
             .min_w_0()
             .whitespace_nowrap()
@@ -206,9 +322,6 @@ impl SaberApp {
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgb(TEXT))
             .child(node.title.clone());
-        if let Some((glyph, color)) = badge {
-            header = header.child(div().ml_1().text_color(rgb(color)).child(glyph));
-        }
 
         div()
             .absolute()
@@ -218,11 +331,12 @@ impl SaberApp {
             .h(px(node.height * zoom))
             .overflow_hidden()
             .child(panel_surface(
-                Some(rgb(NODE_BG)),
+                Some(node_bg),
                 Some((header_bg, HEADER_HEIGHT * zoom)),
-                Some((1.0, border_color)),
+                Some((border_width, border_color)),
                 8.0 * zoom,
             ))
+            .when_some(wire_overlay, |node, overlay| node.child(overlay))
             .cursor(CursorStyle::PointingHand)
             .on_mouse_down(
                 MouseButton::Left,
@@ -266,24 +380,18 @@ impl SaberApp {
         &self,
         node: &CanvasNode,
         pin: &CanvasPin,
-        is_left: bool,
-        index: usize,
+        relative: Vec2,
+        connected: bool,
         zoom: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let relative = pin_relative_position(node, &pin.id).unwrap_or(Vec2::new(
-            if is_left {
-                PIN_INSET
-            } else {
-                node.width - PIN_INSET
-            },
-            row_y(index),
-        ));
         let dot_size = (10.0 * zoom).clamp(6.0, 16.0);
         let hit_size = (dot_size + 12.0 * zoom).clamp(14.0, 32.0);
-        let pin_color = match pin.kind {
-            PinKind::Exec => rgb(EXEC_PIN),
-            PinKind::Data => rgb(DATA_PIN),
+        let visual_size = (dot_size * 1.55).max(dot_size + 2.0);
+        let pin_color = if connected {
+            pin_connected_color()
+        } else {
+            pin_disconnected_color()
         };
         let node_id = node.id.clone();
         let pin_id = pin.id.clone();
@@ -299,7 +407,7 @@ impl SaberApp {
                 .items_center()
                 .justify_center()
                 .cursor(CursorStyle::Crosshair)
-                .hover(|style| style.opacity(0.8))
+                .hover(|style| style.opacity(0.9))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -309,13 +417,9 @@ impl SaberApp {
                 .child(
                     div()
                         .relative()
-                        .w(px(dot_size))
-                        .h(px(dot_size))
-                        .child(chamfer_surface(
-                            Some(pin_color),
-                            Some((1.0, rgb(NODE_BG))),
-                            dot_size * 0.3,
-                        )),
+                        .w(px(visual_size))
+                        .h(px(visual_size))
+                        .child(pin_surface(pin.kind, connected, pin_color)),
                 )
                 .into_any_element(),
         ];
@@ -342,7 +446,7 @@ impl SaberApp {
                         .text_color(rgb(MUTED))
                         .child(pin.data_type.clone().unwrap_or_else(|| "any".into())),
                 );
-            let positioner = if is_left {
+            let positioner = if pin.side == PinSide::Input {
                 div()
                     .absolute()
                     .left(px(relative.x * zoom + 9.0 * zoom))
@@ -534,7 +638,9 @@ impl SaberApp {
         let size_slot = self.canvas_size.clone();
         let severity_maps: SeverityMaps = severity_map_for_graph(graph, &graph_state.diagnostics);
         let edge_severity_map = severity_maps.edge_severity.clone();
+        let wire_edge_severity = edge_severity_map.clone();
         let selected_wire = graph_state.selected_wire.clone();
+        let wire_selected = selected_wire.clone();
         let wire_preview = match &self.drag {
             DragState::Wire {
                 origin_node_id,
@@ -581,78 +687,16 @@ impl SaberApp {
                 }
 
                 for wire in &paint_graph.wires {
-                    let selected = selected_wire.as_deref() == Some(wire.id.as_str());
-                    let color = if selected {
-                        rgb(0xc4d4ff)
-                    } else {
-                        match edge_severity_map.get(&wire.id) {
-                            Some(Severity::Error) => rgb(ERROR),
-                            Some(Severity::Warning) => rgb(WARNING),
-                            None if wire.is_error => rgb(ERROR),
-                            None if wire.kind == PinKind::Exec => rgb(0x8892a6),
-                            None => rgb(ACCENT),
-                        }
-                    };
-                    let width = if selected {
-                        3.6
-                    } else {
-                        (2.0 * viewport.zoom).clamp(1.2, 4.0)
-                    };
-                    let mut builder = PathBuilder::stroke(px(width));
-
-                    match wire.style {
-                        WireStyle::Straight => {
-                            let points = wire_points(&paint_graph, wire);
-                            if let Some(first) = points.first() {
-                                let first = viewport.world_to_screen(*first);
-                                builder
-                                    .move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
-                                for point_world in points.iter().skip(1) {
-                                    let screen = viewport.world_to_screen(*point_world);
-                                    builder.line_to(point(
-                                        origin.x + px(screen.x),
-                                        origin.y + px(screen.y),
-                                    ));
-                                }
-                            }
-                        }
-                        WireStyle::Curved => {
-                            let segments = wire_segments(&paint_graph, wire);
-                            if let Some(first) = segments.first() {
-                                let start = viewport.world_to_screen(first.start);
-                                builder
-                                    .move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
-                            }
-                            for segment in &segments {
-                                let c1 = viewport.world_to_screen(segment.c1);
-                                let c2 = viewport.world_to_screen(segment.c2);
-                                let end = viewport.world_to_screen(segment.end);
-                                builder.cubic_bezier_to(
-                                    point(origin.x + px(end.x), origin.y + px(end.y)),
-                                    point(origin.x + px(c1.x), origin.y + px(c1.y)),
-                                    point(origin.x + px(c2.x), origin.y + px(c2.y)),
-                                );
-                            }
-                        }
-                        WireStyle::Orthogonal => {
-                            let points = wire_points(&paint_graph, wire);
-                            if points.len() >= 2 {
-                                let source = points[0];
-                                let target = *points.last().expect("at least two points");
-                                add_elbow_path_to_builder(
-                                    &mut builder,
-                                    origin,
-                                    &viewport,
-                                    source,
-                                    &points[1..points.len() - 1],
-                                    target,
-                                );
-                            }
-                        }
-                    }
-                    if let Ok(path) = builder.build() {
-                        window.paint_path(path, color);
-                    }
+                    let selected = wire_selected.as_deref() == Some(wire.id.as_str());
+                    paint_graph_wire(
+                        window,
+                        origin,
+                        &viewport,
+                        &paint_graph,
+                        wire,
+                        selected,
+                        &wire_edge_severity,
+                    );
                 }
 
                 if let Some((start_world, end_world)) = wire_preview {
@@ -725,7 +769,14 @@ impl SaberApp {
 
         for node in &graph.nodes {
             let severity = severity_maps.node_severity.get(&node.id).copied();
-            canvas_div = canvas_div.child(self.render_node(node, graph_state, severity, cx));
+            canvas_div = canvas_div.child(self.render_node(
+                node,
+                graph_state,
+                severity,
+                &edge_severity_map,
+                selected_wire.as_deref(),
+                cx,
+            ));
         }
 
         for comment in graph
