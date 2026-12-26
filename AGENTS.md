@@ -115,7 +115,7 @@ SABER_FOUNDRY_PYTHONPATH=../saber-foundry/src cargo test -p saber-host
 ```
 Compiler-dependent host tests skip only when the backend is unavailable; set `SABER_FOUNDRY_PYTHONPATH` to exercise check/run/tests/docstring paths. Headless visual tests do not set this variable unless explicitly requested, so the live screenshot may show `backend unavailable`.
 
-GPUI toolchain note: `gpui = 0.3.0` requires Rust **1.101+** (`gpui-macros 0.3.0` uses `str::trim_prefix`, which the system Rust 1.99.1 does not accept). On this machine a standalone 1.101 toolchain is at `/tmp/opencode/rust-1.101.0/bin`; prepend it to `PATH` for GPUI cargo commands.
+GPUI toolchain note: `gpui = 0.3.0` requires Rust **1.101+** (`gpui-macros 0.3.0` uses `str::trim_prefix`). The system Arch `rust` package is now 1.101.0; use the system `cargo`/`rustc` directly (no standalone toolchain override is needed).
 
 When adding scripts, test harnesses, fixture generators, debug overlays, or feature-gated instrumentation for the GPUI port, document the command, environment requirements, and any release-build exclusions in this section. Do not leave test/automation hooks enabled in release builds.
 

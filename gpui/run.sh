@@ -20,9 +20,6 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 fi
 
 if [[ $build -eq 1 || ! -x "$BIN" ]]; then
-  if [[ -d /tmp/opencode/rust-1.101.0/bin ]]; then
-    export PATH="/tmp/opencode/rust-1.101.0/bin:$PATH"
-  fi
   echo "Building saber-ide-gpui..." >&2
   (cd "$GPUI_DIR" && cargo build -p saber-app --bin saber-ide-gpui)
 fi
