@@ -1209,11 +1209,12 @@ impl SaberApp {
                         14.0,
                         rgb(MUTED),
                     ))
+                    .child(div().w(px(3.0)).h(px(12.0)).rounded(px(1.5)).bg(rgb(OK)))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(TEXT))
                             .child("NODES"),
                     )
                     .child(div().flex_1())
@@ -1539,13 +1540,23 @@ impl SaberApp {
                     .border_color(rgb(BORDER))
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
-                            .child(format!(
-                                "PROJECT · {}",
-                                project_display_name(&project.model.root)
-                            )),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(3.0))
+                                    .h(px(12.0))
+                                    .rounded(px(1.5))
+                                    .bg(rgb(WARNING)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("EXPLORER"),
+                            ),
                     )
                     .child(
                         div()
