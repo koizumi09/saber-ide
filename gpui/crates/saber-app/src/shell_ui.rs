@@ -808,12 +808,13 @@ impl SaberApp {
             .mt_1()
             .child(
                 div()
-                    .text_size(px(10.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .flex_none()
                     .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(0xd4dceb))
                     .child(label),
             )
+            .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
             .child(self.small_button(
                 add_id,
                 "+ New Variable".into(),
@@ -827,6 +828,7 @@ impl SaberApp {
     }
 
     fn render_graph_variables_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let collapsed = self.variables_panel_collapsed;
         let mut panel = div()
             .id("sidebar-graph-variables")
             .flex_none()
@@ -842,9 +844,25 @@ impl SaberApp {
             .gap_1()
             .child(
                 div()
+                    .id("sidebar-graph-variables-toggle")
                     .flex()
                     .items_center()
                     .gap_2()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x22293a)))
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        app.variables_panel_collapsed = !app.variables_panel_collapsed;
+                        cx.notify();
+                    }))
+                    .child(material_icon(
+                        if collapsed {
+                            "chevron_right"
+                        } else {
+                            "expand_more"
+                        },
+                        14.0,
+                        rgb(0xb4bfd3),
+                    ))
                     .child(
                         div()
                             .w(px(3.0))
@@ -860,6 +878,9 @@ impl SaberApp {
                             .child("GRAPH VARIABLES"),
                     ),
             );
+        if collapsed {
+            return panel.into_any_element();
+        }
         let Some(graph) = self.active_graph() else {
             return panel
                 .child(
@@ -976,10 +997,13 @@ impl SaberApp {
                                 .gap_2()
                                 .child(
                                     div()
+                                        .flex_none()
                                         .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(rgb(0xd0d8e7))
                                         .child(label),
                                 )
+                                .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
                                 .child(self.small_button(
                                     add_id,
                                     "+ New Variable".into(),
@@ -1021,6 +1045,7 @@ impl SaberApp {
         let Some(project) = self.project.as_ref() else {
             return div().into_any_element();
         };
+        let collapsed = self.nodes_panel_collapsed;
         let definitions =
             custom_nodes_for_panel(&project.model.nodes, &self.node_panel_query.value);
         let total_custom = project
@@ -1153,7 +1178,8 @@ impl SaberApp {
                 .children(rows)
                 .into_any_element()
         };
-        div()
+        let panel = div()
+            .id("sidebar-nodes")
             .flex_none()
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -1164,9 +1190,25 @@ impl SaberApp {
             .gap_1()
             .child(
                 div()
+                    .id("sidebar-nodes-toggle")
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x1d2331)))
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        app.nodes_panel_collapsed = !app.nodes_panel_collapsed;
+                        cx.notify();
+                    }))
+                    .child(material_icon(
+                        if collapsed {
+                            "chevron_right"
+                        } else {
+                            "expand_more"
+                        },
+                        14.0,
+                        rgb(MUTED),
+                    ))
                     .child(
                         div()
                             .text_size(px(10.0))
@@ -1174,13 +1216,18 @@ impl SaberApp {
                             .text_color(rgb(MUTED))
                             .child("NODES"),
                     )
+                    .child(div().flex_1())
                     .child(
                         div()
                             .text_size(px(9.0))
                             .text_color(rgb(0x6f788b))
                             .child(format!("{} custom", total_custom)),
                     ),
-            )
+            );
+        if collapsed {
+            return panel.into_any_element();
+        }
+        panel
             .child(
                 div()
                     .w_full()

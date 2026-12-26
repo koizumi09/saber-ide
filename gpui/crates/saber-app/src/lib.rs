@@ -623,6 +623,8 @@ pub struct SaberApp {
     hovered_comment: Option<String>,
     inspected_node: Option<NodeDefinition>,
     sidebar_drag_world: Option<Vec2>,
+    variables_panel_collapsed: bool,
+    nodes_panel_collapsed: bool,
 }
 
 fn fixture_root() -> String {
@@ -1506,6 +1508,8 @@ impl SaberApp {
             hovered_comment: None,
             inspected_node: None,
             sidebar_drag_world: None,
+            variables_panel_collapsed: false,
+            nodes_panel_collapsed: false,
         }
     }
 
