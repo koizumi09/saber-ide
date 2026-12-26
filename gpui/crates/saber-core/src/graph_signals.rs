@@ -34,10 +34,10 @@ fn is_valid_output_type(type_name: &str) -> bool {
     if let Some(inner) = text.strip_prefix("list<").and_then(|t| t.strip_suffix('>')) {
         return is_valid_output_type(inner);
     }
-    if let Some(inner) = text.strip_prefix("map<").and_then(|t| t.strip_suffix('>')) {
-        if let Some((key, value)) = inner.split_once(',') {
-            return key.trim() == "string" && is_valid_output_type(value);
-        }
+    if let Some(inner) = text.strip_prefix("map<").and_then(|t| t.strip_suffix('>'))
+        && let Some((key, value)) = inner.split_once(',')
+    {
+        return key.trim() == "string" && is_valid_output_type(value);
     }
     false
 }

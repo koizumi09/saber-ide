@@ -10,7 +10,7 @@ fn reference_graph_renders_to_png() {
     });
     let window = cx
         .open_window(size(px(1180.0), px(680.0)), |_window, cx| {
-            cx.new(|cx| SaberApp::new(cx))
+            cx.new(SaberApp::new)
         })
         .expect("open headless window");
     cx.run_until_parked();

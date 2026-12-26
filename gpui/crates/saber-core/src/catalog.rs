@@ -667,15 +667,15 @@ fn parse_node_definition(
         file_set,
         &mut definition.issues,
     );
-    if let Some(graph) = &definition.graph {
-        if !graph.ends_with(".excalidraw") {
-            add_issue(
-                &mut definition.issues,
-                IssueSeverity::Error,
-                "invalid-graph-path",
-                "graph must point to an .excalidraw file".into(),
-            );
-        }
+    if let Some(graph) = &definition.graph
+        && !graph.ends_with(".excalidraw")
+    {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-graph-path",
+            "graph must point to an .excalidraw file".into(),
+        );
     }
     let exec_ok = (definition.exec.exec_in == 0 && definition.exec.exec_out == 0)
         || (definition.exec.exec_in == 1 && definition.exec.exec_out == 1);

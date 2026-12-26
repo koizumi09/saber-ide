@@ -454,10 +454,10 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
 
 fn python_candidates() -> Vec<String> {
     let mut candidates = Vec::new();
-    if let Ok(configured) = env::var("SABER_PYTHON") {
-        if !configured.trim().is_empty() {
-            candidates.push(configured);
-        }
+    if let Ok(configured) = env::var("SABER_PYTHON")
+        && !configured.trim().is_empty()
+    {
+        candidates.push(configured);
     }
     candidates.push("python3".to_string());
     candidates.push("python".to_string());
@@ -486,10 +486,10 @@ fn parse_rust_version(output: &str) -> Option<String> {
 
 fn rustc_candidates() -> Vec<String> {
     let mut candidates = Vec::new();
-    if let Ok(configured) = env::var("SABER_RUSTC") {
-        if !configured.trim().is_empty() {
-            candidates.push(configured);
-        }
+    if let Ok(configured) = env::var("SABER_RUSTC")
+        && !configured.trim().is_empty()
+    {
+        candidates.push(configured);
     }
     candidates.push("rustc".to_string());
     candidates
@@ -836,10 +836,10 @@ fn valid_backend_path(path: &Path) -> bool {
 
 fn find_python_interpreter() -> Option<String> {
     for interpreter in python_candidates() {
-        if let Ok(output) = Command::new(&interpreter).arg("--version").output() {
-            if output.status.success() {
-                return Some(interpreter);
-            }
+        if let Ok(output) = Command::new(&interpreter).arg("--version").output()
+            && output.status.success()
+        {
+            return Some(interpreter);
         }
     }
     None
@@ -1029,10 +1029,10 @@ fn rust_cli_backend_at(path: PathBuf) -> Option<ResolvedBackend> {
 }
 
 fn discover_rust_cli_backend() -> Option<ResolvedBackend> {
-    if let Some(path) = find_on_path("saber") {
-        if let Some(backend) = rust_cli_backend_at(path) {
-            return Some(backend);
-        }
+    if let Some(path) = find_on_path("saber")
+        && let Some(backend) = rust_cli_backend_at(path)
+    {
+        return Some(backend);
     }
     for candidate in sibling_rust_cli_candidates() {
         if let Some(backend) = rust_cli_backend_at(candidate) {
@@ -1453,9 +1453,7 @@ mod tests {
         fs::write(dir.path().join("bad.rs"), "pub fn bad( {\n").unwrap();
         write_catalog(
             &dir,
-            &format!(
-                r#""ok":{{"language":"rust","languageVersion":"1.99","script":"ok.rs","exec":{{"in":0,"out":0}},"inputs":[{{"name":"x","type":"int"}}],"outputs":[{{"name":"result","type":"int"}}]}},"bad":{{"language":"rust","languageVersion":"1.99","script":"bad.rs","exec":{{"in":0,"out":0}},"inputs":[],"outputs":[{{"name":"result","type":"int"}}]}}"#
-            ),
+            r#""ok":{"language":"rust","languageVersion":"1.99","script":"ok.rs","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"int"}],"outputs":[{"name":"result","type":"int"}]},"bad":{"language":"rust","languageVersion":"1.99","script":"bad.rs","exec":{"in":0,"out":0},"inputs":[],"outputs":[{"name":"result","type":"int"}]}"#,
         );
         let root = dir.path().to_string_lossy().to_string();
         let ok = check_node_compiles(&root, ".saber", "ok").unwrap();

@@ -1,0 +1,2011 @@
+use super::*;
+use gpui::{Modifiers, MouseButton, TestAppContext};
+
+fn focus_app(app: &gpui::Entity<SaberApp>, cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| {
+        let focus = app.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+    });
+}
+fn screen_point(
+    app: &gpui::Entity<SaberApp>,
+    cx: &mut gpui::VisualTestContext,
+    world: Vec2,
+) -> Point<Pixels> {
+    app.update(cx, |app, _cx| {
+        let origin = app.canvas_origin.get();
+        let graph = app.active_graph().expect("active graph");
+        let screen = graph.viewport.world_to_screen(world);
+        point(px(origin.x + screen.x), px(origin.y + screen.y))
+    })
+}
+
+#[gpui::test]
+async fn canvas_palette_inserts_nodes_and_supports_undo_redo_delete(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let initial = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("literal");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), initial + 1);
+        let selected = graph.selected_node.clone().expect("inserted node selected");
+        assert_eq!(graph.graph.node(&selected).unwrap().title, "literal");
+        assert!(graph.dirty);
+        assert!(graph.history.can_undo());
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), initial);
+        assert!(graph.history.can_redo());
+    });
+    cx.simulate_keystrokes("ctrl-shift-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.nodes.len(), initial + 1);
+    });
+    cx.simulate_keystrokes("s");
+    cx.simulate_input("literal");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let selected = graph
+            .selected_node
+            .clone()
+            .expect("node selected via search");
+        assert_eq!(graph.graph.node(&selected).unwrap().title, "literal");
+    });
+    cx.simulate_keystrokes("delete");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.nodes.len(), initial);
+    });
+}
+
+#[gpui::test]
+async fn canvas_drag_connects_pins_and_undo_removes_wire(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let initial_wires = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.wires.len());
+
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("source");
+    cx.simulate_keystrokes("enter");
+    let source_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("print");
+    cx.simulate_keystrokes("enter");
+    let print_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+
+    let (start, end) = app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        if let Some(node) = graph.graph.node_mut(&source_id) {
+            node.x = 760.0;
+            node.y = 120.0;
+        }
+        if let Some(node) = graph.graph.node_mut(&print_id) {
+            node.x = 760.0;
+            node.y = 340.0;
+        }
+        cx.notify();
+        let source_pin = graph
+            .graph
+            .node(&source_id)
+            .unwrap()
+            .pins
+            .iter()
+            .find(|pin| pin.side == PinSide::Output && pin.kind == PinKind::Data)
+            .unwrap()
+            .id
+            .clone();
+        let target_pin = graph
+            .graph
+            .node(&print_id)
+            .unwrap()
+            .pins
+            .iter()
+            .find(|pin| pin.side == PinSide::Input && pin.kind == PinKind::Data)
+            .unwrap()
+            .id
+            .clone();
+        let source_world =
+            pin_absolute_position(graph.graph.node(&source_id).unwrap(), &source_pin).unwrap();
+        let target_world =
+            pin_absolute_position(graph.graph.node(&print_id).unwrap(), &target_pin).unwrap();
+        let start_screen = graph.viewport.world_to_screen(source_world);
+        let end_screen = graph.viewport.world_to_screen(target_world);
+        let origin = app.canvas_origin.get();
+        (
+            point(px(origin.x + start_screen.x), px(origin.y + start_screen.y)),
+            point(px(origin.x + end_screen.x), px(origin.y + end_screen.y)),
+        )
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.wires.len(), initial_wires + 1);
+        let wire = graph.graph.wires.last().unwrap();
+        assert_eq!(wire.source_node_id, source_id);
+        assert_eq!(wire.target_node_id, print_id);
+        assert!(graph.dirty);
+    });
+
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.wires.len(), initial_wires);
+    });
+}
+#[gpui::test]
+async fn canvas_comments_add_edit_drag_style_and_delete(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let initial_comments = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().graph.comments.len()
+    });
+    cx.simulate_keystrokes("c");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.comments.len(), initial_comments + 1);
+        let comment_id = graph
+            .selected_comment
+            .clone()
+            .expect("new comment selected");
+        assert!(graph.editing_comment.is_some());
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap();
+        assert_eq!(comment.kind, "label");
+        assert_eq!(comment.text, "# Comment");
+    });
+    cx.simulate_input(" notes");
+    cx.simulate_keystrokes("escape");
+    let comment_id = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.editing_comment.is_none());
+        let comment_id = graph.selected_comment.clone().unwrap();
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap();
+        assert_eq!(comment.text, "# Comment notes");
+        comment_id
+    });
+
+    // Drag the selected comment via simulated mouse events.
+    let (start, end) = app.update(cx, |app, cx| {
+        let origin = app.canvas_origin.get();
+        let graph = app.active_graph_mut().unwrap();
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap()
+            .clone();
+        cx.notify();
+        let start_world = Vec2::new(comment.x + 30.0, comment.y + 12.0);
+        let end_world = Vec2::new(start_world.x + 40.0, start_world.y + 25.0);
+        let start_screen = graph.viewport.world_to_screen(start_world);
+        let end_screen = graph.viewport.world_to_screen(end_world);
+        (
+            point(px(origin.x + start_screen.x), px(origin.y + start_screen.y)),
+            point(px(origin.x + end_screen.x), px(origin.y + end_screen.y)),
+        )
+    });
+    let origin_pos = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap();
+        (comment.x, comment.y)
+    });
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap();
+        assert!(comment.x > origin_pos.0);
+        assert!(comment.y > origin_pos.1);
+        assert!(graph.dirty);
+    });
+
+    // Style update via state method.
+    app.update(cx, |app, cx| {
+        app.update_selected_comment(
+            |comment| {
+                comment.stroke_color = Some("#74c0fc".into());
+                comment.background_color = Some("transparent".into());
+            },
+            cx,
+        );
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap();
+        assert_eq!(comment.stroke_color.as_deref(), Some("#74c0fc"));
+        assert_eq!(comment.background_color.as_deref(), Some("transparent"));
+    });
+
+    // Shift+C creates an area comment around the selected node.
+    cx.simulate_keystrokes("s");
+    cx.simulate_input("start");
+    cx.simulate_keystrokes("enter");
+    let (node_bounds, before_area) = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.title == "start")
+            .unwrap();
+        (
+            (node.x, node.y, node.width, node.height),
+            graph.graph.comments.len(),
+        )
+    });
+    cx.simulate_keystrokes("shift-c");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.comments.len(), before_area + 1);
+        let comment_id = graph.selected_comment.clone().unwrap();
+        let comment = graph
+            .graph
+            .comments
+            .iter()
+            .find(|comment| comment.id == comment_id)
+            .unwrap();
+        assert_eq!(comment.kind, "area");
+        assert_eq!(comment.text, "# Area");
+        assert!(comment.x < node_bounds.0);
+        assert!(comment.y < node_bounds.1);
+        assert!(comment.x + comment.width > node_bounds.0 + node_bounds.2);
+        assert!(comment.y + comment.height > node_bounds.1 + node_bounds.3);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("delete");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.comments.len(), before_area);
+        assert!(graph.selected_comment.is_none());
+    });
+}
+
+#[gpui::test]
+async fn canvas_node_property_editing_and_undo(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("literal");
+    cx.simulate_keystrokes("enter");
+    let literal_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.begin_property_edit(
+            literal_id.clone(),
+            PropertyTarget::LiteralValue,
+            String::new(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.simulate_input("42");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.property_edit.is_none());
+        let node = graph.graph.node(&literal_id).unwrap();
+        assert_eq!(node.literal_value.as_deref(), Some("42"));
+        let output = node
+            .pins
+            .iter()
+            .find(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Output)
+            .unwrap();
+        assert_eq!(output.data_type.as_deref(), Some("int"));
+    });
+    // Undo coalesces the typed literal edit back to empty.
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&literal_id).unwrap();
+        assert_eq!(node.literal_value.as_deref(), Some(""));
+    });
+    cx.simulate_keystrokes("ctrl-shift-z");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&literal_id).unwrap();
+        assert_eq!(node.literal_value.as_deref(), Some("42"));
+    });
+
+    // Emit event name + mode + signal binding.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("emit");
+    cx.simulate_keystrokes("enter");
+    let emit_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.begin_property_edit(
+            emit_id.clone(),
+            PropertyTarget::EventName,
+            String::new(),
+            cx,
+        );
+    });
+    cx.simulate_input("tick");
+    cx.simulate_keystrokes("enter");
+    app.update(cx, |app, cx| {
+        app.set_node_event_mode(&emit_id, EventMode::Parallel, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&emit_id).unwrap();
+        assert_eq!(node.event_name.as_deref(), Some("tick"));
+        assert_eq!(node.event_mode, Some(EventMode::Parallel));
+    });
+    app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.signals.push(saber_core::model::GraphSignalDef {
+            id: "sig-tick".into(),
+            name: "ticker".into(),
+            outputs: vec![saber_core::model::SignalOutputDef {
+                name: "count".into(),
+                data_type: "int".into(),
+            }],
+            passthrough: false,
+        });
+        app.set_node_event_signal(&emit_id, Some("sig-tick".into()), cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&emit_id).unwrap();
+        assert_eq!(node.signal_id.as_deref(), Some("sig-tick"));
+        assert_eq!(node.event_name.as_deref(), Some("ticker"));
+    });
+
+    // Start node graph inputs: add pin, rename/type via property edits, remove.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("start");
+    cx.simulate_keystrokes("enter");
+    let start_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.add_graph_io_pin(&start_id, "start", cx);
+    });
+    let pin_id = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&start_id).unwrap();
+        let pin = node
+            .pins
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("input1"))
+            .unwrap();
+        pin.id.clone()
+    });
+    app.update(cx, |app, cx| {
+        app.begin_property_edit(
+            start_id.clone(),
+            PropertyTarget::StartPinName(pin_id.clone()),
+            "input1".into(),
+            cx,
+        );
+    });
+    for _ in 0..6 {
+        cx.simulate_keystrokes("backspace");
+    }
+    cx.simulate_input("seed");
+    cx.simulate_keystrokes("enter");
+    app.update(cx, |app, cx| {
+        app.begin_property_edit(
+            start_id.clone(),
+            PropertyTarget::StartPinType(pin_id.clone()),
+            "string".into(),
+            cx,
+        );
+    });
+    for _ in 0..6 {
+        cx.simulate_keystrokes("backspace");
+    }
+    cx.simulate_input("int");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&start_id).unwrap();
+        let pin = node.pins.iter().find(|pin| pin.id == pin_id).unwrap();
+        assert_eq!(pin.label.as_deref(), Some("seed"));
+        assert_eq!(pin.data_type.as_deref(), Some("int"));
+    });
+    app.update(cx, |app, cx| {
+        app.remove_graph_io_pin(&start_id, &pin_id, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&start_id).unwrap();
+        assert!(!node.pins.iter().any(|pin| pin.id == pin_id));
+    });
+}
+
+#[gpui::test]
+async fn canvas_variable_binding_and_dynamic_exec_pins(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    // Add a variable to the active graph state and insert var_set.
+    app.update(cx, |app, _cx| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.variables.push(saber_core::model::GraphVariableDef {
+            id: Some("var-count".into()),
+            name: "count".into(),
+            data_type: "int".into(),
+            scope: None,
+            language: None,
+            declared_type: None,
+            kind: None,
+            capacity: None,
+            on_full: None,
+            initial_value: Some(serde_json::json!(0)),
+        });
+        graph.variables_loaded = true;
+    });
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("var_set");
+    cx.simulate_keystrokes("enter");
+    let var_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.set_node_variable_name(&var_id, "count".into(), cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&var_id).unwrap();
+        assert_eq!(node.variable_name.as_deref(), Some("count"));
+        let input = node
+            .pins
+            .iter()
+            .find(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Input)
+            .unwrap();
+        assert_eq!(input.label.as_deref(), Some("count"));
+        assert_eq!(input.data_type.as_deref(), Some("int"));
+        let output = node
+            .pins
+            .iter()
+            .find(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Output)
+            .unwrap();
+        assert_eq!(output.label.as_deref(), Some("count"));
+        assert_eq!(output.data_type.as_deref(), Some("int"));
+    });
+
+    // Fork dynamic exec outputs can be added and removed through actions.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("fork");
+    cx.simulate_keystrokes("enter");
+    let fork_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    let before_count = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        graph
+            .graph
+            .node(&fork_id)
+            .unwrap()
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Exec && pin.side == PinSide::Output)
+            .count()
+    });
+    app.update(cx, |app, cx| {
+        app.add_node_exec_pin(&fork_id, PinSide::Output, cx);
+    });
+    let added_pin_id = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&fork_id).unwrap();
+        let pins: Vec<_> = node
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Exec && pin.side == PinSide::Output)
+            .collect();
+        assert_eq!(pins.len(), before_count + 1);
+        pins.last().unwrap().id.clone()
+    });
+    app.update(cx, |app, cx| {
+        app.remove_node_exec_pin(&fork_id, &added_pin_id, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.node(&fork_id).unwrap();
+        assert_eq!(
+            node.pins
+                .iter()
+                .filter(|pin| pin.kind == PinKind::Exec && pin.side == PinSide::Output)
+                .count(),
+            before_count
+        );
+    });
+}
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            copy_dir_all(&path, &dst.join(entry.file_name()))?;
+        } else {
+            std::fs::copy(&path, dst.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+#[gpui::test]
+async fn sidecar_vars_and_signals_open_save_and_reload_graph(cx: &mut TestAppContext) {
+    let unique = format!(
+        "saber-sidecar-test-{}-{}",
+        std::process::id(),
+        ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let temp_root = std::path::Path::new("/tmp/opencode").join(unique);
+    let _ = std::fs::remove_dir_all(&temp_root);
+    copy_dir_all(std::path::Path::new(&fixture_root()), &temp_root).unwrap();
+    let temp_root_string = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, cx| {
+        app.load_project_root(&temp_root_string).unwrap();
+        app.tabs.clear();
+        app.active_tab = None;
+        app.open_file("reference.excalidraw", cx);
+        app.open_sidecar(".vars", cx);
+        app.open_sidecar(".signals", cx);
+    });
+    cx.run_until_parked();
+    let (graph_index, vars_index, signals_index) = app.read_with(cx, |app, _| {
+        (
+            app.tabs
+                .iter()
+                .position(|tab| tab.path == "reference.excalidraw")
+                .unwrap(),
+            app.tabs
+                .iter()
+                .position(|tab| tab.path == "reference.vars")
+                .unwrap(),
+            app.tabs
+                .iter()
+                .position(|tab| tab.path == "reference.signals")
+                .unwrap(),
+        )
+    });
+    assert!(temp_root.join("reference.vars").exists());
+    assert!(temp_root.join("reference.signals").exists());
+
+    let vars_content = r#"{
+  "version": 1,
+  "variables": [
+    { "id": "v-count", "name": "count", "type": "int", "initializer": { "kind": "value", "value": 0 } }
+  ]
+}"#;
+    let signals_content = r#"{
+  "version": 1,
+  "signals": [
+    { "id": "sig-tick", "name": "tick", "outputs": [{ "name": "count", "type": "int" }] }
+  ]
+}"#;
+    app.update(cx, |app, cx| {
+        app.tabs[vars_index].body = TabBody::Text(TextState {
+            content: vars_content.into(),
+            saved_content: vars_content.into(),
+            cursor: 0,
+            scroll_line: 0,
+        });
+        app.save_tab("reference.vars").unwrap();
+        app.tabs[signals_index].body = TabBody::Text(TextState {
+            content: signals_content.into(),
+            saved_content: signals_content.into(),
+            cursor: 0,
+            scroll_line: 0,
+        });
+        app.save_tab("reference.signals").unwrap();
+        app.active_tab = Some(graph_index);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.variables_loaded);
+        assert_eq!(graph.variables.len(), 1);
+        assert_eq!(graph.variables[0].name, "count");
+        assert_eq!(graph.variables[0].data_type, "int");
+        assert!(graph.signals_loaded);
+        assert_eq!(graph.signals.len(), 1);
+        assert_eq!(graph.signals[0].name, "tick");
+        assert_eq!(graph.signals[0].id, "sig-tick");
+        assert!(
+            graph
+                .diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.starts_with("flow.vars:")
+                    && !diagnostic.message.starts_with("flow.signals:"))
+        );
+    });
+
+    // Invalid sidecar edits surface diagnostics on save.
+    let bad_vars = "{ not json";
+    app.update(cx, |app, cx| {
+        app.tabs[vars_index].body = TabBody::Text(TextState {
+            content: bad_vars.into(),
+            saved_content: bad_vars.into(),
+            cursor: 0,
+            scroll_line: 0,
+        });
+        app.save_tab("reference.vars").unwrap();
+        app.active_tab = Some(graph_index);
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.variables_loaded);
+        assert!(graph.variables.is_empty());
+        assert!(
+            graph
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.starts_with("flow.vars:"))
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+fn temp_fixture(label: &str) -> std::path::PathBuf {
+    let unique = format!(
+        "saber-app-test-{}-{}-{}",
+        label,
+        std::process::id(),
+        ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let root = std::path::Path::new("/tmp/opencode").join(unique);
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir_all(std::path::Path::new(&fixture_root()), &root).unwrap();
+    root
+}
+
+fn open_temp_project(
+    app: &gpui::Entity<SaberApp>,
+    cx: &mut gpui::VisualTestContext,
+    temp_root: &std::path::Path,
+) {
+    let root = temp_root.to_string_lossy().to_string();
+    app.update(cx, |app, cx| {
+        app.load_project_root(&root).unwrap();
+        app.tabs.clear();
+        app.active_tab = None;
+        cx.notify();
+    });
+}
+
+#[test]
+fn trace_summary_formats_jsonl_events() {
+    let trace = "{\"kind\":\"node_start\",\"nodeName\":\"source\"}\nnot-json\n{\"kind\":\"node_end\",\"node\":\"print\",\"event\":\"done\"}\n";
+    let lines = format_trace_summary(trace);
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains("node_start") && lines[0].contains("source"));
+    assert_eq!(lines[1], "not-json");
+    assert!(lines[2].contains("node_end") && lines[2].contains("print"));
+}
+
+#[gpui::test]
+async fn new_graph_dialog_validates_creates_and_opens(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("new-graph");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::NewGraph {
+            name: TextField::new("flow"),
+            file_name: TextField::new("flow.json"),
+            directory: TextField::new(""),
+            focus: 0,
+            file_name_touched: true,
+            error: None,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewGraph {
+            error: Some(error), ..
+        }) => assert!(error.contains("excalidraw"), "{error}"),
+        _ => panic!("expected NewGraph validation error"),
+    });
+    app.update(cx, |app, _cx| {
+        if let Some(Modal::NewGraph {
+            file_name, error, ..
+        }) = &mut app.modal
+        {
+            *file_name = TextField::new("flow.excalidraw");
+            *error = None;
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(
+            std::path::Path::new(&root)
+                .join("flow.excalidraw")
+                .is_file()
+        );
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("flow.excalidraw")
+        );
+        assert!(
+            app.project
+                .as_ref()
+                .unwrap()
+                .model
+                .entries
+                .iter()
+                .any(|entry| entry.relative_path == "flow.excalidraw")
+        );
+        let graph = app.active_graph().expect("new graph opened");
+        assert!(graph.graph.nodes.is_empty());
+        assert!(graph.graph.wires.is_empty());
+    });
+    // Duplicate creation is rejected by validation.
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::NewGraph {
+            name: TextField::new("again"),
+            file_name: TextField::new("flow.excalidraw"),
+            directory: TextField::new(""),
+            focus: 0,
+            file_name_touched: true,
+            error: None,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewGraph {
+            error: Some(error), ..
+        }) => assert!(error.contains("already exists"), "{error}"),
+        _ => panic!("expected duplicate graph error"),
+    });
+
+    // Typing a graph name auto-fills the file name until manually edited.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
+    });
+    cx.simulate_input("draft");
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewGraph {
+            name, file_name, ..
+        }) => {
+            assert_eq!(name.value, "draft");
+            assert_eq!(file_name.value, "draft.excalidraw");
+        }
+        _ => panic!("expected NewGraph modal"),
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("scaffold");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::NewTextFile {
+            file_name: TextField::new("notes.md"),
+            directory: TextField::new(""),
+            focus: 0,
+            error: None,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(std::path::Path::new(&root).join("notes.md").is_file());
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("notes.md")
+        );
+    });
+
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::NewScript {
+            name: TextField::new("fresh_node"),
+            directory: TextField::new(""),
+            focus: 0,
+            error: None,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(std::path::Path::new(&root).join("fresh_node.py").is_file());
+        assert!(
+            std::path::Path::new(&root)
+                .join("fresh_node.saber")
+                .is_file()
+        );
+        let tests = std::fs::read_to_string(std::path::Path::new(&root).join(".tests")).unwrap();
+        assert!(tests.contains("fresh_node"));
+        let project = app.project.as_ref().unwrap();
+        assert!(
+            project
+                .model
+                .nodes
+                .iter()
+                .any(|node| node.name == "fresh_node")
+        );
+        let tab = app.active_tab().unwrap();
+        assert_eq!(tab.path, "fresh_node.py");
+        match &tab.body {
+            TabBody::Text(text) => {
+                assert!(text.content.contains("def fresh_node() -> None:"));
+                assert!(text.content.contains("NotImplementedError"));
+            }
+            _ => panic!("expected script text tab"),
+        }
+    });
+
+    // Invalid node names reset the modal with an error.
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::NewScript {
+            name: TextField::new("start"),
+            directory: TextField::new(""),
+            focus: 0,
+            error: None,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewScript {
+            error: Some(error), ..
+        }) => assert!(error.contains("reserved"), "{error}"),
+        _ => panic!("expected scaffold validation error"),
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn rename_and_delete_files_guard_dirty_tabs_and_rescan(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("file-ops");
+    let root = temp_root.to_string_lossy().to_string();
+    std::fs::write(temp_root.join("notes.txt"), "hello").unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("notes.txt", cx);
+    });
+
+    app.update(cx, |app, cx| {
+        let new_path = app.rename_file_to("notes.txt", "renamed.txt").unwrap();
+        assert_eq!(new_path, "renamed.txt");
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(!std::path::Path::new(&root).join("notes.txt").exists());
+        assert!(std::path::Path::new(&root).join("renamed.txt").is_file());
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("renamed.txt")
+        );
+        assert!(
+            app.project
+                .as_ref()
+                .unwrap()
+                .model
+                .entries
+                .iter()
+                .any(|entry| entry.relative_path == "renamed.txt")
+        );
+    });
+
+    // Dirty open tab blocks deletion until saved/discarded.
+    app.update(cx, |app, cx| {
+        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.path == "renamed.txt")
+            && let TabBody::Text(text) = &mut tab.body
+        {
+            text.content.push_str(" dirty");
+        }
+        app.request_delete_file("renamed.txt", cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(app.status.contains("unsaved changes"), "{}", app.status);
+        assert!(std::path::Path::new(&root).join("renamed.txt").is_file());
+    });
+
+    // Clean tab shows confirmation, then deletes file, closes tab, rescans.
+    app.update(cx, |app, cx| {
+        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.path == "renamed.txt")
+            && let TabBody::Text(text) = &mut tab.body
+        {
+            text.content = "hello".into();
+            text.saved_content = "hello".into();
+        }
+        app.request_delete_file("renamed.txt", cx);
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::Confirm {
+            action: PendingAction::DeleteFile(path),
+            ..
+        }) => assert_eq!(path, "renamed.txt"),
+        _ => panic!("expected delete confirmation"),
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(!std::path::Path::new(&root).join("renamed.txt").exists());
+        assert!(app.tabs.iter().all(|tab| tab.path != "renamed.txt"));
+        assert!(
+            app.project
+                .as_ref()
+                .unwrap()
+                .model
+                .entries
+                .iter()
+                .all(|entry| entry.relative_path != "renamed.txt")
+        );
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn check_report_diagnostics_merge_into_graph_and_clear_on_edit(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("check-merge");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+    let before = app.read_with(cx, |app, _| app.active_graph().unwrap().diagnostics.len());
+    let report = serde_json::json!({
+        "ok": false,
+        "compiled": 0,
+        "failed": 1,
+        "nodes": [
+            {
+                "nodeId": "node-source",
+                "nodeName": "source",
+                "status": "failed",
+                "errorType": "syntax-error",
+                "message": "bad source"
+            }
+        ],
+        "diagnostics": [
+            {
+                "severity": "warning",
+                "code": "unused-pin",
+                "message": "unused output",
+                "elementId": "node-source"
+            },
+            {
+                "severity": "error",
+                "code": "graph-wide",
+                "message": "graph problem",
+                "elementId": "not-in-graph"
+            }
+        ],
+        "error": {
+            "phase": "compile",
+            "message": "bad source",
+            "nodeId": "node-source",
+            "nodeName": "source",
+            "type": "syntax-error"
+        }
+    });
+    let result = Ok(saber_host::workspace::CheckGraphResult {
+        ok: false,
+        exit_code: Some(1),
+        stdout: "{}".into(),
+        stderr: String::new(),
+        report: Some(report),
+        timed_out: false,
+        duration_ms: 5,
+        interpreter: Some("python".into()),
+        message: None,
+    });
+    app.update(cx, |app, cx| {
+        app.apply_check_result("reference.excalidraw", &result);
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.diagnostics.len() > before);
+        assert!(graph.diagnostics.iter().any(|d| {
+            d.code == "unused-pin"
+                && d.severity == Severity::Warning
+                && d.element_id.as_deref() == Some("node-source")
+        }));
+        assert!(graph.diagnostics.iter().any(|d| {
+            d.code == "syntax-error" && d.element_id.as_deref() == Some("node-source")
+        }));
+        assert!(
+            graph
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "graph-wide" && d.element_id.is_none())
+        );
+        assert_eq!(graph.check_diagnostics.len(), 3);
+    });
+
+    // Structural edit clears stale compiler results.
+    app.update(cx, |app, cx| {
+        if let Some(graph) = app.active_graph_mut() {
+            graph.graph.nodes.pop();
+        }
+        app.commit_active_graph(None);
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.check_diagnostics.is_empty());
+        assert!(
+            graph
+                .diagnostics
+                .iter()
+                .all(|d| d.code != "unused-pin" && d.code != "graph-wide")
+        );
+    });
+
+    // Errors from the host fall back to a graph-level diagnostic.
+    let failed = Err("compiler unavailable".to_string());
+    app.update(cx, |app, cx| {
+        app.apply_check_result("reference.excalidraw", &failed);
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.diagnostics.iter().any(|d| {
+            d.code == "check-error"
+                && d.message.contains("compiler unavailable")
+                && d.element_id.is_none()
+        }));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn inspector_node_tests_add_delete_and_reload(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("node-tests");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.add_test_case_for_node("node-source", cx);
+    });
+    app.read_with(cx, |app, _| {
+        let project = app.project.as_ref().unwrap();
+        let suite = project
+            .model
+            .test_suites
+            .iter()
+            .find(|suite| suite.node_name == "source")
+            .expect("source suite indexed");
+        assert_eq!(suite.cases.len(), 1);
+        assert_eq!(suite.tests_path, ".tests");
+        assert_eq!(suite.cases[0].name, "case 1");
+        let raw = std::fs::read_to_string(std::path::Path::new(&root).join(".tests")).unwrap();
+        assert!(raw.contains("\"source\""));
+    });
+    app.update(cx, |app, cx| {
+        app.add_test_case_for_node("node-source", cx);
+    });
+    app.update(cx, |app, cx| {
+        app.delete_test_case_for_node("node-source", 0, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let suite = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .test_suites
+            .iter()
+            .find(|suite| suite.node_name == "source")
+            .unwrap();
+        assert_eq!(suite.cases.len(), 1);
+        assert_eq!(suite.cases[0].name, "case 2");
+    });
+    app.update(cx, |app, cx| {
+        app.delete_test_case_for_node("node-source", 0, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.project
+                .as_ref()
+                .unwrap()
+                .model
+                .test_suites
+                .iter()
+                .all(|suite| suite.node_name != "source")
+        );
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn inspector_docstring_loads_and_caches(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("docstring");
+    let script_path = temp_root.join("scripts/math.py");
+    let original = std::fs::read_to_string(&script_path).unwrap();
+    let updated = original.replace(
+        "def source() -> int:\n    return 41",
+        "def source() -> int:\n    \"\"\"Returns the source value.\"\"\"\n    return 41",
+    );
+    std::fs::write(&script_path, updated).unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        let graph = app.active_graph_mut().unwrap();
+        graph.selected_node = Some("node-source".into());
+        graph.selected_nodes = vec!["node-source".into()];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.ensure_selected_docstring(cx);
+    });
+    cx.run_until_parked();
+    let mut tries = 0;
+    loop {
+        let state = app.read_with(cx, |app, _| {
+            app.active_graph().and_then(|graph| {
+                graph
+                    .docstrings
+                    .get("python:scripts/math.py:source")
+                    .cloned()
+            })
+        });
+        if matches!(state, Some(DocstringState::Loaded(_))) || tries > 40 {
+            break;
+        }
+        tries += 1;
+        cx.run_until_parked();
+    }
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(
+            graph.docstrings.get("python:scripts/math.py:source"),
+            Some(&DocstringState::Loaded(Some(
+                "Returns the source value.".into()
+            )))
+        );
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn canvas_marquee_selection_adds_shift_and_click_deselects(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let (first_id, second_id) = app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.graph.comments.clear();
+        graph.graph.wires.clear();
+        let ids: Vec<String> = graph
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .collect();
+        for (index, node) in graph.graph.nodes.iter_mut().enumerate() {
+            if index == 0 {
+                node.x = 100.0;
+                node.y = 100.0;
+                node.width = 180.0;
+                node.height = 100.0;
+            } else if index == 1 {
+                node.x = 420.0;
+                node.y = 100.0;
+                node.width = 180.0;
+                node.height = 100.0;
+            } else {
+                node.x = 5000.0;
+                node.y = 5000.0;
+            }
+        }
+        graph.clear_selection();
+        cx.notify();
+        (ids[0].clone(), ids[1].clone())
+    });
+    cx.run_until_parked();
+
+    let start = screen_point(&app, cx, Vec2::new(40.0, 40.0));
+    let end = screen_point(&app, cx, Vec2::new(350.0, 260.0));
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.selected_nodes.contains(&first_id));
+        assert!(!graph.selected_nodes.contains(&second_id));
+    });
+
+    // Tiny background drag behaves like click-to-deselect.
+    let empty = screen_point(&app, cx, Vec2::new(60.0, 320.0));
+    cx.simulate_mouse_down(empty, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(empty, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(app.active_graph().unwrap().selected_nodes.is_empty());
+    });
+
+    // Shift marquee adds to existing selection.
+    app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.select_only_node(&second_id);
+        cx.notify();
+    });
+    let start = screen_point(&app, cx, Vec2::new(40.0, 40.0));
+    let end = screen_point(&app, cx, Vec2::new(350.0, 260.0));
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    cx.simulate_mouse_move(start, None, shift);
+    cx.simulate_mouse_down(start, MouseButton::Left, shift);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), shift);
+    cx.simulate_mouse_up(end, MouseButton::Left, shift);
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(graph.selected_nodes.contains(&first_id));
+        assert!(graph.selected_nodes.contains(&second_id));
+    });
+}
+
+#[gpui::test]
+async fn canvas_node_drag_snaps_to_grid(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, _cx| {
+        app.config.snap_to_grid = true;
+    });
+    let node_id = app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.graph.comments.clear();
+        graph.graph.wires.clear();
+        let node = graph.graph.nodes.first_mut().unwrap();
+        node.x = 100.0;
+        node.y = 100.0;
+        node.width = 180.0;
+        node.height = 100.0;
+        cx.notify();
+        node.id.clone()
+    });
+    cx.run_until_parked();
+    let start = screen_point(&app, cx, Vec2::new(120.0, 112.0));
+    let end = screen_point(&app, cx, Vec2::new(160.0, 125.0));
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let node = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .node(&node_id)
+            .unwrap()
+            .clone();
+        assert_eq!(node.x, 144.0);
+        assert_eq!(node.y, 108.0);
+        assert_eq!(node.x % GRID_SIZE, 0.0);
+        assert_eq!(node.y % GRID_SIZE, 0.0);
+    });
+
+    app.update(cx, |app, cx| {
+        app.config.snap_to_grid = false;
+        cx.notify();
+    });
+    let before = app.read_with(cx, |app, _| {
+        let node = app.active_graph().unwrap().graph.node(&node_id).unwrap();
+        (node.x, node.y)
+    });
+    let start = screen_point(&app, cx, Vec2::new(before.0 + 20.0, before.1 + 12.0));
+    let end = screen_point(&app, cx, Vec2::new(before.0 + 31.0, before.1 + 19.0));
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let node = app.active_graph().unwrap().graph.node(&node_id).unwrap();
+        assert!((node.x - (before.0 + 11.0)).abs() < 0.5, "x was {}", node.x);
+        assert!((node.y - (before.1 + 7.0)).abs() < 0.5, "y was {}", node.y);
+    });
+}
+
+#[gpui::test]
+async fn canvas_clipboard_copy_paste_cut_and_duplicate_undo(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let base_count = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+    cx.simulate_keystrokes("s");
+    cx.simulate_input("source");
+    cx.simulate_keystrokes("enter");
+    let original_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    let original_pos = app.read_with(cx, |app, _| {
+        let node = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .node(&original_id)
+            .unwrap();
+        (node.x, node.y)
+    });
+
+    cx.simulate_keystrokes("ctrl-c");
+    cx.simulate_keystrokes("ctrl-v");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), base_count + 1);
+        let pasted_id = graph.selected_node.clone().unwrap();
+        assert_ne!(pasted_id, original_id);
+        let pasted = graph.graph.node(&pasted_id).unwrap();
+        assert_eq!(pasted.x, original_pos.0 + 32.0);
+        assert_eq!(pasted.y, original_pos.1 + 32.0);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.nodes.len(), base_count);
+    });
+
+    // Duplicate works on the current selection and is undoable.
+    app.update(cx, |app, cx| {
+        app.active_graph_mut()
+            .unwrap()
+            .select_only_node(&original_id);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("ctrl-d");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), base_count + 1);
+        let duplicate_id = graph.selected_node.clone().unwrap();
+        let duplicate = graph.graph.node(&duplicate_id).unwrap();
+        assert_eq!(duplicate.x, original_pos.0 + 32.0);
+        assert_eq!(duplicate.y, original_pos.1 + 32.0);
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.nodes.len(), base_count);
+    });
+
+    // Cut removes the node but leaves it on the clipboard for paste.
+    app.update(cx, |app, cx| {
+        app.active_graph_mut()
+            .unwrap()
+            .select_only_node(&original_id);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("ctrl-x");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), base_count - 1);
+        assert!(graph.graph.node(&original_id).is_none());
+    });
+    cx.simulate_keystrokes("ctrl-v");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), base_count);
+        let pasted_id = graph.selected_node.clone().unwrap();
+        assert_ne!(pasted_id, original_id);
+    });
+}
+
+#[gpui::test]
+async fn canvas_wire_waypoints_style_and_delete(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let (wire_id, wire_point, initial_wires) = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let wire = graph.graph.wires.first().unwrap().clone();
+        let points = sample_wire_polyline(&graph.graph, &wire);
+        let point = points[points.len() / 2];
+        (wire.id.clone(), point, graph.graph.wires.len())
+    });
+    app.update(cx, |app, cx| {
+        app.add_wire_waypoint_at(&wire_id, wire_point, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.selected_wire.as_deref(), Some(wire_id.as_str()));
+        let wire = graph
+            .graph
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .unwrap();
+        assert_eq!(wire.waypoints.len(), 1);
+        let waypoint = wire.waypoints[0];
+        let distance =
+            ((waypoint.x - wire_point.x).powi(2) + (waypoint.y - wire_point.y).powi(2)).sqrt();
+        assert!(
+            distance < 40.0,
+            "waypoint should project near wire, got {distance}"
+        );
+    });
+    app.update(cx, |app, cx| {
+        app.set_selected_wire_style(WireStyle::Orthogonal, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let wire = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .unwrap();
+        assert_eq!(wire.style, WireStyle::Orthogonal);
+    });
+    app.update(cx, |app, cx| {
+        app.set_selected_wire_style(WireStyle::Straight, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let wire = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .unwrap();
+        assert_eq!(wire.style, WireStyle::Straight);
+    });
+    app.update(cx, |app, cx| {
+        app.set_selected_wire_style(WireStyle::Curved, cx);
+        app.remove_wire_waypoint(&wire_id, 0, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let wire = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .unwrap();
+        assert_eq!(wire.style, WireStyle::Curved);
+        assert!(wire.waypoints.is_empty());
+    });
+    app.update(cx, |app, cx| {
+        app.add_wire_waypoint_at(&wire_id, wire_point, cx);
+        app.clear_selected_wire_waypoints(cx);
+    });
+    app.read_with(cx, |app, _| {
+        let wire = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .wires
+            .iter()
+            .find(|wire| wire.id == wire_id)
+            .unwrap();
+        assert!(wire.waypoints.is_empty());
+    });
+    app.update(cx, |app, cx| {
+        app.delete_selected_wire(cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.wires.len(), initial_wires - 1);
+        assert!(graph.selected_wire.is_none());
+        assert!(!graph.graph.wires.iter().any(|wire| wire.id == wire_id));
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.wires.len(), initial_wires);
+    });
+}
+
+#[gpui::test]
+async fn canvas_node_context_menu_duplicate_and_delete(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    let (node_id, center, base_count) = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let node = graph.graph.nodes.first().unwrap().clone();
+        (
+            node.id.clone(),
+            Vec2::new(node.x + node.width / 2.0, node.y + node.height / 2.0),
+            graph.graph.nodes.len(),
+        )
+    });
+    cx.run_until_parked();
+    let point = screen_point(&app, cx, center);
+    cx.simulate_mouse_move(point, None, Modifiers::default());
+    cx.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let menu = app.context_menu.as_ref().expect("context menu open");
+        assert_eq!(menu.node_id, node_id);
+        assert!(
+            app.active_graph()
+                .unwrap()
+                .selected_nodes
+                .contains(&node_id)
+        );
+    });
+    app.update(cx, |app, cx| {
+        app.context_menu_duplicate(cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), base_count + 1);
+        assert!(graph.selected_node.is_some());
+        assert!(app.context_menu.is_none());
+    });
+    let duplicate_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.open_node_context_menu(duplicate_id.clone(), Vec2::new(40.0, 40.0), cx);
+        app.context_menu_delete(cx);
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), base_count);
+        assert!(graph.graph.node(&duplicate_id).is_none());
+        assert!(app.context_menu.is_none());
+    });
+}
+
+#[gpui::test]
+async fn nested_graph_overlay_opens_edits_undoes_saves_back_and_closes(cx: &mut TestAppContext) {
+    let unique = format!(
+        "saber-overlay-test-{}-{}",
+        std::process::id(),
+        ENTITY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let temp_root = std::path::Path::new("/tmp/opencode").join(unique);
+    let _ = std::fs::remove_dir_all(&temp_root);
+    copy_dir_all(std::path::Path::new(&fixture_root()), &temp_root).unwrap();
+    let temp_root_string = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, cx| {
+        app.load_project_root(&temp_root_string).unwrap();
+        app.tabs.clear();
+        app.active_tab = None;
+        app.open_file("reference.excalidraw", cx);
+        app.open_graph_in_place(
+            "branch.excalidraw".into(),
+            Some("node-inner".into()),
+            Some("inner".into()),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let (root_node_count, overlay_node_count) = app.read_with(cx, |app, _| {
+        let root = app.active_root_graph().unwrap();
+        assert_eq!(root.path, "reference.excalidraw");
+        assert_eq!(root.overlays.len(), 1);
+        assert_eq!(root.overlays[0].path, "branch.excalidraw");
+        assert_eq!(root.overlays[0].overlay_node_name.as_deref(), Some("inner"));
+        assert_eq!(app.active_graph().unwrap().path, "branch.excalidraw");
+        (root.graph.nodes.len(), root.overlays[0].graph.nodes.len())
+    });
+
+    // Authoring shortcuts target the active overlay, with its own history.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("literal");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let root = app.active_root_graph().unwrap();
+        assert_eq!(root.graph.nodes.len(), root_node_count);
+        let overlay = app.active_graph().unwrap();
+        assert_eq!(overlay.graph.nodes.len(), overlay_node_count + 1);
+        assert!(overlay.any_dirty());
+        assert!(root.overlays[0].history.can_undo());
+    });
+    cx.simulate_keystrokes("ctrl-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_graph().unwrap().graph.nodes.len(),
+            overlay_node_count
+        );
+    });
+    cx.simulate_keystrokes("ctrl-shift-z");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_graph().unwrap().graph.nodes.len(),
+            overlay_node_count + 1
+        );
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let root = app.active_root_graph().unwrap();
+        assert!(!root.overlays[0].any_dirty());
+        assert!(!app.active_tab().unwrap().is_dirty());
+    });
+    let saved = std::fs::read_to_string(temp_root.join("branch.excalidraw")).unwrap();
+    assert!(saved.contains("literal"));
+
+    // Nested overlay stack: branch -> reference, then back/close navigation.
+    app.update(cx, |app, cx| {
+        app.open_graph_in_place(
+            "reference.excalidraw".into(),
+            Some("node-deep".into()),
+            Some("deep".into()),
+            cx,
+        );
+    });
+    app.read_with(cx, |app, _| {
+        let root = app.active_root_graph().unwrap();
+        assert_eq!(root.overlays.len(), 2);
+        assert_eq!(app.active_graph().unwrap().path, "reference.excalidraw");
+        assert_eq!(
+            app.active_graph().unwrap().overlay_node_name.as_deref(),
+            Some("deep")
+        );
+    });
+    app.update(cx, |app, cx| {
+        app.overlay_back(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_root_graph().unwrap().overlays.len(), 1);
+        assert_eq!(app.active_graph().unwrap().path, "branch.excalidraw");
+    });
+    app.update(cx, |app, cx| {
+        app.overlay_crumb_to(0, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_root_graph().unwrap().overlays.len(), 1);
+    });
+    app.update(cx, |app, cx| {
+        app.overlay_close_all(cx);
+    });
+    app.read_with(cx, |app, _| {
+        let root = app.active_root_graph().unwrap();
+        assert!(root.overlays.is_empty());
+        assert_eq!(app.active_graph().unwrap().path, "reference.excalidraw");
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+fn canvas_node_for_definition(
+    definition: saber_core::model::NodeDefinition,
+    kind: CanvasNodeKind,
+) -> CanvasNode {
+    CanvasNode {
+        id: format!("node-{}", definition.name),
+        title: definition.name.clone(),
+        kind,
+        definition: Some(definition),
+        pins: Vec::new(),
+        x: 0.0,
+        y: 0.0,
+        width: 260.0,
+        height: 96.0,
+        literal_value: None,
+        event_name: None,
+        signal_id: None,
+        event_mode: None,
+        expose_reference: None,
+        callable_frozen: None,
+        variable_name: None,
+    }
+}
+
+#[test]
+fn agent_defaults_cover_script_graph_and_prompt_paths() {
+    let project = scan_project_model(&fixture_root()).unwrap();
+    let increment = project
+        .nodes
+        .iter()
+        .find(|node| node.name == "increment")
+        .cloned()
+        .expect("fixture increment node");
+    let script_node = canvas_node_for_definition(increment, CanvasNodeKind::Script);
+    let (title, editable, protected) =
+        agent_defaults_for_graph("reference.excalidraw", Some(&script_node));
+    assert_eq!(title, "Saber · edit node increment");
+    assert_eq!(editable, vec!["scripts/math.py", ".tests"]);
+    assert_eq!(protected, vec![".saber"]);
+
+    let mut graph_def = project
+        .nodes
+        .iter()
+        .find(|node| node.name == "increment")
+        .cloned()
+        .unwrap();
+    graph_def.name = "subgraph".into();
+    graph_def.kind = saber_core::model::NodeKind::Graph;
+    graph_def.script = None;
+    graph_def.graph = Some("branch.excalidraw".into());
+    let graph_node = canvas_node_for_definition(graph_def, CanvasNodeKind::Graph);
+    let (title, editable, protected) =
+        agent_defaults_for_graph("reference.excalidraw", Some(&graph_node));
+    assert_eq!(title, "Saber · edit graph subgraph");
+    assert_eq!(editable, vec!["branch.excalidraw"]);
+    assert_eq!(protected, vec![".saber"]);
+
+    let (title, editable, protected) = agent_defaults_for_graph("reference.excalidraw", None);
+    assert_eq!(title, "Saber · edit graph reference.excalidraw");
+    assert_eq!(editable, vec!["reference.excalidraw"]);
+    assert!(protected.is_empty());
+
+    assert_eq!(
+        split_agent_paths(" scripts/a.py, .tests ,, scripts/a.py "),
+        vec!["scripts/a.py", ".tests"]
+    );
+    let prompt = compose_agent_session_prompt(
+        "/tmp/project",
+        "Saber · edit node increment",
+        &["scripts/a.py".into(), ".tests".into()],
+        &[".saber".into()],
+        "add a new output",
+        true,
+    );
+    assert!(prompt.contains("Project root: /tmp/project"));
+    assert!(prompt.contains("- scripts/a.py"));
+    assert!(prompt.contains("- .saber"));
+    assert!(prompt.contains("add a new output"));
+    assert!(prompt.contains("completely autonomously"));
+}
+
+#[gpui::test]
+async fn settings_modal_edits_saves_and_clears_opencode_connection(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, _cx| {
+        app.reset_settings_fields_from_config();
+        app.modal = Some(Modal::Settings);
+        app.settings_section = SettingsSection::OpenCode;
+        app.settings_focus = SettingsField::ServerUrl;
+    });
+    cx.simulate_input("http://localhost:4096");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let connection = app.config.opencode_connection();
+        assert_eq!(connection.executable.as_deref(), Some("opencode"));
+        assert_eq!(
+            connection.server_url.as_deref(),
+            Some("http://localhost:4096")
+        );
+        assert!(matches!(app.modal, Some(Modal::Settings)));
+        assert_eq!(app.settings_status.as_ref().map(|(ok, _)| *ok), Some(true));
+    });
+
+    app.update(cx, |app, cx| {
+        app.settings_executable = TextField::new("  /tmp/fake-opencode  ");
+        app.settings_server_url = TextField::new(" https://example.test/api ");
+        app.settings_password = TextField::new("secret");
+        app.save_opencode_settings(cx);
+        let connection = app.config.opencode_connection();
+        assert_eq!(connection.executable.as_deref(), Some("/tmp/fake-opencode"));
+        assert_eq!(
+            connection.server_url.as_deref(),
+            Some("https://example.test/api")
+        );
+        assert_eq!(connection.password.as_deref(), Some("secret"));
+        assert_eq!(app.settings_executable.value, "/tmp/fake-opencode");
+    });
+
+    app.update(cx, |app, cx| {
+        app.clear_opencode_settings(cx);
+        assert!(app.config.opencode.is_none());
+        assert_eq!(app.settings_executable.value, "opencode");
+        assert_eq!(app.settings_server_url.value, "");
+        assert_eq!(app.settings_password.value, "");
+    });
+}
+
+#[gpui::test]
+async fn settings_theme_and_keybinding_editing(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, cx| {
+        app.open_settings_modal_test();
+        app.settings_section = SettingsSection::Shortcuts;
+        app.start_binding_recording("insertNode".into(), cx);
+    });
+    cx.simulate_keystrokes("i");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.config.keybindings.get("insertNode").map(String::as_str),
+            Some("i")
+        );
+        assert!(app.recording_binding.is_none());
+        assert!(app.binding_error.is_none());
+    });
+
+    // Conflicts are rejected and keep the editor recording.
+    app.update(cx, |app, cx| {
+        app.start_binding_recording("wireSelected".into(), cx);
+    });
+    cx.simulate_keystrokes("i");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.config
+                .keybindings
+                .get("wireSelected")
+                .map(String::as_str),
+            Some("w")
+        );
+        assert!(app.recording_binding.is_some());
+        assert!(
+            app.binding_error
+                .as_deref()
+                .is_some_and(|error| error.contains("already used"))
+        );
+    });
+    // Esc cancels recording without closing the settings modal.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.recording_binding.is_none());
+        assert!(app.binding_error.is_none());
+        assert!(matches!(app.modal, Some(Modal::Settings)));
+    });
+
+    app.update(cx, |app, cx| {
+        app.set_theme("tokyo-night", cx);
+        app.set_theme_mode(ThemeMode::Light, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.config.theme, "tokyo-night");
+        assert_eq!(app.config.theme_mode, "light");
+        assert_eq!(
+            normalize_theme_mode(&app.config.theme_mode),
+            ThemeMode::Light
+        );
+    });
+
+    // The edited shortcut is active immediately and the old one no longer fires.
+    app.update(cx, |app, _| {
+        app.modal = None;
+    });
+    cx.simulate_keystrokes("i");
+    app.read_with(cx, |app, _| {
+        assert!(matches!(
+            app.modal,
+            Some(Modal::NodeSearch {
+                mode: SearchMode::Insert,
+                ..
+            })
+        ));
+    });
+    app.update(cx, |app, _| {
+        app.modal = None;
+    });
+    cx.simulate_keystrokes("a");
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+    });
+
+    app.update(cx, |app, cx| {
+        app.restore_default_keybindings(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.config.keybindings.get("insertNode").map(String::as_str),
+            Some("a")
+        );
+    });
+    cx.simulate_keystrokes("a");
+    app.read_with(cx, |app, _| {
+        assert!(matches!(
+            app.modal,
+            Some(Modal::NodeSearch {
+                mode: SearchMode::Insert,
+                ..
+            })
+        ));
+    });
+}
+
+#[gpui::test]
+async fn agent_modal_uses_selected_node_defaults_and_validates_prompt(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            if let Some(graph) = app.active_graph_mut() {
+                graph.selected_node = Some("node-increment".into());
+                graph.selected_nodes = vec!["node-increment".into()];
+            }
+            app.open_agent_modal(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::AgentSession {
+            title,
+            prompt,
+            editable_paths,
+            protected_paths,
+            focus,
+            autonomous,
+            error,
+            ..
+        }) => {
+            assert_eq!(title.value, "Saber · edit node increment");
+            assert_eq!(prompt.value, "");
+            assert_eq!(editable_paths.value, "scripts/math.py, .tests");
+            assert_eq!(protected_paths.value, ".saber");
+            assert_eq!(*focus, AgentField::Prompt);
+            assert!(!*autonomous);
+            assert!(error.is_none());
+        }
+        _ => panic!("agent modal should be open"),
+    });
+
+    // Submitting without a prompt keeps the modal open with an error.
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::AgentSession { error, prompt, .. }) => {
+            assert_eq!(error.as_deref(), Some("Agent prompt is required"));
+            assert_eq!(prompt.value, "");
+        }
+        _ => panic!("agent modal should remain open after validation error"),
+    });
+}

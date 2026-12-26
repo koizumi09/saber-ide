@@ -95,10 +95,7 @@ fn is_float(text: &str) -> bool {
         return false;
     }
     // A trailing/leading dot form (".5"/"5.") is valid in the TS regex.
-    if mantissa == "." {
-        return false;
-    }
-    true
+    mantissa != "."
 }
 
 fn is_string_literal(text: &str) -> Option<&'static str> {
@@ -117,10 +114,9 @@ fn is_string_literal(text: &str) -> Option<&'static str> {
         body.strip_suffix("\"\"\"")?
     } else if let Some(body) = rest.strip_prefix('\'') {
         body.strip_suffix('\'')?
-    } else if let Some(body) = rest.strip_prefix('"') {
-        body.strip_suffix('"')?
     } else {
-        return None;
+        let body = rest.strip_prefix('"')?;
+        body.strip_suffix('"')?
     };
     // For non-triple strings reject unescaped quotes by ensuring the suffix
     // match consumed the final delimiter; the TS regex allows escapes inside.

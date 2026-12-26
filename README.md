@@ -35,6 +35,26 @@ Environment overrides:
 - `SABER_RUN_TIMEOUT_SECS` — graph run timeout (default 30)
 - `SABER_OPENCODE_WAIT_TIMEOUT_SECS` — autonomous OpenCode wait timeout (default 1800)
 
+## GPUI desktop port (`gpui-port`)
+
+This branch also contains a native GPUI desktop port under `gpui/`; the Svelte/Tauri app remains on `main`.
+
+- Requires Rust 1.101+ (for `gpui = 0.3.0`).
+- Launch with `./gpui/run.sh [--build] [project-path]`. The script builds when needed, clears `SABER_FOUNDRY_PYTHONPATH`, and auto-detects a sibling Rust `saber` CLI under `../saber-foundry/target/{debug,release}/saber` (or set `SABER_CLI`).
+- The GPUI host uses the same out-of-process compiler boundary and preserves `.excalidraw` plus `.saber`/`.tests`/`.vars`/`.signals` sidecars.
+- Config is stored under `$SABER_IDE_CONFIG_DIR/config.json`, else `$XDG_CONFIG_HOME/saber-ide/config.json`.
+
+```bash
+cd gpui
+cargo test -p saber-core
+cargo test -p saber-host
+cargo test -p saber-app --lib
+cargo test -p saber-app --test visual -- --nocapture
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+See `AGENTS.md` for the module layout and testing layers.
+
 ## Development tests
 
 ```bash

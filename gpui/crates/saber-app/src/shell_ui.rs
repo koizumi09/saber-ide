@@ -1,0 +1,802 @@
+use super::*;
+
+impl SaberApp {
+    pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let project_label = self
+            .project
+            .as_ref()
+            .map(|project| project_display_name(&project.model.root))
+            .unwrap_or_else(|| "no project".into());
+        let project_issues = self
+            .project
+            .as_ref()
+            .map(|project| {
+                project
+                    .model
+                    .nodes
+                    .iter()
+                    .filter(|node| !node.issues.is_empty())
+                    .count()
+                    + project.model.catalog_issues.len()
+            })
+            .unwrap_or(0);
+        let backend_label = self.backend.display_label();
+        let backend_color = if self.backend.ok { OK } else { ERROR };
+        div()
+            .h(px(42.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(ACCENT))
+                    .child("SABER"),
+            )
+            .child(
+                self.top_button("File", self.menu_open, cx, |app, window, cx| {
+                    app.menu_open = !app.menu_open;
+                    window.focus(&app.focus_handle, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT))
+                    .child(project_label),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(360.0))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child(
+                        self.project
+                            .as_ref()
+                            .map(|project| project.model.root.clone())
+                            .unwrap_or_else(|| "—".into()),
+                    ),
+            )
+            .when(project_issues > 0, |row| {
+                row.child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .relative()
+                        .child(chamfer_surface(Some(rgba(0xf2c14e22)), None, 4.0))
+                        .text_size(px(10.0))
+                        .text_color(rgb(WARNING))
+                        .child(format!("{project_issues} catalog issues")),
+                )
+            })
+            .child(div().flex_1())
+            .when(self.active_tab().is_some(), |row| {
+                row.child(
+                    self.top_action_button("Save", "Ctrl+S", cx, |app, _window, cx| {
+                        app.save_active_tab(cx);
+                    }),
+                )
+            })
+            .when(self.active_graph().is_some(), |row| {
+                row.child(
+                    self.top_action_button("Undo", "Ctrl+Z", cx, |app, _window, cx| {
+                        app.undo_active_graph(cx);
+                    }),
+                )
+                .child(self.top_action_button(
+                    "Redo",
+                    "Ctrl+Shift+Z",
+                    cx,
+                    |app, _window, cx| {
+                        app.redo_active_graph(cx);
+                    },
+                ))
+            })
+            .child(
+                self.top_action_button("Check", "Check graph", cx, |app, _window, cx| {
+                    app.start_check(cx);
+                }),
+            )
+            .child(
+                self.top_action_button("Run", "Run graph", cx, |app, _window, cx| {
+                    app.start_run(cx);
+                }),
+            )
+            .child(
+                self.top_action_button("Terminal", "Terminal dock", cx, |app, _window, cx| {
+                    app.show_terminal_dock(cx);
+                }),
+            )
+            .child(
+                self.top_action_button("Agent", "Start agent session", cx, |app, window, cx| {
+                    app.open_agent_modal(window, cx);
+                }),
+            )
+            .child(self.top_action_button(
+                "Sessions",
+                "OpenCode agent sessions",
+                cx,
+                |app, window, cx| {
+                    app.modal = Some(Modal::Sessions);
+                    app.menu_open = false;
+                    window.focus(&app.focus_handle, cx);
+                    cx.notify();
+                },
+            ))
+            .child(
+                self.top_action_button("Settings", "Settings", cx, |app, window, cx| {
+                    app.open_settings_modal(window, cx);
+                    app.menu_open = false;
+                    window.focus(&app.focus_handle, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .relative()
+                    .child(chamfer_surface(None, Some((1.0, rgb(BORDER))), 4.0))
+                    .text_size(px(10.0))
+                    .text_color(rgb(backend_color))
+                    .child(backend_label)
+                    .into_any_element(),
+            )
+            .into_any_element()
+    }
+
+    fn top_button<F>(
+        &self,
+        label: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let id = format!("top-{label}");
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let fill = if hovered || active {
+            Some(rgb(if hovered { 0x263046 } else { PANEL_ALT }))
+        } else {
+            None
+        };
+        div()
+            .id(id.clone())
+            .px_2()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(fill, None, 4.0))
+            .on_hover(hover_listener(cx, id))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .text_color(rgb(TEXT))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn top_action_button<F>(
+        &self,
+        label: &'static str,
+        _tooltip: &'static str,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let id = format!("action-{label}");
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        div()
+            .id(id.clone())
+            .px_3()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                Some((1.0, rgb(BORDER))),
+                5.0,
+            ))
+            .on_hover(hover_listener(cx, id))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .text_color(rgb(TEXT))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_file_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut items: Vec<AnyElement> = Vec::new();
+        items.push(self.menu_item("New Project…", cx, |app, window, cx| {
+            app.open_new_project_modal(window, cx);
+        }));
+        items.push(self.menu_item("Open Project…", cx, |app, window, cx| {
+            app.open_open_project_modal(window, cx);
+        }));
+        items.push(self.menu_item("Reload Project", cx, |app, _window, cx| {
+            app.reload_project(cx);
+        }));
+        items.push(self.menu_item("New Graph…", cx, |app, window, cx| {
+            app.open_new_graph_modal(window, cx);
+        }));
+        items.push(self.menu_item("New Text File…", cx, |app, window, cx| {
+            app.open_new_text_file_modal(window, cx);
+        }));
+        items.push(self.menu_item("New Script Node…", cx, |app, window, cx| {
+            app.open_new_script_modal(window, cx);
+        }));
+        items.push(
+            self.menu_item("Start Agent Session…", cx, |app, window, cx| {
+                app.open_agent_modal(window, cx);
+            }),
+        );
+        items.push(self.menu_item("Agent Sessions…", cx, |app, window, cx| {
+            app.modal = Some(Modal::Sessions);
+            app.menu_open = false;
+            window.focus(&app.focus_handle, cx);
+            cx.notify();
+        }));
+        items.push(
+            div()
+                .mt_1()
+                .px_3()
+                .py_1()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("RECENT PROJECTS")
+                .into_any_element(),
+        );
+        if self.config.recent_projects.is_empty() {
+            items.push(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child("No recent projects")
+                    .into_any_element(),
+            );
+        } else {
+            for root in &self.config.recent_projects {
+                let root_copy = root.clone();
+                items.push(
+                    div()
+                        .id(format!("recent-{root}"))
+                        .flex()
+                        .flex_col()
+                        .px_3()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(0x263046)))
+                        .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                            app.menu_open = false;
+                            app.request_open_project(root_copy.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(TEXT))
+                                .child(project_display_name(root)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(rgb(MUTED))
+                                .whitespace_nowrap()
+                                .child(root.clone()),
+                        )
+                        .into_any_element(),
+                );
+            }
+            items.push(
+                div()
+                    .id("clear-recent-projects")
+                    .mt_1()
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .hover(|style| style.bg(rgb(0x263046)))
+                    .child("Clear Recent Projects")
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        app.config.clear_recent_projects();
+                        app.save_config_best_effort();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        div()
+            .id("file-menu")
+            .occlude()
+            .absolute()
+            .top(px(42.0))
+            .left(px(8.0))
+            .w(px(320.0))
+            .py_1()
+            .child(chamfer_surface(
+                Some(rgb(PANEL)),
+                Some((1.0, rgb(BORDER))),
+                6.0,
+            ))
+            .shadow_lg()
+            .children(items)
+            .into_any_element()
+    }
+
+    fn menu_item<F>(&self, label: &'static str, cx: &mut Context<Self>, f: F) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(format!("menu-{label}"))
+            .px_3()
+            .py_1()
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(rgb(TEXT))
+            .hover(|style| style.bg(rgb(0x263046)))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn context_menu_item<F>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .cursor_pointer()
+            .text_size(px(11.5))
+            .text_color(rgb(TEXT))
+            .hover(|style| style.bg(rgb(0x263046)))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(project) = self.project.as_ref() else {
+            return div()
+                .w(px(250.0))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(rgb(PANEL))
+                .border_r_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .h(px(34.0))
+                        .flex()
+                        .items_center()
+                        .px_3()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child("PROJECT"),
+                )
+                .child(
+                    div()
+                        .p_3()
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .child("No project open. Use File → Open Project or New Project."),
+                )
+                .into_any_element();
+        };
+        let active_path = self.active_tab().map(|tab| tab.path.clone());
+        let mut combined: Vec<(String, AnyElement)> = Vec::new();
+        for entry in &project.model.entries {
+            let hidden = project
+                .collapsed
+                .iter()
+                .any(|dir| entry.relative_path.starts_with(&format!("{dir}/")));
+            if hidden {
+                continue;
+            }
+            match entry.kind {
+                FileKind::Dir => {
+                    let is_collapsed = project.collapsed.contains(&entry.relative_path);
+                    let dir_path = entry.relative_path.clone();
+                    let depth = entry.relative_path.matches('/').count();
+                    combined.push((
+                        entry.relative_path.clone(),
+                        div()
+                            .id(format!("dir-{}", entry.relative_path))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .h(px(26.0))
+                            .pl(px(8.0 + depth as f32 * 12.0))
+                            .pr_3()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0x1d2331)))
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                if let Some(project) = app.project.as_mut() {
+                                    if !project.collapsed.remove(&dir_path) {
+                                        project.collapsed.insert(dir_path.clone());
+                                    }
+                                    project.selected_directory = dir_path.clone();
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(if is_collapsed { "▶" } else { "▼" }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(0xc9d2e3))
+                                    .child(entry.name.clone()),
+                            )
+                            .into_any_element(),
+                    ));
+                }
+                FileKind::File => {
+                    let active = active_path.as_deref() == Some(entry.relative_path.as_str());
+                    let path = entry.relative_path.clone();
+                    let path_for_open = entry.relative_path.clone();
+                    let path_for_menu = entry.relative_path.clone();
+                    let parent = parent_directory(&entry.relative_path);
+                    let depth = entry.relative_path.matches('/').count();
+                    let kind = if entry.name.ends_with(".excalidraw") {
+                        "graph"
+                    } else if entry.name.ends_with(".py") || entry.name.ends_with(".rs") {
+                        "script"
+                    } else if entry.name == ".saber" || entry.name.ends_with(".saber") {
+                        "catalog"
+                    } else if entry.name.ends_with(".vars") {
+                        "vars"
+                    } else if entry.name.ends_with(".signals") {
+                        "signals"
+                    } else if entry.name == ".tests" {
+                        "tests"
+                    } else {
+                        "file"
+                    };
+                    let menu_open = self.sidebar_file_menu.as_deref() == Some(path.as_str());
+                    let actions_open = menu_open;
+                    combined.push((
+                        entry.relative_path.clone(),
+                        div()
+                            .id(format!("file-{}", entry.relative_path))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(26.0))
+                            .pl(px(20.0 + depth as f32 * 12.0))
+                            .pr_2()
+                            .when(active, |row| row.bg(rgba(0x7c9cff22)))
+                            .border_l_2()
+                            .border_color(if active {
+                                rgb(ACCENT)
+                            } else {
+                                rgba(0x00000000)
+                            })
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(0x1d2331)))
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                app.open_file(&path_for_open, cx);
+                            }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(12.0))
+                                    .text_color(if active { rgb(TEXT) } else { rgb(0xb9c1d0) })
+                                    .child(entry.name.clone()),
+                            )
+                            .when(!parent.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .ml_2()
+                                        .text_size(px(9.0))
+                                        .text_color(rgb(MUTED))
+                                        .child(kind),
+                                )
+                            })
+                            .child({
+                                let menu_button_id = format!("file-menu-{}", entry.relative_path);
+                                let hovered = self.hovered_control.as_deref()
+                                    == Some(menu_button_id.as_str());
+                                div()
+                                    .id(menu_button_id.clone())
+                                    .ml_1()
+                                    .px_1()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        hovered.then(|| rgb(0x263046)),
+                                        None,
+                                        3.0,
+                                    ))
+                                    .on_hover(hover_listener(cx, menu_button_id))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(if hovered { TEXT } else { MUTED }))
+                                    .cursor_pointer()
+                                    .child(if menu_open { "▾" } else { "⋯" })
+                                    .on_click(cx.listener(
+                                        move |app, _: &gpui::ClickEvent, _window, cx| {
+                                            cx.stop_propagation();
+                                            app.sidebar_file_menu =
+                                                if app.sidebar_file_menu.as_deref()
+                                                    == Some(path_for_menu.as_str())
+                                                {
+                                                    None
+                                                } else {
+                                                    Some(path_for_menu.clone())
+                                                };
+                                            cx.notify();
+                                        },
+                                    ))
+                            })
+                            .into_any_element(),
+                    ));
+                    if actions_open {
+                        let rename_path = path.clone();
+                        let delete_path = path.clone();
+                        let open_path = path.clone();
+                        combined.push((
+                            format!("{}::actions", entry.relative_path),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .pl(px(24.0 + depth as f32 * 12.0))
+                                .pr_2()
+                                .pb_1()
+                                .child(self.small_button(
+                                    format!("file-rename-{}", entry.relative_path),
+                                    "Rename".into(),
+                                    false,
+                                    cx,
+                                    move |app, window, cx| {
+                                        app.open_rename_file_modal(&rename_path, window, cx);
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!("file-delete-{}", entry.relative_path),
+                                    "Delete".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.request_delete_file(&delete_path, cx);
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!("file-open-{}", entry.relative_path),
+                                    "Open".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.open_file(&open_path, cx);
+                                    },
+                                ))
+                                .into_any_element(),
+                        ));
+                    }
+                }
+            }
+        }
+        div()
+            .w(px(250.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .h(px(34.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "PROJECT · {}",
+                                project_display_name(&project.model.root)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} entries", project.model.entries.len())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(self.small_button(
+                        "sidebar-new-graph".into(),
+                        "+ Graph".into(),
+                        false,
+                        cx,
+                        |app, window, cx| app.open_new_graph_modal(window, cx),
+                    ))
+                    .child(self.small_button(
+                        "sidebar-new-text".into(),
+                        "+ Text".into(),
+                        false,
+                        cx,
+                        |app, window, cx| app.open_new_text_file_modal(window, cx),
+                    ))
+                    .child(self.small_button(
+                        "sidebar-new-script".into(),
+                        "+ Script".into(),
+                        false,
+                        cx,
+                        |app, window, cx| app.open_new_script_modal(window, cx),
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .children(combined.into_iter().map(|(_, row)| row)),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let active = self.active_tab == Some(index);
+            let path_for_select = tab.path.clone();
+            let path_for_close = tab.path.clone();
+            let dirty = tab.is_dirty();
+            let kind_label = if tab.is_graph() { "graph" } else { "text" };
+            let parent = parent_directory(&tab.path);
+            let label = basename(&tab.path);
+            let mut label_row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(9.0))
+                        .text_color(rgb(MUTED))
+                        .child(kind_label),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(if active { rgb(TEXT) } else { rgb(0xaeb8cb) })
+                        .child(label),
+                );
+            if !parent.is_empty() {
+                label_row = label_row.child(
+                    div()
+                        .text_size(px(9.0))
+                        .text_color(rgb(MUTED))
+                        .child(parent),
+                );
+            }
+            if dirty {
+                label_row = label_row.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(WARNING))
+                        .child("●"),
+                );
+            }
+            tabs.push(
+                div()
+                    .id(format!("tab-{index}"))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .when(active, |row| row.bg(rgb(CANVAS)))
+                    .border_t_2()
+                    .border_color(if active {
+                        rgb(ACCENT)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .border_r_1()
+                    .border_color(rgb(BORDER))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                        app.activate_tab(index, window, cx);
+                        let _ = &path_for_select;
+                    }))
+                    .child(label_row)
+                    .child({
+                        let close_button_id = format!("tab-close-{index}");
+                        let hovered =
+                            self.hovered_control.as_deref() == Some(close_button_id.as_str());
+                        div()
+                            .id(close_button_id.clone())
+                            .ml_1()
+                            .px_1()
+                            .relative()
+                            .child(chamfer_surface(hovered.then(|| rgb(0x2c3445)), None, 3.0))
+                            .on_hover(hover_listener(cx, close_button_id))
+                            .text_size(px(11.0))
+                            .text_color(rgb(if hovered { TEXT } else { MUTED }))
+                            .child("×")
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                app.request_close_tab(&path_for_close, cx);
+                            }))
+                    })
+                    .into_any_element(),
+            );
+        }
+        div()
+            .h(px(32.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .bg(rgb(BG))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .children(tabs)
+            .into_any_element()
+    }
+}

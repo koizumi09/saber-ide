@@ -359,9 +359,11 @@ mod tests {
     }
     #[test]
     fn normalizes_legacy_theme_values_and_modes() {
-        let mut config = AppConfig::default();
-        config.theme = "dark".into();
-        config.theme_mode = "LIGHT".into();
+        let mut config = AppConfig {
+            theme: "dark".into(),
+            theme_mode: "LIGHT".into(),
+            ..Default::default()
+        };
         config.normalize();
         assert_eq!(config.theme, "saber");
         assert_eq!(config.theme_mode, "light");

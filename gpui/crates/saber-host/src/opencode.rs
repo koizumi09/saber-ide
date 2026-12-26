@@ -207,10 +207,10 @@ fn run_opencode_api_with_timeout(
         args.push(OsString::from(data.to_string()));
     }
     let mut env_pairs: Vec<(String, String)> = Vec::new();
-    if let Some(password) = connection.password.as_deref() {
-        if !password.is_empty() {
-            env_pairs.push(("OPENCODE_PASSWORD".to_string(), password.to_string()));
-        }
+    if let Some(password) = connection.password.as_deref()
+        && !password.is_empty()
+    {
+        env_pairs.push(("OPENCODE_PASSWORD".to_string(), password.to_string()));
     }
     let output = run_process_with_timeout(&exe, &args, &env_pairs, timeout_secs)?;
     if output.timed_out {
@@ -553,7 +553,7 @@ else:
         assert!(has("edit", "scripts/add.saber", "allow"));
         assert!(has("edit", "scripts/.saber", "deny"));
         assert!(!has("edit", ".saber", "allow"));
-        assert!(has("shell", "*", "allow") == false);
+        assert!(!has("shell", "*", "allow"));
         assert!(has("read", "*", "allow"));
         assert!(has("read", "*.env", "ask"));
         assert!(has("external_directory", "*", "deny"));

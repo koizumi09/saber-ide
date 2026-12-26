@@ -28,7 +28,7 @@ fn add(
     });
 }
 
-pub fn count_pins<'a>(pins: &'a [CanvasPin], kind: PinKind, side: PinSide) -> Vec<&'a CanvasPin> {
+pub fn count_pins(pins: &[CanvasPin], kind: PinKind, side: PinSide) -> Vec<&CanvasPin> {
     pins.iter()
         .filter(|pin| pin.kind == kind && pin.side == side)
         .collect()
@@ -47,21 +47,20 @@ fn validate_pin_labels(
     side_label: &str,
 ) {
     if specs.len() == 1 {
-        if let Some(pin) = pins.first() {
-            if let Some(label) = pin.label.as_deref() {
-                if label != specs[0].name {
-                    add(
-                        diagnostics,
-                        Severity::Error,
-                        "data-label-mismatch",
-                        format!(
-                            "data {side_label} pin '{}' on node '{node_id}' is labeled '{label}' but expected '{}'",
-                            pin.id, specs[0].name
-                        ),
-                        Some(pin.id.clone()),
-                    );
-                }
-            }
+        if let Some(pin) = pins.first()
+            && let Some(label) = pin.label.as_deref()
+            && label != specs[0].name
+        {
+            add(
+                diagnostics,
+                Severity::Error,
+                "data-label-mismatch",
+                format!(
+                    "data {side_label} pin '{}' on node '{node_id}' is labeled '{label}' but expected '{}'",
+                    pin.id, specs[0].name
+                ),
+                Some(pin.id.clone()),
+            );
         }
         return;
     }
@@ -452,21 +451,20 @@ pub fn validate_canvas_graph(
                         )]);
                         if let Some(pin) =
                             count_pins(&node.pins, PinKind::Data, PinSide::Output).first()
+                            && pin.data_type.as_deref() != Some(variable.data_type.as_str())
                         {
-                            if pin.data_type.as_deref() != Some(variable.data_type.as_str()) {
-                                add(
-                                    &mut diagnostics,
-                                    Severity::Error,
-                                    "var-type-mismatch",
-                                    format!(
-                                        "var node '{}' output pin type '{}' does not match variable '{variable_name}' type '{}'",
-                                        node.id,
-                                        pin.data_type.as_deref().unwrap_or(""),
-                                        variable.data_type
-                                    ),
-                                    Some(pin.id.clone()),
-                                );
-                            }
+                            add(
+                                &mut diagnostics,
+                                Severity::Error,
+                                "var-type-mismatch",
+                                format!(
+                                    "var node '{}' output pin type '{}' does not match variable '{variable_name}' type '{}'",
+                                    node.id,
+                                    pin.data_type.as_deref().unwrap_or(""),
+                                    variable.data_type
+                                ),
+                                Some(pin.id.clone()),
+                            );
                         }
                     }
                     Some(variable) => {
@@ -475,39 +473,37 @@ pub fn validate_canvas_graph(
                         effective_output_specs = Some(vec![spec]);
                         if let Some(pin) =
                             count_pins(&node.pins, PinKind::Data, PinSide::Input).first()
+                            && pin.data_type.as_deref() != Some(variable.data_type.as_str())
                         {
-                            if pin.data_type.as_deref() != Some(variable.data_type.as_str()) {
-                                add(
-                                    &mut diagnostics,
-                                    Severity::Error,
-                                    "var-type-mismatch",
-                                    format!(
-                                        "var_set node '{}' input pin type '{}' does not match variable '{variable_name}' type '{}'",
-                                        node.id,
-                                        pin.data_type.as_deref().unwrap_or(""),
-                                        variable.data_type
-                                    ),
-                                    Some(pin.id.clone()),
-                                );
-                            }
+                            add(
+                                &mut diagnostics,
+                                Severity::Error,
+                                "var-type-mismatch",
+                                format!(
+                                    "var_set node '{}' input pin type '{}' does not match variable '{variable_name}' type '{}'",
+                                    node.id,
+                                    pin.data_type.as_deref().unwrap_or(""),
+                                    variable.data_type
+                                ),
+                                Some(pin.id.clone()),
+                            );
                         }
                         if let Some(pin) =
                             count_pins(&node.pins, PinKind::Data, PinSide::Output).first()
+                            && pin.data_type.as_deref() != Some(variable.data_type.as_str())
                         {
-                            if pin.data_type.as_deref() != Some(variable.data_type.as_str()) {
-                                add(
-                                    &mut diagnostics,
-                                    Severity::Error,
-                                    "var-type-mismatch",
-                                    format!(
-                                        "var_set node '{}' output pin type '{}' does not match variable '{variable_name}' type '{}'",
-                                        node.id,
-                                        pin.data_type.as_deref().unwrap_or(""),
-                                        variable.data_type
-                                    ),
-                                    Some(pin.id.clone()),
-                                );
-                            }
+                            add(
+                                &mut diagnostics,
+                                Severity::Error,
+                                "var-type-mismatch",
+                                format!(
+                                    "var_set node '{}' output pin type '{}' does not match variable '{variable_name}' type '{}'",
+                                    node.id,
+                                    pin.data_type.as_deref().unwrap_or(""),
+                                    variable.data_type
+                                ),
+                                Some(pin.id.clone()),
+                            );
                         }
                     }
                 }

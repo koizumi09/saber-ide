@@ -1,0 +1,1849 @@
+use super::*;
+
+impl SaberApp {
+    pub(crate) fn primary_button<F>(
+        &self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(format!("primary-{label}"))
+            .px_3()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(Some(rgb(ACCENT)), None, 5.0))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(rgb(0x0c0f15))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn secondary_button<F>(
+        &self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        div()
+            .id(format!("action-{label}"))
+            .px_3()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(PANEL_ALT)),
+                Some((1.0, rgb(BORDER))),
+                5.0,
+            ))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .text_color(rgb(TEXT))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn small_button<F>(
+        &self,
+        id: String,
+        label: String,
+        active: bool,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let fill = if hovered {
+            rgb(0x263046)
+        } else if active {
+            rgb(0x263452)
+        } else {
+            rgb(PANEL_ALT)
+        };
+        let border_color = if active { rgb(ACCENT) } else { rgb(BORDER) };
+        div()
+            .id(id.clone())
+            .px_2()
+            .py_0p5()
+            .relative()
+            .child(chamfer_surface(Some(fill), Some((1.0, border_color)), 4.0))
+            .on_hover(hover_listener(cx, id))
+            .cursor_pointer()
+            .text_size(px(10.0))
+            .text_color(if active { rgb(TEXT) } else { rgb(0xb9c1d0) })
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn inspector_field(
+        &self,
+        graph: &GraphState,
+        node_id: &str,
+        target: PropertyTarget,
+        value: &str,
+        placeholder: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editing = graph
+            .property_edit
+            .as_ref()
+            .filter(|edit| edit.node_id == node_id && edit.target == target);
+        let (display, color) = if let Some(edit) = editing {
+            let (before, after) = render_field_parts(&edit.field.value, edit.field.cursor);
+            (format!("{before}▌{after}"), TEXT)
+        } else if value.is_empty() {
+            (placeholder.to_string(), MUTED)
+        } else {
+            (value.to_string(), TEXT)
+        };
+        let field_id = format!("field-{node_id}-{target:?}");
+        let node_id_owned = node_id.to_string();
+        let value_owned = value.to_string();
+        let hovered = self.hovered_control.as_deref() == Some(field_id.as_str());
+        let border_color = if editing.is_some() || hovered {
+            rgb(ACCENT)
+        } else {
+            rgb(BORDER)
+        };
+        div()
+            .id(field_id.clone())
+            .flex_1()
+            .min_w(px(0.0))
+            .px_2()
+            .py_0p5()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(CANVAS)),
+                Some((1.0, border_color)),
+                4.0,
+            ))
+            .on_hover(hover_listener(cx, field_id))
+            .font_family("monospace")
+            .text_size(px(10.5))
+            .text_color(rgb(color))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .cursor(CursorStyle::IBeam)
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                app.begin_property_edit(
+                    node_id_owned.clone(),
+                    target.clone(),
+                    value_owned.clone(),
+                    cx,
+                );
+            }))
+            .child(display)
+            .into_any_element()
+    }
+
+    fn render_comment_inspector(
+        &self,
+        graph: &GraphState,
+        comment: &CanvasComment,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind_label = if comment.kind == "area" {
+            "Area comment"
+        } else {
+            "Note"
+        };
+        let current_stroke = comment_stroke_color(comment).to_ascii_lowercase();
+        let current_background = comment_background_color(comment).to_ascii_lowercase();
+        let comment_id = comment.id.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            div()
+                .text_size(px(15.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child(kind_label)
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED))
+                .child(comment.id.clone())
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_2()
+                .p_2()
+                .relative()
+                .child(chamfer_surface(
+                    Some(rgb(CANVAS)),
+                    Some((1.0, rgb(BORDER))),
+                    4.0,
+                ))
+                .text_size(px(11.0))
+                .text_color(rgb(TEXT))
+                .child(comment.text.clone())
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_2()
+                .flex()
+                .gap_2()
+                .child(
+                    self.small_button(
+                        format!("comment-edit-{}", comment.id),
+                        "Edit text".into(),
+                        graph
+                            .editing_comment
+                            .as_ref()
+                            .is_some_and(|edit| edit.id == comment.id),
+                        cx,
+                        move |app, _window, cx| {
+                            app.begin_comment_edit(&comment_id, cx);
+                        },
+                    ),
+                )
+                .child(self.small_button(
+                    format!("comment-delete-btn-{}", comment.id),
+                    "Delete".into(),
+                    false,
+                    cx,
+                    {
+                        let delete_id = comment.id.clone();
+                        move |app, _window, cx| {
+                            app.delete_comment(&delete_id, cx);
+                        }
+                    },
+                ))
+                .into_any_element(),
+        );
+
+        rows.push(
+            div()
+                .mt_3()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("STROKE COLOR")
+                .into_any_element(),
+        );
+        let mut stroke_swatches: Vec<AnyElement> = Vec::new();
+        for (name, value) in COMMENT_STROKE_COLORS {
+            let active = current_stroke == value.to_ascii_lowercase();
+            let value_owned = value.to_string();
+            let swatch_id = format!("stroke-swatch-{name}");
+            let hovered = self.hovered_control.as_deref() == Some(swatch_id.as_str());
+            stroke_swatches.push(
+                div()
+                    .id(swatch_id.clone())
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(parse_hex_rgb(value).unwrap_or(0x808080))),
+                        Some((
+                            if active { 2.0 } else { 1.0 },
+                            rgb(if active || hovered { ACCENT } else { BORDER }),
+                        )),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, swatch_id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        let value = value_owned.clone();
+                        app.update_selected_comment(
+                            move |comment| comment.stroke_color = Some(value),
+                            cx,
+                        );
+                    }))
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .mt_1()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .children(stroke_swatches)
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_1()
+                .text_size(px(9.5))
+                .text_color(rgb(MUTED))
+                .child(comment_stroke_color(comment))
+                .into_any_element(),
+        );
+
+        rows.push(
+            div()
+                .mt_3()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("BACKGROUND COLOR")
+                .into_any_element(),
+        );
+        let mut bg_swatches: Vec<AnyElement> = Vec::new();
+        for (name, value) in COMMENT_BACKGROUND_COLORS {
+            let active = current_background == value.to_ascii_lowercase();
+            let value_owned = value.to_string();
+            let transparent = *value == "transparent";
+            let swatch_id = format!("bg-swatch-{name}");
+            let hovered = self.hovered_control.as_deref() == Some(swatch_id.as_str());
+            let swatch_border = if active || hovered {
+                rgb(ACCENT)
+            } else if transparent {
+                rgb(MUTED)
+            } else {
+                rgb(BORDER)
+            };
+            bg_swatches.push(
+                div()
+                    .id(swatch_id.clone())
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(if transparent {
+                            rgb(PANEL_ALT)
+                        } else {
+                            rgb(parse_hex_rgb(value).unwrap_or(0x808080))
+                        }),
+                        Some((if active { 2.0 } else { 1.0 }, swatch_border)),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, swatch_id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        let value = value_owned.clone();
+                        app.update_selected_comment(
+                            move |comment| comment.background_color = Some(value),
+                            cx,
+                        );
+                    }))
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .mt_1()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .children(bg_swatches)
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_1()
+                .text_size(px(9.5))
+                .text_color(rgb(MUTED))
+                .child(comment_background_color(comment))
+                .into_any_element(),
+        );
+
+        if comment.kind == "area" {
+            let sticky = comment.stick_to_nodes;
+            rows.push(
+                div()
+                    .mt_3()
+                    .child(self.small_button(
+                        format!("comment-sticky-{}", comment.id),
+                        format!("Stick nodes: {}", if sticky { "on" } else { "off" }),
+                        sticky,
+                        cx,
+                        move |app, _window, cx| {
+                            app.update_selected_comment(
+                                move |comment| comment.stick_to_nodes = !comment.stick_to_nodes,
+                                cx,
+                            );
+                        },
+                    ))
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child("Dragging this area moves nodes whose centers are inside it."),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .mt_2()
+                .text_size(px(9.5))
+                .text_color(rgb(MUTED))
+                .child("Drag to move · double-click to edit text · Del removes")
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_1()
+                .text_size(px(9.5))
+                .text_color(rgb(MUTED))
+                .child(format!(
+                    "{} × {} at ({:.0}, {:.0})",
+                    comment.width, comment.height, comment.x, comment.y
+                ))
+                .into_any_element(),
+        );
+        let _ = graph;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_wire_inspector(
+        &self,
+        graph: &GraphState,
+        wire: &saber_core::canvas::CanvasWire,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let source_label = graph
+            .graph
+            .node(&wire.source_node_id)
+            .map(|node| {
+                let pin_label = node
+                    .pins
+                    .iter()
+                    .find(|pin| pin.id == wire.source_pin_id)
+                    .and_then(|pin| pin.label.clone())
+                    .unwrap_or_else(|| wire.source_pin_id.clone());
+                format!("{} · {}", node.title, pin_label)
+            })
+            .unwrap_or_else(|| wire.source_node_id.clone());
+        let target_label = graph
+            .graph
+            .node(&wire.target_node_id)
+            .map(|node| {
+                let pin_label = node
+                    .pins
+                    .iter()
+                    .find(|pin| pin.id == wire.target_pin_id)
+                    .and_then(|pin| pin.label.clone())
+                    .unwrap_or_else(|| wire.target_pin_id.clone());
+                format!("{} · {}", node.title, pin_label)
+            })
+            .unwrap_or_else(|| wire.target_node_id.clone());
+        let kind = match wire.kind {
+            PinKind::Exec => "exec",
+            PinKind::Data => "data",
+        };
+        let data_type = wire.data_type.clone().unwrap_or_else(|| "any".into());
+        let waypoint_count = wire.waypoints.len();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            div()
+                .text_size(px(15.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child("Wire")
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(format!("{} · {} · {}", wire.id, kind, data_type))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_2()
+                .text_size(px(11.0))
+                .text_color(rgb(0xc4ccda))
+                .child(format!("{source_label} → {target_label}"))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_2()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("STYLE")
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_1()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .child(self.small_button(
+                    format!("wire-style-straight-{}", wire.id),
+                    "Straight".into(),
+                    wire.style == WireStyle::Straight,
+                    cx,
+                    |app, _window, cx| app.set_selected_wire_style(WireStyle::Straight, cx),
+                ))
+                .child(self.small_button(
+                    format!("wire-style-curved-{}", wire.id),
+                    "Curved".into(),
+                    wire.style == WireStyle::Curved,
+                    cx,
+                    |app, _window, cx| app.set_selected_wire_style(WireStyle::Curved, cx),
+                ))
+                .child(self.small_button(
+                    format!("wire-style-orthogonal-{}", wire.id),
+                    "Orthogonal".into(),
+                    wire.style == WireStyle::Orthogonal,
+                    cx,
+                    |app, _window, cx| app.set_selected_wire_style(WireStyle::Orthogonal, cx),
+                ))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_3()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child(format!("WAYPOINTS ({waypoint_count})"))
+                        .into_any_element(),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(rgb(MUTED))
+                        .child("Double-click a wire to add a waypoint; drag handles to move; double-click a handle to remove.")
+                        .into_any_element(),
+                )
+                .child(self.small_button(
+                    format!("wire-clear-waypoints-{}", wire.id),
+                    "Clear waypoints".into(),
+                    waypoint_count > 0,
+                    cx,
+                    |app, _window, cx| app.clear_selected_wire_waypoints(cx),
+                ))
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .mt_3()
+                .child(self.small_button(
+                    format!("wire-delete-{}", wire.id),
+                    "Delete wire".into(),
+                    false,
+                    cx,
+                    |app, _window, cx| app.delete_selected_wire(cx),
+                ))
+                .into_any_element(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let graph = self.active_graph();
+        let selected_wire = graph.and_then(|graph| {
+            graph.selected_wire.as_deref().and_then(|id| {
+                graph
+                    .graph
+                    .wires
+                    .iter()
+                    .find(|wire| wire.id == id)
+                    .map(|wire| (graph, wire))
+            })
+        });
+        let content = if let Some((graph, comment)) = graph.and_then(|graph| {
+            graph.selected_comment.as_deref().and_then(|id| {
+                graph
+                    .graph
+                    .comments
+                    .iter()
+                    .find(|comment| comment.id == id)
+                    .map(|comment| (graph, comment))
+            })
+        }) {
+            self.render_comment_inspector(graph, comment, cx)
+        } else if let Some((graph, wire)) = selected_wire {
+            self.render_wire_inspector(graph, wire, cx)
+        } else {
+            match graph.and_then(|graph| {
+                graph
+                    .selected_node
+                    .as_deref()
+                    .and_then(|id| graph.graph.node(id).map(|node| (graph, node)))
+            }) {
+                Some((graph, node)) => {
+                    let kind = match node.kind {
+                        CanvasNodeKind::Script => "script",
+                        CanvasNodeKind::Graph => "graph",
+                        CanvasNodeKind::Builtin => "builtin",
+                        CanvasNodeKind::Unresolved => "unresolved",
+                    };
+                    let node_id = node.id.clone();
+                    let mut rows: Vec<AnyElement> = Vec::new();
+                    rows.push(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child(node.title.clone())
+                            .into_any_element(),
+                    );
+                    rows.push(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} · {}", node.id, kind))
+                            .into_any_element(),
+                    );
+                    if let Some(definition) = im_node_definition(node) {
+                        if let Some(script) = definition.0.clone() {
+                            let script_path = script.clone();
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .child(self.small_button(
+                                        format!("node-open-script-{node_id}"),
+                                        "Open Script in New Tab".into(),
+                                        false,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            app.open_file(&script_path, cx);
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        if let Some(graph_path) = definition.1.clone() {
+                            let graph_for_in_place = graph_path.clone();
+                            let node_id_for_place = node_id.clone();
+                            let title_for_place = node.title.clone();
+                            let graph_for_tab = graph_path.clone();
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(self.small_button(
+                                        format!("node-edit-graph-{node_id}"),
+                                        "Edit Graph In Place".into(),
+                                        true,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            app.open_graph_in_place(
+                                                graph_for_in_place.clone(),
+                                                Some(node_id_for_place.clone()),
+                                                Some(title_for_place.clone()),
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .child(self.small_button(
+                                        format!("node-open-graph-{node_id}"),
+                                        "Open Graph in New Tab".into(),
+                                        false,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            if let Some(resolved) =
+                                                app.resolve_graph_path(&graph_for_tab)
+                                            {
+                                                app.open_file(&resolved, cx);
+                                            } else {
+                                                app.status = format!(
+                                                    "Graph file '{}' is not in the project",
+                                                    graph_for_tab
+                                                );
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+
+                    if node.kind == CanvasNodeKind::Script {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("DESCRIPTION")
+                                .into_any_element(),
+                        );
+                        let doc_state = node
+                            .definition
+                            .as_ref()
+                            .and_then(docstring_key)
+                            .and_then(|key| graph.docstrings.get(&key));
+                        let (doc_text, doc_color) = match doc_state {
+                            Some(DocstringState::Loading) => ("Loading docstring…", MUTED),
+                            Some(DocstringState::Loaded(Some(text))) => (text.as_str(), 0xc4ccda),
+                            Some(DocstringState::Loaded(None)) | None => ("No docstring.", MUTED),
+                        };
+                        rows.push(
+                            div()
+                                .mt_0p5()
+                                .text_size(px(11.0))
+                                .text_color(rgb(doc_color))
+                                .child(doc_text.to_string())
+                                .into_any_element(),
+                        );
+                    }
+
+                    if node.title == "literal" {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("VALUE")
+                                .into_any_element(),
+                        );
+                        let value = node.literal_value.clone().unwrap_or_default();
+                        rows.push(
+                            div()
+                                .mt_1()
+                                .flex()
+                                .child(self.inspector_field(
+                                    graph,
+                                    &node_id,
+                                    PropertyTarget::LiteralValue,
+                                    &value,
+                                    "value…",
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+
+                    if node.title == "emit" || node.title == "listen" {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("EVENT")
+                                .into_any_element(),
+                        );
+                        if !graph.signals.is_empty() {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Signal")
+                                    .into_any_element(),
+                            );
+                            let mut signal_rows: Vec<AnyElement> = Vec::new();
+                            signal_rows.push(self.small_button(
+                                format!("signal-legacy-{node_id}"),
+                                "— legacy event name —".into(),
+                                node.signal_id.is_none(),
+                                cx,
+                                {
+                                    let node_id = node_id.clone();
+                                    move |app, _window, cx| {
+                                        app.set_node_event_signal(&node_id, None, cx);
+                                    }
+                                },
+                            ));
+                            for signal in &graph.signals {
+                                let active = node.signal_id.as_deref() == Some(signal.id.as_str());
+                                let label = format!(
+                                    "{} ({} output{})",
+                                    signal.name,
+                                    signal.outputs.len(),
+                                    if signal.outputs.len() == 1 { "" } else { "s" }
+                                );
+                                let signal_id = signal.id.clone();
+                                let node_id = node_id.clone();
+                                signal_rows.push(self.small_button(
+                                    format!("signal-{}-{node_id}", signal.id),
+                                    label,
+                                    active,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.set_node_event_signal(
+                                            &node_id,
+                                            Some(signal_id.clone()),
+                                            cx,
+                                        );
+                                    },
+                                ));
+                            }
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(signal_rows)
+                                    .into_any_element(),
+                            );
+                        }
+                        if node.signal_id.is_none() {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Legacy event name")
+                                    .into_any_element(),
+                            );
+                            let event_name = node.event_name.clone().unwrap_or_default();
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .child(self.inspector_field(
+                                        graph,
+                                        &node_id,
+                                        PropertyTarget::EventName,
+                                        &event_name,
+                                        "event_name",
+                                        cx,
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        if node.title == "emit" {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Listener dispatch")
+                                    .into_any_element(),
+                            );
+                            let current_mode = node.event_mode.unwrap_or(EventMode::Sequence);
+                            let node_a = node_id.clone();
+                            let node_b = node_id.clone();
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .gap_1()
+                                    .child(self.small_button(
+                                        format!("event-mode-seq-{node_id}"),
+                                        "Sequential".into(),
+                                        current_mode == EventMode::Sequence,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            app.set_node_event_mode(
+                                                &node_a,
+                                                EventMode::Sequence,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .child(self.small_button(
+                                        format!("event-mode-par-{node_id}"),
+                                        "Parallel".into(),
+                                        current_mode == EventMode::Parallel,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            app.set_node_event_mode(
+                                                &node_b,
+                                                EventMode::Parallel,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        rows.push(
+                            div()
+                                .mt_1()
+                                .child(self.small_button(
+                                    format!("open-signals-inspector-{node_id}"),
+                                    format!("Edit .signals ({})", graph.signals.len()),
+                                    false,
+                                    cx,
+                                    |app, _window, cx| app.open_sidecar(".signals", cx),
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+
+                    if node.title == "var" || node.title == "var_set" {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("GRAPH VARIABLE")
+                                .into_any_element(),
+                        );
+                        if graph.variables.is_empty() {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child("No variables declared in the .vars sidecar yet.")
+                                    .into_any_element(),
+                            );
+                        } else {
+                            let mut variable_rows: Vec<AnyElement> = Vec::new();
+                            variable_rows.push(
+                                self.small_button(
+                                    format!("variable-none-{node_id}"),
+                                    "— select variable —".into(),
+                                    node.variable_name
+                                        .as_deref()
+                                        .is_none_or(|name| name.trim().is_empty()),
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        move |app, _window, cx| {
+                                            app.set_node_variable_name(&node_id, String::new(), cx);
+                                        }
+                                    },
+                                ),
+                            );
+                            for variable in &graph.variables {
+                                let label = if variable.kind.as_deref() == Some("queue") {
+                                    format!(
+                                        "{} (queue, cap {})",
+                                        variable.name,
+                                        variable.capacity.unwrap_or(64)
+                                    )
+                                } else if variable.language.as_deref() == Some("python") {
+                                    format!("{} (python, {})", variable.name, variable.data_type)
+                                } else if variable.language.as_deref() == Some("rust") {
+                                    format!(
+                                        "{} (rust, {} → {})",
+                                        variable.name,
+                                        variable.declared_type.as_deref().unwrap_or("-"),
+                                        variable.data_type
+                                    )
+                                } else {
+                                    format!("{} ({})", variable.name, variable.data_type)
+                                };
+                                let active =
+                                    node.variable_name.as_deref() == Some(variable.name.as_str());
+                                let variable_name = variable.name.clone();
+                                let node_id_owned = node_id.clone();
+                                variable_rows.push(self.small_button(
+                                    format!("variable-{}-{node_id}", variable.name),
+                                    label,
+                                    active,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.set_node_variable_name(
+                                            &node_id_owned,
+                                            variable_name.clone(),
+                                            cx,
+                                        );
+                                    },
+                                ));
+                            }
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(variable_rows)
+                                    .into_any_element(),
+                            );
+                        }
+                        rows.push(
+                            div()
+                                .mt_1()
+                                .child(self.small_button(
+                                    format!("open-vars-inspector-{node_id}"),
+                                    format!("Edit .vars ({})", graph.variables.len()),
+                                    false,
+                                    cx,
+                                    |app, _window, cx| app.open_sidecar(".vars", cx),
+                                ))
+                                .into_any_element(),
+                        );
+                        if node.title == "var_set" {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Sets the selected value variable when this exec node runs.")
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+
+                    let is_start = node.title == "start";
+                    let is_return = node.title == "return";
+                    let is_break_tuple = node.title == "break_tuple";
+                    if is_start || is_return {
+                        let heading = if is_start {
+                            "GRAPH INPUTS"
+                        } else {
+                            "GRAPH OUTPUTS"
+                        };
+                        let pins: Vec<&CanvasPin> = node
+                            .pins
+                            .iter()
+                            .filter(|pin| {
+                                pin.kind == PinKind::Data
+                                    && ((is_start && pin.side == PinSide::Output)
+                                        || (is_return && pin.side == PinSide::Input))
+                            })
+                            .collect();
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child(heading),
+                                )
+                                .child(self.small_button(
+                                    format!("add-graph-pin-{node_id}"),
+                                    if is_start { "+ Input" } else { "+ Output" }.into(),
+                                    false,
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        let title = node.title.clone();
+                                        move |app, _window, cx| {
+                                            app.add_graph_io_pin(&node_id, &title, cx);
+                                        }
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                        if pins.is_empty() {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(if is_start {
+                                        "No graph inputs declared. Add a pin to create an input."
+                                    } else {
+                                        "No graph outputs declared. Add a pin to return a value."
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
+                        for pin in pins {
+                            let name_target = if is_start {
+                                PropertyTarget::StartPinName(pin.id.clone())
+                            } else {
+                                PropertyTarget::ReturnPinName(pin.id.clone())
+                            };
+                            let type_target = if is_start {
+                                PropertyTarget::StartPinType(pin.id.clone())
+                            } else {
+                                PropertyTarget::ReturnPinType(pin.id.clone())
+                            };
+                            let pin_name = pin.label.clone().unwrap_or_default();
+                            let pin_type = pin.data_type.clone().unwrap_or_default();
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(self.inspector_field(
+                                        graph,
+                                        &node_id,
+                                        name_target,
+                                        &pin_name,
+                                        "name",
+                                        cx,
+                                    ))
+                                    .child(div().w(px(66.0)).flex().child(self.inspector_field(
+                                        graph,
+                                        &node_id,
+                                        type_target,
+                                        &pin_type,
+                                        "type",
+                                        cx,
+                                    )))
+                                    .child(self.small_button(
+                                        format!("remove-graph-pin-{}", pin.id),
+                                        "×".into(),
+                                        false,
+                                        cx,
+                                        {
+                                            let node_id = node_id.clone();
+                                            let pin_id = pin.id.clone();
+                                            move |app, _window, cx| {
+                                                app.remove_graph_io_pin(&node_id, &pin_id, cx);
+                                            }
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+
+                    if is_break_tuple {
+                        let pins: Vec<&CanvasPin> = node
+                            .pins
+                            .iter()
+                            .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Output)
+                            .collect();
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("TUPLE OUTPUTS"),
+                                )
+                                .child(self.small_button(
+                                    format!("add-break-output-{node_id}"),
+                                    "+ Output".into(),
+                                    false,
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        move |app, _window, cx| {
+                                            app.add_node_break_output(&node_id, cx);
+                                        }
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                        for pin in &pins {
+                            let label = pin.label.clone().unwrap_or_default();
+                            let can_remove = pins.len() > 1;
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(self.inspector_field(
+                                        graph,
+                                        &node_id,
+                                        PropertyTarget::BreakPinLabel(pin.id.clone()),
+                                        &label,
+                                        "label",
+                                        cx,
+                                    ))
+                                    .when(can_remove, |row| {
+                                        let node_id = node_id.clone();
+                                        let pin_id = pin.id.clone();
+                                        row.child(self.small_button(
+                                            format!("remove-break-output-{}", pin.id),
+                                            "×".into(),
+                                            false,
+                                            cx,
+                                            move |app, _window, cx| {
+                                                app.remove_node_break_output(&node_id, &pin_id, cx);
+                                            },
+                                        ))
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+
+                    if let Some(side) = dynamic_exec_side_for_builtin(&node.title) {
+                        let pins: Vec<&CanvasPin> = node
+                            .pins
+                            .iter()
+                            .filter(|pin| pin.kind == PinKind::Exec && pin.side == side)
+                            .collect();
+                        let side_label = match side {
+                            PinSide::Input => "EXEC INPUTS",
+                            PinSide::Output => "EXEC OUTPUTS",
+                        };
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child(side_label),
+                                )
+                                .child(self.small_button(
+                                    format!("add-exec-pin-{node_id}"),
+                                    format!("+ {:?}", side),
+                                    false,
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        move |app, _window, cx| {
+                                            app.add_node_exec_pin(&node_id, side, cx);
+                                        }
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                        for pin in &pins {
+                            let can_remove = pins.len() > MIN_VARIABLE_EXEC_PINS;
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(0xc4ccda))
+                                            .child(format!("Pin {}", pin.ordinal + 1)),
+                                    )
+                                    .when(can_remove, |row| {
+                                        let node_id = node_id.clone();
+                                        let pin_id = pin.id.clone();
+                                        row.child(self.small_button(
+                                            format!("remove-exec-pin-{}", pin.id),
+                                            "×".into(),
+                                            false,
+                                            cx,
+                                            move |app, _window, cx| {
+                                                app.remove_node_exec_pin(&node_id, &pin_id, cx);
+                                            },
+                                        ))
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
+                        if pins.len() >= MAX_VARIABLE_EXEC_PINS {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(WARNING))
+                                    .child(format!(
+                                        "Maximum {MAX_VARIABLE_EXEC_PINS} exec pins reached"
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+
+                    let is_callable = node.definition.as_ref().is_some_and(|definition| {
+                        definition.kind != saber_core::model::NodeKind::Builtin
+                    }) && node.kind != CanvasNodeKind::Builtin;
+                    if is_callable {
+                        let expose = node.expose_reference.unwrap_or(false);
+                        let frozen = node.callable_frozen.unwrap_or(true);
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("CALLABLE")
+                                .into_any_element(),
+                        );
+                        rows.push(
+                            div()
+                                .mt_1()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(self.small_button(
+                                    format!("callable-ref-{node_id}"),
+                                    format!(
+                                        "Expose callable reference: {}",
+                                        if expose { "on" } else { "off" }
+                                    ),
+                                    expose,
+                                    cx,
+                                    {
+                                        let node_id = node_id.clone();
+                                        move |app, _window, cx| {
+                                            app.toggle_node_callable_reference(
+                                                &node_id, !expose, cx,
+                                            );
+                                        }
+                                    },
+                                ))
+                                .when(expose, |column| {
+                                    column.child(self.small_button(
+                                        format!("callable-frozen-{node_id}"),
+                                        format!(
+                                            "Frozen inputs: {}",
+                                            if frozen { "on" } else { "off" }
+                                        ),
+                                        frozen,
+                                        cx,
+                                        {
+                                            let node_id = node_id.clone();
+                                            move |app, _window, cx| {
+                                                app.toggle_node_callable_frozen(
+                                                    &node_id, !frozen, cx,
+                                                );
+                                            }
+                                        },
+                                    ))
+                                })
+                                .into_any_element(),
+                        );
+                    }
+
+                    rows.push(
+                        div()
+                            .mt_2()
+                            .text_size(px(10.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("PINS")
+                            .into_any_element(),
+                    );
+                    for pin in &node.pins {
+                        let side = match pin.side {
+                            PinSide::Input => "in",
+                            PinSide::Output => "out",
+                        };
+                        let kind = match pin.kind {
+                            PinKind::Exec => "exec",
+                            PinKind::Data => "data",
+                        };
+                        let label = pin.label.clone().unwrap_or_else(|| kind.into());
+                        let data_type = pin
+                            .data_type
+                            .as_ref()
+                            .map(|ty| format!(" : {ty}"))
+                            .unwrap_or_default();
+                        rows.push(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .py_0p5()
+                                .text_size(px(11.0))
+                                .text_color(rgb(0xc4ccda))
+                                .child(format!("{side}  {label}{data_type}"))
+                                .child(div().text_size(px(9.0)).text_color(rgb(MUTED)).child(kind))
+                                .into_any_element(),
+                        );
+                    }
+                    if node.kind == CanvasNodeKind::Script
+                        && let Some(definition) = node.definition.as_ref()
+                    {
+                        let test_key = node_test_key(definition);
+                        let running = test_key.as_ref().is_some_and(|key| {
+                            matches!(
+                                self.node_test_runs.get(key),
+                                Some(NodeTestRunState::Running)
+                            )
+                        });
+                        let tests_path = definition
+                            .catalog_path
+                            .as_deref()
+                            .map(tests_path_for_catalog);
+                        let suite = self
+                            .project
+                            .as_ref()
+                            .and_then(|project| find_test_suite(&project.model, definition));
+                        let case_count = suite.map(|suite| suite.cases.len()).unwrap_or(0);
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child(format!("TESTS · {}", case_count))
+                                .into_any_element(),
+                        );
+                        rows.push(
+                            div()
+                                .mt_0p5()
+                                .text_size(px(9.5))
+                                .text_color(rgb(MUTED))
+                                .child(
+                                    tests_path
+                                        .clone()
+                                        .unwrap_or_else(|| "no catalog file".into()),
+                                )
+                                .into_any_element(),
+                        );
+                        let mut test_buttons = div().mt_1().flex().gap_1();
+                        test_buttons = test_buttons.child(self.small_button(
+                            format!("run-node-tests-{node_id}"),
+                            if running {
+                                "Running tests…".into()
+                            } else {
+                                "Run tests".into()
+                            },
+                            running,
+                            cx,
+                            {
+                                let node_id = node_id.clone();
+                                move |app, _window, cx| {
+                                    app.start_node_tests(&node_id, cx);
+                                }
+                            },
+                        ));
+                        if tests_path.is_some() {
+                            test_buttons = test_buttons.child(self.small_button(
+                                format!("open-node-tests-{node_id}"),
+                                "Open tests".into(),
+                                false,
+                                cx,
+                                {
+                                    let node_id = node_id.clone();
+                                    move |app, _window, cx| {
+                                        app.open_tests_for_node(&node_id, cx);
+                                    }
+                                },
+                            ));
+                            test_buttons = test_buttons.child(self.small_button(
+                                format!("add-test-case-{node_id}"),
+                                "+ Add case".into(),
+                                false,
+                                cx,
+                                {
+                                    let node_id = node_id.clone();
+                                    move |app, _window, cx| {
+                                        app.add_test_case_for_node(&node_id, cx);
+                                    }
+                                },
+                            ));
+                        }
+                        rows.push(test_buttons.into_any_element());
+                        if let Some(suite) = suite {
+                            for issue in &suite.issues {
+                                rows.push(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(ERROR))
+                                        .child(format!("{}: {}", issue.code, issue.message))
+                                        .into_any_element(),
+                                );
+                            }
+                            for (index, case) in suite.cases.iter().enumerate() {
+                                let summary = summarize_test_case(case);
+                                let node_id_owned = node_id.clone();
+                                rows.push(
+                                    div()
+                                        .mt_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(10.0))
+                                                .text_color(rgb(0xc4ccda))
+                                                .child(summary)
+                                                .into_any_element(),
+                                        )
+                                        .child(self.small_button(
+                                            format!("delete-test-case-{node_id}-{index}"),
+                                            "×".into(),
+                                            false,
+                                            cx,
+                                            move |app, _window, cx| {
+                                                app.delete_test_case_for_node(
+                                                    &node_id_owned,
+                                                    index,
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                        .into_any_element(),
+                                );
+                            }
+                        } else if tests_path.is_some() {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child("No cases indexed yet for this node.")
+                                    .into_any_element(),
+                            );
+                        }
+                        if let Some(key) = test_key {
+                            match self.node_test_runs.get(&key) {
+                                Some(NodeTestRunState::Running) => rows.push(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("Running node tests…")
+                                        .into_any_element(),
+                                ),
+                                Some(NodeTestRunState::Done(Ok(result))) => {
+                                    let color = if result.ok { OK } else { ERROR };
+                                    rows.push(
+                                        div()
+                                            .mt_1()
+                                            .text_size(px(10.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(color))
+                                            .child(format!(
+                                                "{} · {:.0} ms",
+                                                if result.ok { "passed" } else { "failed" },
+                                                result.duration_ms
+                                            ))
+                                            .into_any_element(),
+                                    );
+                                    if let Some(report) = &result.report {
+                                        if let Some(errors) =
+                                            report.get("errors").and_then(|value| value.as_array())
+                                        {
+                                            for error in errors {
+                                                let text = error
+                                                    .as_str()
+                                                    .map(str::to_string)
+                                                    .or_else(|| {
+                                                        error
+                                                            .get("message")
+                                                            .and_then(|value| value.as_str())
+                                                            .map(str::to_string)
+                                                    })
+                                                    .unwrap_or_else(|| error.to_string());
+                                                rows.push(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(rgb(ERROR))
+                                                        .child(text)
+                                                        .into_any_element(),
+                                                );
+                                            }
+                                        }
+                                        if let Some(nodes) =
+                                            report.get("nodes").and_then(|value| value.as_array())
+                                        {
+                                            for suite in nodes {
+                                                let node_name = suite
+                                                    .get("node")
+                                                    .and_then(|value| value.as_str())
+                                                    .unwrap_or("?");
+                                                let status = suite
+                                                    .get("status")
+                                                    .and_then(|value| value.as_str())
+                                                    .unwrap_or("?");
+                                                let color =
+                                                    if status == "passed" { OK } else { ERROR };
+                                                rows.push(
+                                                    div()
+                                                        .mt_0p5()
+                                                        .text_size(px(10.0))
+                                                        .text_color(rgb(color))
+                                                        .child(format!("{node_name}: {status}"))
+                                                        .into_any_element(),
+                                                );
+                                                if let Some(cases) = suite
+                                                    .get("cases")
+                                                    .and_then(|value| value.as_array())
+                                                {
+                                                    for test_case in cases {
+                                                        let name = test_case
+                                                            .get("name")
+                                                            .and_then(|value| value.as_str())
+                                                            .unwrap_or("?");
+                                                        let case_status = test_case
+                                                            .get("status")
+                                                            .and_then(|value| value.as_str())
+                                                            .unwrap_or("?");
+                                                        let mark = if case_status == "passed" {
+                                                            "✓"
+                                                        } else {
+                                                            "✗"
+                                                        };
+                                                        let message = test_case
+                                                            .get("message")
+                                                            .and_then(|value| value.as_str())
+                                                            .filter(|text| !text.is_empty())
+                                                            .map(|text| format!(" — {text}"))
+                                                            .unwrap_or_default();
+                                                        rows.push(
+                                                            div()
+                                                                .text_size(px(9.5))
+                                                                .text_color(rgb(
+                                                                    if case_status == "passed" {
+                                                                        MUTED
+                                                                    } else {
+                                                                        ERROR
+                                                                    },
+                                                                ))
+                                                                .child(format!(
+                                                                    "{mark} {name}{message}"
+                                                                ))
+                                                                .into_any_element(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(NodeTestRunState::Done(Err(error))) => rows.push(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(ERROR))
+                                        .child(format!("Node tests error: {error}"))
+                                        .into_any_element(),
+                                ),
+                                None => {}
+                            }
+                        }
+                    }
+                    let node_diagnostics: Vec<&CanvasDiagnostic> = graph
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| {
+                            diagnostic.element_id.as_deref() == Some(node.id.as_str())
+                                || node.pins.iter().any(|pin| {
+                                    diagnostic.element_id.as_deref() == Some(pin.id.as_str())
+                                })
+                        })
+                        .collect();
+                    if !node_diagnostics.is_empty() {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("DIAGNOSTICS")
+                                .into_any_element(),
+                        );
+                        for diagnostic in node_diagnostics {
+                            let color = match diagnostic.severity {
+                                Severity::Error => ERROR,
+                                Severity::Warning => WARNING,
+                            };
+                            rows.push(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(color))
+                                    .child(diagnostic.message.clone())
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    rows.push(
+                        div()
+                            .mt_3()
+                            .child(self.secondary_button(
+                                "Agent session…",
+                                cx,
+                                |app, window, cx| {
+                                    app.open_agent_modal(window, cx);
+                                },
+                            ))
+                            .into_any_element(),
+                    );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(rows)
+                        .into_any_element()
+                }
+                None => {
+                    if let Some(graph) = graph {
+                        let file_name = basename(&graph.path);
+                        let counts = (
+                            graph.graph.nodes.len(),
+                            graph.graph.wires.len(),
+                            graph.diagnostics.len(),
+                        );
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(TEXT))
+                                    .child(file_name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!(
+                                        "{} nodes · {} wires · {} diagnostics",
+                                        counts.0, counts.1, counts.2
+                                    )),
+                            )
+                            .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child(
+                                "Select a node or comment on the canvas to inspect and edit it.",
+                            ))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child("No graph active.")
+                            .into_any_element()
+                    }
+                }
+            }
+        };
+
+        div()
+            .w(px(250.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .h(px(34.0))
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("INSPECTOR"),
+            )
+            .child(
+                div()
+                    .id("inspector-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .p_3()
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_diagnostics_panel(&self, graph: &GraphState) -> AnyElement {
+        let rows: Vec<AnyElement> = graph
+            .diagnostics
+            .iter()
+            .take(14)
+            .map(|diagnostic| {
+                let color = match diagnostic.severity {
+                    Severity::Error => ERROR,
+                    Severity::Warning => WARNING,
+                };
+                let label = match diagnostic.severity {
+                    Severity::Error => "ERROR",
+                    Severity::Warning => "WARN",
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(20.0))
+                    .child(
+                        div()
+                            .w(px(46.0))
+                            .text_size(px(9.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(color))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(diagnostic.code.clone()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0xc4ccda))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(diagnostic.message.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .h(px(154.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .h(px(24.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(format!("DIAGNOSTICS · {}", graph.diagnostics.len()))
+                    .child("click status bar to hide"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}

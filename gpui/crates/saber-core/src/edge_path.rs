@@ -40,13 +40,12 @@ fn simplify_orthogonal_path(points: &[Vec2]) -> Vec<Vec2> {
             let b = result[result.len() - 1];
             let same_x = nearly_equal(a.x, b.x) && nearly_equal(b.x, point.x);
             let same_y = nearly_equal(a.y, b.y) && nearly_equal(b.y, point.y);
-            if same_x && (b.y - a.y) * (point.y - b.y) >= 0.0 {
-                result.pop();
-            } else if same_y && (b.x - a.x) * (point.x - b.x) >= 0.0 {
-                result.pop();
-            } else {
+            let continues_straight = (same_x && (b.y - a.y) * (point.y - b.y) >= 0.0)
+                || (same_y && (b.x - a.x) * (point.x - b.x) >= 0.0);
+            if !continues_straight {
                 break;
             }
+            result.pop();
         }
         result.push(point);
     }
@@ -250,7 +249,7 @@ pub fn elbow_path(route: &[Vec2], radius: f32) -> Option<ElbowPath> {
         }
     }
     let mut segments = Vec::with_capacity(subpoints.len() / 3 + 2);
-    for chunk in subpoints.chunks_exact(3) {
+    for chunk in subpoints.as_chunks::<3>().0 {
         segments.push(ElbowSegment::Line(chunk[0]));
         segments.push(ElbowSegment::Quad {
             control: chunk[1],

@@ -1,7 +1,8 @@
 //! PTY terminal dock: session tabs, vt100 screen rendering, focus/key routing,
 //! and Run-in-terminal integration.
 
-use crate::{SaberApp, chamfer_surface, hover_listener};
+use crate::SaberApp;
+use crate::widgets::{chamfer_surface, hover_listener};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, CursorStyle, FontStyle, FontWeight, HighlightStyle, Hsla,
@@ -583,14 +584,14 @@ pub fn encode_terminal_key(
         }
     }
 
-    if let Some(text) = key_char {
-        if !text.is_empty() {
-            return Some(if alt {
-                format!("\x1b{text}")
-            } else {
-                text.to_string()
-            });
-        }
+    if let Some(text) = key_char
+        && !text.is_empty()
+    {
+        return Some(if alt {
+            format!("\x1b{text}")
+        } else {
+            text.to_string()
+        });
     }
     if !ctrl && lower == "space" {
         return Some(if alt { "\x1b " } else { " " }.to_string());
@@ -758,10 +759,10 @@ impl SaberApp {
         }
 
         if ctrl && shift && key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                if let Err(error) = self.terminal.paste_active(&text) {
-                    self.status = format!("Terminal paste failed: {error}");
-                }
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                && let Err(error) = self.terminal.paste_active(&text)
+            {
+                self.status = format!("Terminal paste failed: {error}");
             }
             cx.notify();
             return true;

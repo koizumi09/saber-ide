@@ -1,0 +1,1199 @@
+use super::*;
+
+impl SaberApp {
+    fn render_comment(
+        &self,
+        comment: &CanvasComment,
+        graph: &GraphState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let zoom = graph.viewport.zoom;
+        let screen = graph
+            .viewport
+            .world_to_screen(Vec2::new(comment.x, comment.y));
+        let width = (comment.width * zoom).max(60.0);
+        let height = (comment.height * zoom).max(24.0);
+        let selected = graph.selected_comment.as_deref() == Some(comment.id.as_str());
+        let editing = graph
+            .editing_comment
+            .as_ref()
+            .filter(|edit| edit.id == comment.id);
+        let is_area = comment.kind == "area";
+        let stroke = comment_stroke_rgb(comment);
+        let background = comment_background_rgba(comment);
+        let card_bg = match background {
+            Some(color) => rgba(color),
+            None if is_area => rgba(0x0f1219cc),
+            None => rgba(0x0c0f15dd),
+        };
+        let border = if selected { rgb(ACCENT) } else { rgb(stroke) };
+        let text = editing
+            .map(|edit| format!("{}▌", edit.field.value))
+            .unwrap_or_else(|| comment.text.clone());
+        let text_size = (if is_area { 11.5 } else { 13.0 } * zoom).clamp(8.0, 20.0);
+        let comment_id = comment.id.clone();
+        let delete_id = comment.id.clone();
+        let resize_id = comment.id.clone();
+
+        let mut card = div()
+            .id(format!("comment-{}", comment.id))
+            .absolute()
+            .left(px(screen.x))
+            .top(px(screen.y))
+            .w(px(width))
+            .h(px(height))
+            .overflow_hidden()
+            .cursor(if is_area {
+                CursorStyle::OpenHand
+            } else {
+                CursorStyle::PointingHand
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.on_comment_mouse_down(comment_id.clone(), event, window, cx);
+                }),
+            )
+            .child(chamfer_surface(
+                Some(card_bg),
+                Some((if selected { 2.0 } else { 1.0 }, border)),
+                if is_area { 8.0 } else { 4.0 },
+            ));
+
+        if is_area {
+            card = card.child(
+                div()
+                    .absolute()
+                    .left(px(10.0))
+                    .top(px(8.0))
+                    .max_w(px((width - 48.0).max(20.0)))
+                    .px_1()
+                    .py_0p5()
+                    .child(chamfer_surface(Some(rgba(0x0c0f15bb)), None, 3.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(text_size))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(stroke))
+                    .child(text),
+            );
+            card = card.child(
+                div()
+                    .id(format!("comment-resize-{}", comment.id))
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .border_r_2()
+                    .border_b_2()
+                    .border_color(rgb(stroke))
+                    .cursor(CursorStyle::ResizeRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.on_comment_resize_mouse_down(resize_id.clone(), event, window, cx);
+                        }),
+                    ),
+            );
+        } else {
+            card = card.child(
+                div()
+                    .size_full()
+                    .px(px((10.0 * zoom).max(5.0)))
+                    .py(px((5.0 * zoom).max(3.0)))
+                    .text_size(px(text_size))
+                    .text_color(rgb(stroke))
+                    .child(text),
+            );
+        }
+
+        let delete_button_id = format!("comment-delete-{}", comment.id);
+        let delete_hovered = self.hovered_control.as_deref() == Some(delete_button_id.as_str());
+        card = card.child(
+            div()
+                .id(delete_button_id.clone())
+                .absolute()
+                .right_1()
+                .top_1()
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(chamfer_surface(
+                    delete_hovered.then(|| rgba(0xe06c7533)),
+                    None,
+                    3.0,
+                ))
+                .text_size(px(11.0))
+                .text_color(rgb(if delete_hovered { ERROR } else { MUTED }))
+                .on_hover(hover_listener(cx, delete_button_id))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                    }),
+                )
+                .child("×")
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.delete_comment(&delete_id, cx);
+                })),
+        );
+
+        card.into_any_element()
+    }
+
+    fn render_node(
+        &self,
+        node: &CanvasNode,
+        graph: &GraphState,
+        severity: Option<Severity>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let zoom = graph.viewport.zoom;
+        let screen = graph.viewport.world_to_screen(Vec2::new(node.x, node.y));
+        let selected = graph.selected_nodes.iter().any(|id| id == &node.id);
+        let border_color = if selected {
+            rgb(ACCENT)
+        } else {
+            match severity {
+                Some(Severity::Error) => rgb(ERROR),
+                Some(Severity::Warning) => rgb(WARNING),
+                None => rgb(BORDER),
+            }
+        };
+        let header_bg = if selected {
+            rgb(NODE_SELECTED)
+        } else {
+            rgb(NODE_HEADER)
+        };
+        let kind_label = match node.kind {
+            CanvasNodeKind::Script => "script",
+            CanvasNodeKind::Graph => "graph",
+            CanvasNodeKind::Builtin => "builtin",
+            CanvasNodeKind::Unresolved => "unresolved",
+        };
+        let layout = layout_pins(&node.pins);
+
+        let mut pins: Vec<AnyElement> = Vec::new();
+        for (index, pin) in layout.left.iter().enumerate() {
+            pins.push(self.render_pin(node, pin, true, index, zoom, cx));
+        }
+        for (index, pin) in layout.right.iter().enumerate() {
+            pins.push(self.render_pin(node, pin, false, index, zoom, cx));
+        }
+
+        let title_size = (13.0 * zoom).clamp(8.0, 22.0);
+        let kind_size = (9.0 * zoom).clamp(7.0, 14.0);
+        let badge = match severity {
+            Some(Severity::Error) => Some(("!", ERROR)),
+            Some(Severity::Warning) => Some(("!", WARNING)),
+            None => None,
+        };
+
+        let node_id = node.id.clone();
+        let node_id_right = node.id.clone();
+        let mut header = div()
+            .flex_1()
+            .min_w_0()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(title_size))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(TEXT))
+            .child(node.title.clone());
+        if let Some((glyph, color)) = badge {
+            header = header.child(div().ml_1().text_color(rgb(color)).child(glyph));
+        }
+
+        div()
+            .absolute()
+            .left(px(screen.x))
+            .top(px(screen.y))
+            .w(px(node.width * zoom))
+            .h(px(node.height * zoom))
+            .overflow_hidden()
+            .child(panel_surface(
+                Some(rgb(NODE_BG)),
+                Some((header_bg, HEADER_HEIGHT * zoom)),
+                Some((1.0, border_color)),
+                8.0 * zoom,
+            ))
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.on_node_mouse_down(node_id.clone(), event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.on_node_right_click(node_id_right.clone(), event, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .right_0()
+                    .h(px(HEADER_HEIGHT * zoom))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(10.0 * zoom))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(header)
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(kind_size))
+                            .text_color(rgb(MUTED))
+                            .child(kind_label),
+                    ),
+            )
+            .children(pins)
+            .into_any_element()
+    }
+
+    fn render_pin(
+        &self,
+        node: &CanvasNode,
+        pin: &CanvasPin,
+        is_left: bool,
+        index: usize,
+        zoom: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let relative = pin_relative_position(node, &pin.id).unwrap_or(Vec2::new(
+            if is_left {
+                PIN_INSET
+            } else {
+                node.width - PIN_INSET
+            },
+            row_y(index),
+        ));
+        let dot_size = (10.0 * zoom).clamp(6.0, 16.0);
+        let hit_size = (dot_size + 12.0 * zoom).clamp(14.0, 32.0);
+        let pin_color = match pin.kind {
+            PinKind::Exec => rgb(EXEC_PIN),
+            PinKind::Data => rgb(DATA_PIN),
+        };
+        let node_id = node.id.clone();
+        let pin_id = pin.id.clone();
+        let mut children: Vec<AnyElement> = vec![
+            div()
+                .id(format!("pin-{}-{}", node.id, pin.id))
+                .absolute()
+                .left(px(relative.x * zoom - hit_size / 2.0))
+                .top(px(relative.y * zoom - hit_size / 2.0))
+                .w(px(hit_size))
+                .h(px(hit_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::Crosshair)
+                .hover(|style| style.opacity(0.8))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.on_pin_mouse_down(node_id.clone(), pin_id.clone(), event, window, cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w(px(dot_size))
+                        .h(px(dot_size))
+                        .child(chamfer_surface(
+                            Some(pin_color),
+                            Some((1.0, rgb(NODE_BG))),
+                            dot_size * 0.3,
+                        )),
+                )
+                .into_any_element(),
+        ];
+
+        if pin.kind == PinKind::Data
+            && let Some(label) = &pin.label
+        {
+            let text_size = (10.0 * zoom).clamp(7.0, 16.0);
+            let label_child = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px(text_size))
+                        .text_color(rgb(TEXT))
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px((9.0 * zoom).clamp(7.0, 14.0)))
+                        .text_color(rgb(MUTED))
+                        .child(pin.data_type.clone().unwrap_or_else(|| "any".into())),
+                );
+            let positioner = if is_left {
+                div()
+                    .absolute()
+                    .left(px(relative.x * zoom + 9.0 * zoom))
+                    .top(px(relative.y * zoom - 9.0 * zoom))
+                    .h(px(18.0 * zoom))
+            } else {
+                div()
+                    .absolute()
+                    .right(px((node.width - relative.x) * zoom + 9.0 * zoom))
+                    .top(px(relative.y * zoom - 9.0 * zoom))
+                    .h(px(18.0 * zoom))
+            };
+            children.push(positioner.child(label_child).into_any_element());
+        }
+        let _ = pin.side;
+        div().children(children).into_any_element()
+    }
+
+    pub(crate) fn render_graph_tab(&self, root: &GraphState, cx: &mut Context<Self>) -> AnyElement {
+        if root.overlays.is_empty() {
+            return self.render_canvas(root, cx);
+        }
+        let active_overlay = root.overlays.last().expect("checked non-empty overlays");
+        let root_label = basename(&root.path);
+        let mut header = div()
+            .h(px(32.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                {
+                    let hovered = self.hovered_control.as_deref() == Some("overlay-crumb-root");
+                    div()
+                        .id("overlay-crumb-root")
+                        .px_1()
+                        .py_0p5()
+                        .relative()
+                        .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
+                        .on_hover(hover_listener(cx, "overlay-crumb-root"))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(rgb(if hovered { TEXT } else { MUTED }))
+                        .child(root_label)
+                }
+                .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    app.overlay_close_all(cx);
+                })),
+            );
+        for (index, overlay) in root.overlays.iter().enumerate() {
+            let current = index + 1 == root.overlays.len();
+            let label = overlay
+                .overlay_node_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| basename(&overlay.path));
+            header = header
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(0x5c6678))
+                        .child("›"),
+                )
+                .child({
+                    let crumb_id = format!("overlay-crumb-{index}");
+                    let hovered = self.hovered_control.as_deref() == Some(crumb_id.as_str());
+                    div()
+                        .id(crumb_id.clone())
+                        .px_1()
+                        .py_0p5()
+                        .relative()
+                        .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
+                        .on_hover(hover_listener(cx, crumb_id))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(if current || hovered {
+                            rgb(TEXT)
+                        } else {
+                            rgb(MUTED)
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            app.overlay_crumb_to(index, cx);
+                        }))
+                });
+        }
+        header = header
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .mr_1()
+                    .child(active_overlay.path.clone()),
+            )
+            .child(self.small_button(
+                "overlay-back".into(),
+                "Back".into(),
+                false,
+                cx,
+                |app, _window, cx| app.overlay_back(cx),
+            ))
+            .child(self.small_button(
+                "overlay-close".into(),
+                "Close overlay".into(),
+                false,
+                cx,
+                |app, _window, cx| app.overlay_close_all(cx),
+            ));
+
+        let overlay_panel = div()
+            .id("graph-overlay-panel")
+            .occlude()
+            .absolute()
+            .left(px(24.0))
+            .top(px(18.0))
+            .right(px(24.0))
+            .bottom(px(18.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(panel_surface(
+                Some(rgb(CANVAS)),
+                Some((rgb(PANEL), 32.0)),
+                Some((1.0, rgb(ACCENT))),
+                6.0,
+            ))
+            .shadow_lg()
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .mx(px(6.0))
+                    .mb(px(6.0))
+                    .child(self.render_canvas(active_overlay, cx)),
+            );
+
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .opacity(0.45)
+                    .child(self.render_canvas(root, cx)),
+            )
+            .child(
+                div()
+                    .id("graph-overlay-blocker")
+                    .occlude()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .child(overlay_panel)
+            .into_any_element()
+    }
+
+    fn render_canvas(&self, graph_state: &GraphState, cx: &mut Context<Self>) -> AnyElement {
+        let graph = &graph_state.graph;
+        let paint_graph = graph_state.graph.clone();
+        let viewport = graph_state.viewport;
+        let origin_slot = self.canvas_origin.clone();
+        let size_slot = self.canvas_size.clone();
+        let severity_maps: SeverityMaps = severity_map_for_graph(graph, &graph_state.diagnostics);
+        let edge_severity_map = severity_maps.edge_severity.clone();
+        let selected_wire = graph_state.selected_wire.clone();
+        let wire_preview = match &self.drag {
+            DragState::Wire {
+                origin_node_id,
+                origin_pin_id,
+            } => pin_absolute_in_graph(graph, origin_node_id, origin_pin_id)
+                .map(|start| (start, graph_state.pointer_world)),
+            _ => None,
+        };
+        let preview_style = wire_style_for_config(self.config.edge_style);
+
+        let wire_layer = canvas(
+            move |bounds: Bounds<Pixels>, _window: &mut Window, _cx: &mut App| {
+                origin_slot.set(Vec2::new(
+                    bounds.origin.x.as_f32(),
+                    bounds.origin.y.as_f32(),
+                ));
+                size_slot.set(Vec2::new(
+                    bounds.size.width.as_f32(),
+                    bounds.size.height.as_f32(),
+                ));
+            },
+            move |bounds, _, window, _| {
+                let origin = bounds.origin;
+                let spacing = GRID_SIZE * viewport.zoom;
+                if spacing >= 10.0 {
+                    let mut grid = PathBuilder::stroke(px(1.0));
+                    let start_x = viewport.pan.x.rem_euclid(spacing);
+                    let start_y = viewport.pan.y.rem_euclid(spacing);
+                    let mut x = start_x;
+                    while x <= bounds.size.width.as_f32() {
+                        grid.move_to(point(origin.x + px(x), origin.y));
+                        grid.line_to(point(origin.x + px(x), origin.y + bounds.size.height));
+                        x += spacing;
+                    }
+                    let mut y = start_y;
+                    while y <= bounds.size.height.as_f32() {
+                        grid.move_to(point(origin.x, origin.y + px(y)));
+                        grid.line_to(point(origin.x + bounds.size.width, origin.y + px(y)));
+                        y += spacing;
+                    }
+                    if let Ok(path) = grid.build() {
+                        window.paint_path(path, rgb(GRID));
+                    }
+                }
+
+                for wire in &paint_graph.wires {
+                    let selected = selected_wire.as_deref() == Some(wire.id.as_str());
+                    let color = if selected {
+                        rgb(0xc4d4ff)
+                    } else {
+                        match edge_severity_map.get(&wire.id) {
+                            Some(Severity::Error) => rgb(ERROR),
+                            Some(Severity::Warning) => rgb(WARNING),
+                            None if wire.is_error => rgb(ERROR),
+                            None if wire.kind == PinKind::Exec => rgb(0x8892a6),
+                            None => rgb(ACCENT),
+                        }
+                    };
+                    let width = if selected {
+                        3.6
+                    } else {
+                        (2.0 * viewport.zoom).clamp(1.2, 4.0)
+                    };
+                    let mut builder = PathBuilder::stroke(px(width));
+
+                    match wire.style {
+                        WireStyle::Straight => {
+                            let points = wire_points(&paint_graph, wire);
+                            if let Some(first) = points.first() {
+                                let first = viewport.world_to_screen(*first);
+                                builder
+                                    .move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
+                                for point_world in points.iter().skip(1) {
+                                    let screen = viewport.world_to_screen(*point_world);
+                                    builder.line_to(point(
+                                        origin.x + px(screen.x),
+                                        origin.y + px(screen.y),
+                                    ));
+                                }
+                            }
+                        }
+                        WireStyle::Curved => {
+                            let segments = wire_segments(&paint_graph, wire);
+                            if let Some(first) = segments.first() {
+                                let start = viewport.world_to_screen(first.start);
+                                builder
+                                    .move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                            }
+                            for segment in &segments {
+                                let c1 = viewport.world_to_screen(segment.c1);
+                                let c2 = viewport.world_to_screen(segment.c2);
+                                let end = viewport.world_to_screen(segment.end);
+                                builder.cubic_bezier_to(
+                                    point(origin.x + px(end.x), origin.y + px(end.y)),
+                                    point(origin.x + px(c1.x), origin.y + px(c1.y)),
+                                    point(origin.x + px(c2.x), origin.y + px(c2.y)),
+                                );
+                            }
+                        }
+                        WireStyle::Orthogonal => {
+                            let points = wire_points(&paint_graph, wire);
+                            if points.len() >= 2 {
+                                let source = points[0];
+                                let target = *points.last().expect("at least two points");
+                                add_elbow_path_to_builder(
+                                    &mut builder,
+                                    origin,
+                                    &viewport,
+                                    source,
+                                    &points[1..points.len() - 1],
+                                    target,
+                                );
+                            }
+                        }
+                    }
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+
+                if let Some((start_world, end_world)) = wire_preview {
+                    let start = viewport.world_to_screen(start_world);
+                    let end = viewport.world_to_screen(end_world);
+                    let mut builder = PathBuilder::stroke(px(2.4));
+                    match preview_style {
+                        WireStyle::Straight => {
+                            builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                            builder.line_to(point(origin.x + px(end.x), origin.y + px(end.y)));
+                        }
+                        WireStyle::Curved => {
+                            let mid_x = (start.x + end.x) * 0.5;
+                            builder.move_to(point(origin.x + px(start.x), origin.y + px(start.y)));
+                            builder.cubic_bezier_to(
+                                point(origin.x + px(end.x), origin.y + px(end.y)),
+                                point(origin.x + px(mid_x), origin.y + px(start.y)),
+                                point(origin.x + px(mid_x), origin.y + px(end.y)),
+                            );
+                        }
+                        WireStyle::Orthogonal => {
+                            add_elbow_path_to_builder(
+                                &mut builder,
+                                origin,
+                                &viewport,
+                                start_world,
+                                &[],
+                                end_world,
+                            );
+                        }
+                    }
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, rgb(0x9fb8ff));
+                    }
+                }
+            },
+        )
+        .size_full();
+
+        let mut canvas_div = div()
+            .id(format!("canvas-{}", graph_state.path))
+            .flex_1()
+            .min_h(px(0.0))
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(CANVAS))
+            .cursor(CursorStyle::Crosshair)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::on_canvas_right_mouse_down),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(Self::on_canvas_pan_mouse_down),
+            )
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .capture_any_mouse_up(cx.listener(Self::on_mouse_up))
+            .on_scroll(cx.listener(Self::on_scroll))
+            .child(wire_layer);
+
+        for comment in graph
+            .comments
+            .iter()
+            .filter(|comment| comment.kind == "area")
+        {
+            canvas_div = canvas_div.child(self.render_comment(comment, graph_state, cx));
+        }
+
+        for node in &graph.nodes {
+            let severity = severity_maps.node_severity.get(&node.id).copied();
+            canvas_div = canvas_div.child(self.render_node(node, graph_state, severity, cx));
+        }
+
+        for comment in graph
+            .comments
+            .iter()
+            .filter(|comment| comment.kind != "area")
+        {
+            canvas_div = canvas_div.child(self.render_comment(comment, graph_state, cx));
+        }
+
+        if let Some(wire_id) = graph_state.selected_wire.clone()
+            && let Some(wire) = graph.wires.iter().find(|wire| wire.id == wire_id)
+        {
+            for (index, waypoint) in wire.waypoints.iter().enumerate() {
+                let screen = graph_state
+                    .viewport
+                    .world_to_screen(Vec2::new(waypoint.x, waypoint.y));
+                let wire_id = wire_id.clone();
+                canvas_div = canvas_div.child(
+                    div()
+                        .id(format!("waypoint-{}-{index}", wire.id))
+                        .absolute()
+                        .left(px(screen.x - 7.0))
+                        .top(px(screen.y - 7.0))
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .child(chamfer_surface(
+                            Some(rgb(ACCENT)),
+                            Some((2.0, rgb(0xffffff))),
+                            4.5,
+                        ))
+                        .cursor(CursorStyle::OpenHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.on_waypoint_mouse_down(
+                                    wire_id.clone(),
+                                    index,
+                                    event,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                );
+            }
+        }
+
+        if let DragState::Marquee {
+            start_world,
+            current_world,
+            moved: true,
+            ..
+        } = &self.drag
+        {
+            let start = graph_state.viewport.world_to_screen(*start_world);
+            let current = graph_state.viewport.world_to_screen(*current_world);
+            let left = start.x.min(current.x);
+            let top = start.y.min(current.y);
+            let width = (start.x - current.x).abs();
+            let height = (start.y - current.y).abs();
+            canvas_div = canvas_div.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(width.max(1.0)))
+                    .h(px(height.max(1.0)))
+                    .bg(rgba(0x7c9cff33))
+                    .border_1()
+                    .border_color(rgb(ACCENT)),
+            );
+        }
+
+        if let Some(menu) = &self.context_menu
+            && graph_state.graph.node(&menu.node_id).is_some()
+        {
+            let menu_node = graph_state.graph.node(&menu.node_id).cloned();
+            let definition = menu_node.as_ref().and_then(|node| node.definition.as_ref());
+            let script = definition.and_then(|def| def.script.clone());
+            let graph_path = definition.and_then(|def| def.graph.clone());
+            let mut menu_items: Vec<AnyElement> = Vec::new();
+            menu_items.push(self.context_menu_item(
+                "ctx-duplicate",
+                "Duplicate",
+                cx,
+                |app, _window, cx| app.context_menu_duplicate(cx),
+            ));
+            menu_items.push(
+                self.context_menu_item("ctx-copy", "Copy", cx, |app, _window, cx| {
+                    app.context_menu_copy(cx)
+                }),
+            );
+            menu_items.push(self.context_menu_item(
+                "ctx-delete",
+                "Delete",
+                cx,
+                |app, _window, cx| app.context_menu_delete(cx),
+            ));
+            if script.is_some() {
+                menu_items.push(self.context_menu_item(
+                    "ctx-open-script",
+                    "Open Script in New Tab",
+                    cx,
+                    |app, _window, cx| app.context_menu_open_script(cx),
+                ));
+            }
+            if graph_path.is_some() {
+                menu_items.push(self.context_menu_item(
+                    "ctx-open-graph-tab",
+                    "Open Graph in New Tab",
+                    cx,
+                    |app, _window, cx| app.context_menu_open_graph_in_new_tab(cx),
+                ));
+                menu_items.push(self.context_menu_item(
+                    "ctx-edit-graph-in-place",
+                    "Edit Graph In Place",
+                    cx,
+                    |app, _window, cx| app.context_menu_edit_graph_in_place(cx),
+                ));
+            }
+            canvas_div = canvas_div.child(
+                div()
+                    .id("node-context-menu")
+                    .occlude()
+                    .absolute()
+                    .left(px(menu.x))
+                    .top(px(menu.y))
+                    .w(px(214.0))
+                    .py_1()
+                    .child(chamfer_surface(
+                        Some(rgb(PANEL)),
+                        Some((1.0, rgb(BORDER))),
+                        6.0,
+                    ))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .children(menu_items),
+            );
+        }
+
+        canvas_div
+            .child(
+                div()
+                    .absolute()
+                    .left_3()
+                    .top_3()
+                    .px_2()
+                    .py_1()
+                    .child(chamfer_surface(
+                        Some(rgba(0x0c0f15cc)),
+                        Some((1.0, rgb(BORDER))),
+                        4.0,
+                    ))
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "{:.0}%  ·  {} nodes · {} wires · {} comments · {} diagnostics · {} selected",
+                        graph_state.viewport.zoom * 100.0,
+                        graph.nodes.len(),
+                        graph.wires.len(),
+                        graph.comments.len(),
+                        graph_state.diagnostics.len(),
+                        graph_state.selected_nodes.len()
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_3()
+                    .bottom_3()
+                    .px_2()
+                    .py_1()
+                    .child(chamfer_surface(Some(rgba(0x0c0f15cc)), None, 4.0))
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .child(
+                        "A add node · S select · C note · Shift+C area · W wire · Del delete · drag background to marquee · Alt/middle-drag pan · nodes snap to grid · Ctrl+C/V/D · Ctrl+Z undo",
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right_3()
+                    .top_3()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(self.small_button(
+                        "canvas-snap-toggle".into(),
+                        format!(
+                            "Snap: {}",
+                            if self.config.snap_to_grid { "on" } else { "off" }
+                        ),
+                        self.config.snap_to_grid,
+                        cx,
+                        |app, _window, cx| {
+                            app.config.snap_to_grid = !app.config.snap_to_grid;
+                            app.save_config_best_effort();
+                            app.status = format!(
+                                "Grid snap {}",
+                                if app.config.snap_to_grid { "on" } else { "off" }
+                            );
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.small_button(
+                        "canvas-open-vars".into(),
+                        format!("Vars ({})", graph_state.variables.len()),
+                        graph_state.variables_loaded,
+                        cx,
+                        |app, _window, cx| app.open_sidecar(".vars", cx),
+                    ))
+                    .child(self.small_button(
+                        "canvas-open-signals".into(),
+                        format!("Signals ({})", graph_state.signals.len()),
+                        graph_state.signals_loaded,
+                        cx,
+                        |app, _window, cx| app.open_sidecar(".signals", cx),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_text_editor(
+        &self,
+        tab: &OpenTab,
+        text: &TextState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lines = line_texts(&text.content);
+        let cursor_line = line_index_at(&text.content, text.cursor);
+        let start_line = text.scroll_line.min(cursor_line);
+        let visible_lines = 34usize;
+        let end_line = (start_line + visible_lines).min(lines.len());
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (line_index, line_text) in lines.iter().enumerate().take(end_line).skip(start_line) {
+            let line_text = *line_text;
+            let line_offset = line_start_offset(&text.content, line_index);
+            let is_cursor = line_index == cursor_line;
+            let number_size = 48.0;
+            let mut content_row = div()
+                .flex()
+                .items_center()
+                .font_family("monospace")
+                .text_size(px(12.5));
+            if is_cursor {
+                let relative = clamp_cursor(line_text, text.cursor.saturating_sub(line_offset));
+                let (before, after) = line_text.split_at(relative);
+                content_row = content_row
+                    .child(div().text_color(rgb(0xd8deea)).child(before.to_string()))
+                    .child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ACCENT)))
+                    .child(div().text_color(rgb(0xd8deea)).child(after.to_string()));
+            } else {
+                content_row =
+                    content_row.child(div().text_color(rgb(0xb9c1d0)).child(line_text.to_string()));
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(19.0))
+                    .child(
+                        div()
+                            .w(px(number_size))
+                            .pr_3()
+                            .text_right()
+                            .font_family("monospace")
+                            .text_size(px(10.5))
+                            .text_color(rgb(0x5c6678))
+                            .child(format!("{}", line_index + 1)),
+                    )
+                    .child(content_row)
+                    .into_any_element(),
+            );
+        }
+        let path_for_focus = tab.path.clone();
+        div()
+            .id("text-editor")
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .bg(rgb(CANVAS))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _: &MouseDownEvent, window, cx| {
+                    app.terminal.focused = false;
+                    window.focus(&app.focus_handle, cx);
+                    app.status = format!("Editing {}", path_for_focus);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .h(px(28.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .bg(rgb(PANEL))
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "{}  ·  UTF-8  ·  Ln {}, Col {}",
+                                tab.path,
+                                cursor_line + 1,
+                                text.cursor
+                                    .saturating_sub(line_start_offset(&text.content, cursor_line))
+                                    + 1
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(if text.content != text.saved_content {
+                                WARNING
+                            } else {
+                                MUTED
+                            }))
+                            .child(if text.content != text.saved_content {
+                                "unsaved ×"
+                            } else {
+                                "saved"
+                            }),
+                    ),
+            )
+            .when_some(tab.load_error.clone(), |editor, error| {
+                editor.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .bg(rgba(0xe06c7522))
+                        .text_size(px(11.0))
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .p_2()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut recent: Vec<AnyElement> = Vec::new();
+        for root in &self.config.recent_projects {
+            let root_copy = root.clone();
+            let item_id = format!("welcome-recent-{root}");
+            let hovered = self.hovered_control.as_deref() == Some(item_id.as_str());
+            recent.push(
+                div()
+                    .id(item_id.clone())
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                        Some((1.0, rgb(BORDER))),
+                        5.0,
+                    ))
+                    .on_hover(hover_listener(cx, item_id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        app.request_open_project(root_copy.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT))
+                            .child(project_display_name(root)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child(root.clone()),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(rgb(CANVAS))
+            .child(
+                div()
+                    .w(px(460.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(24.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(ACCENT))
+                            .child("Saber IDE"),
+                    )
+                    .child(
+                        div().text_size(px(12.0)).text_color(rgb(MUTED)).child(
+                            "Open or create a project to browse graphs, catalogs, and scripts.",
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.primary_button("Open Project…", cx, |app, window, cx| {
+                                app.open_open_project_modal(window, cx);
+                            }))
+                            .child(self.secondary_button(
+                                "New Project…",
+                                cx,
+                                |app, window, cx| {
+                                    app.open_new_project_modal(window, cx);
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .mt_2()
+                            .text_size(px(10.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("RECENT PROJECTS"),
+                    )
+                    .when(recent.is_empty(), |column| {
+                        column.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child("No recent projects yet."),
+                        )
+                    })
+                    .children(recent),
+            )
+            .into_any_element()
+    }
+}

@@ -143,24 +143,24 @@ pub fn sync_variable_node(
             ),
         });
     }
-    if let Some(input_pin_id) = input_pin_id {
-        if !node.pins.iter().any(|pin| {
+    if let Some(input_pin_id) = input_pin_id
+        && !node.pins.iter().any(|pin| {
             pin.id == input_pin_id && pin.kind == PinKind::Data && pin.side == PinSide::Input
-        }) {
-            node.pins.push(CanvasPin {
-                id: input_pin_id,
-                kind: PinKind::Data,
-                side: PinSide::Input,
-                label: Some(pin_label.clone()),
-                data_type: Some(data_type.clone()),
-                is_error: false,
-                ordinal: next_ordinal(
-                    node.pins
-                        .iter()
-                        .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Input),
-                ),
-            });
-        }
+        })
+    {
+        node.pins.push(CanvasPin {
+            id: input_pin_id,
+            kind: PinKind::Data,
+            side: PinSide::Input,
+            label: Some(pin_label.clone()),
+            data_type: Some(data_type.clone()),
+            is_error: false,
+            ordinal: next_ordinal(
+                node.pins
+                    .iter()
+                    .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Input),
+            ),
+        });
     }
     node.variable_name = Some(trimmed_name.to_string());
     sync_node_layout(node);
@@ -607,11 +607,9 @@ mod tests {
     #[test]
     fn exec_pin_add_and_remove_respect_bounds() {
         let mut fork = builtin("fork");
-        let mut counter = 0usize;
-        for _ in 0..(MAX_VARIABLE_EXEC_PINS - 2) {
-            counter += 1;
+        for pin_number in 1..=(MAX_VARIABLE_EXEC_PINS - 2) {
             assert_eq!(
-                add_exec_pin(&mut fork, PinSide::Output, |_| format!("p{counter}")),
+                add_exec_pin(&mut fork, PinSide::Output, |_| format!("p{pin_number}")),
                 Ok(true)
             );
         }

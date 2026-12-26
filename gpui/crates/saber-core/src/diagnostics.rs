@@ -110,10 +110,9 @@ fn report_element_id(graph: &CanvasGraph, obj: &serde_json::Map<String, Value>) 
         .get("nodeName")
         .or_else(|| obj.get("node_name"))
         .and_then(Value::as_str)
+        && let Some(resolved) = resolve_node_candidate(graph, name)
     {
-        if let Some(resolved) = resolve_node_candidate(graph, name) {
-            return Some(resolved);
-        }
+        return Some(resolved);
     }
     None
 }
@@ -300,22 +299,21 @@ pub fn parse_check_report_diagnostics(
         }
     }
 
-    if let Some(error) = obj.get("error").filter(|value| !value.is_null()) {
-        if let Some(diagnostic) =
+    if let Some(error) = obj.get("error").filter(|value| !value.is_null())
+        && let Some(diagnostic) =
             parse_diagnostic_object(error, graph, "check-error", Severity::Error)
+    {
+        let phase = error
+            .get("phase")
+            .and_then(Value::as_str)
+            .filter(|phase| !phase.trim().is_empty());
+        let mut diagnostic = diagnostic;
+        if diagnostic.code == "check-error"
+            && let Some(phase) = phase
         {
-            let phase = error
-                .get("phase")
-                .and_then(Value::as_str)
-                .filter(|phase| !phase.trim().is_empty());
-            let mut diagnostic = diagnostic;
-            if diagnostic.code == "check-error" {
-                if let Some(phase) = phase {
-                    diagnostic.code = format!("check-{phase}");
-                }
-            }
-            push_unique(&mut diagnostics, &mut seen, diagnostic);
+            diagnostic.code = format!("check-{phase}");
         }
+        push_unique(&mut diagnostics, &mut seen, diagnostic);
     }
 
     diagnostics

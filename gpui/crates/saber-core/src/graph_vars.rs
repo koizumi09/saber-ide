@@ -49,7 +49,7 @@ impl CanonicalValueType {
     }
 }
 
-fn split_top_level<'a>(text: &'a str, separator: char) -> Option<(&'a str, &'a str)> {
+fn split_top_level(text: &str, separator: char) -> Option<(&str, &str)> {
     let mut depth = 0i32;
     for (index, ch) in text.char_indices() {
         match ch {
@@ -128,10 +128,8 @@ pub fn infer_python_value_type(value: &Value) -> String {
             if items.is_empty() {
                 return "list<any>".into();
             }
-            let types: std::collections::HashSet<String> = items
-                .iter()
-                .map(|item| infer_python_value_type(item))
-                .collect();
+            let types: std::collections::HashSet<String> =
+                items.iter().map(infer_python_value_type).collect();
             if types.len() == 1 {
                 let item_type = types.into_iter().next().unwrap();
                 if item_type != "any" {
@@ -144,10 +142,8 @@ pub fn infer_python_value_type(value: &Value) -> String {
             if entries.is_empty() {
                 return "map<string, any>".into();
             }
-            let types: std::collections::HashSet<String> = entries
-                .values()
-                .map(|value| infer_python_value_type(value))
-                .collect();
+            let types: std::collections::HashSet<String> =
+                entries.values().map(infer_python_value_type).collect();
             if types.len() == 1 {
                 let value_type = types.into_iter().next().unwrap();
                 if value_type != "any" {
@@ -547,15 +543,15 @@ pub fn parse_graph_vars_detailed(raw: Option<&str>) -> GraphVarsParseResult {
         }
         let raw_value = initializer.get("value").cloned();
         if language == Some("python") {
-            if let Some(raw_type) = raw_type {
-                if !raw_type.is_string() {
-                    push_issue(
-                        &mut issues,
-                        "vars-type",
-                        format!("variable '{name}' type must be a string"),
-                    );
-                    continue;
-                }
+            if let Some(raw_type) = raw_type
+                && !raw_type.is_string()
+            {
+                push_issue(
+                    &mut issues,
+                    "vars-type",
+                    format!("variable '{name}' type must be a string"),
+                );
+                continue;
             }
             let value = raw_value.clone().unwrap_or(Value::Null);
             let inferred = infer_python_value_type(&value);
@@ -797,10 +793,10 @@ pub fn variable_category_label(variable: &GraphVariableDef) -> &'static str {
 }
 
 pub fn variable_type_label(variable: &GraphVariableDef) -> String {
-    if variable.language.as_deref() == Some("rust") {
-        if let Some(declared) = variable.declared_type.as_deref() {
-            return format!("{declared} ({})", variable.data_type);
-        }
+    if variable.language.as_deref() == Some("rust")
+        && let Some(declared) = variable.declared_type.as_deref()
+    {
+        return format!("{declared} ({})", variable.data_type);
     }
     variable.data_type.clone()
 }

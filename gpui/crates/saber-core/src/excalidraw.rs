@@ -579,13 +579,13 @@ fn extract_spatial(elements: &[SceneElement]) -> ExtractedSpatial {
             let Some(bound_element) = by_id.get(bound.id.as_str()) else {
                 continue;
             };
-            if let SceneElement::Text(text) = bound_element {
-                if let Some(rest) = text.text.trim().strip_prefix(CONFIG_TEXT_PREFIX) {
-                    if config.is_none() {
-                        config = Some(rest.trim().to_string());
-                    }
-                    continue;
+            if let SceneElement::Text(text) = bound_element
+                && let Some(rest) = text.text.trim().strip_prefix(CONFIG_TEXT_PREFIX)
+            {
+                if config.is_none() {
+                    config = Some(rest.trim().to_string());
                 }
+                continue;
             }
             if !title_ids.contains(&bound.id) {
                 title_ids.push(bound.id.clone());
@@ -1275,21 +1275,21 @@ fn map_data_pins(
                 .map(|(_, canonical)| *canonical)
                 .unwrap_or(label)
         });
-        if let Some(label) = canonical_label {
-            if label != spec.name {
-                add_diag(
-                    diagnostics,
-                    Severity::Error,
-                    "data-label-mismatch",
-                    format!(
-                        "data {side_name} pin '{}' on node '{node_id}' is labeled '{}' but definition expects '{}'",
-                        pin.id,
-                        pin.label.as_deref().unwrap_or(""),
-                        spec.name
-                    ),
-                    Some(pin.id.clone()),
-                );
-            }
+        if let Some(label) = canonical_label
+            && label != spec.name
+        {
+            add_diag(
+                diagnostics,
+                Severity::Error,
+                "data-label-mismatch",
+                format!(
+                    "data {side_name} pin '{}' on node '{node_id}' is labeled '{}' but definition expects '{}'",
+                    pin.id,
+                    pin.label.as_deref().unwrap_or(""),
+                    spec.name
+                ),
+                Some(pin.id.clone()),
+            );
         }
         return vec![CanvasPin {
             id: pin.id.clone(),
@@ -1469,11 +1469,7 @@ fn map_labeled_data_pins(
         .collect()
 }
 
-fn filter_pins<'a>(
-    spatial_node: &'a SpatialNode,
-    kind: PinKind,
-    side: PinSide,
-) -> Vec<&'a SpatialPin> {
+fn filter_pins(spatial_node: &SpatialNode, kind: PinKind, side: PinSide) -> Vec<&SpatialPin> {
     spatial_node
         .pins
         .iter()
@@ -2004,7 +2000,6 @@ pub fn import_excalidraw_graph(
         let mut signal_id: Option<String> = None;
         let mut event_mode: Option<EventMode> = None;
         let pins: Vec<CanvasPin> = if is_start {
-            let definition = definition.expect("checked");
             let mut pins = Vec::new();
             pins.extend(map_exec_pins(
                 &filter_pins(spatial_node, PinKind::Exec, PinSide::Input),
@@ -2039,10 +2034,8 @@ pub fn import_excalidraw_graph(
                 pin.side = PinSide::Output;
             }
             pins.extend(start_outputs);
-            let _ = definition;
             pins
         } else if is_return {
-            let definition = definition.expect("checked");
             let mut pins = Vec::new();
             pins.extend(map_exec_pins(
                 &filter_pins(spatial_node, PinKind::Exec, PinSide::Input),
@@ -2073,12 +2066,10 @@ pub fn import_excalidraw_graph(
                 &mut diagnostics,
                 &[],
             ));
-            let _ = definition;
             pins
-        } else if (spatial_node.title == "emit" || spatial_node.title == "listen")
-            && definition.is_some()
+        } else if matches!(spatial_node.title.as_str(), "emit" | "listen")
+            && let Some(definition) = definition
         {
-            let definition = definition.expect("checked");
             let declared = parsed_config
                 .signal_id
                 .as_deref()
@@ -2197,10 +2188,10 @@ pub fn import_excalidraw_graph(
                 });
             }
             pins
-        } else if is_dynamic_builtin && definition.is_some() {
+        } else if is_dynamic_builtin && let Some(definition) = definition {
             map_dynamic_builtin_pins(
                 spatial_node,
-                definition.expect("checked"),
+                definition,
                 &mut diagnostics,
                 variables,
                 parsed_config.variable_name.as_deref(),
@@ -2374,6 +2365,7 @@ fn common_element(
     obj
 }
 
+#[allow(clippy::too_many_arguments)] // Serialization helper: all label geometry is call-site data.
 fn push_label(
     elements: &mut Vec<Value>,
     used: &mut HashSet<String>,
@@ -2710,9 +2702,9 @@ pub fn serialize_canvas_graph(graph: &CanvasGraph) -> Value {
             if pin.kind != PinKind::Data {
                 continue;
             }
-            let text = if node.title == "start" && pin.side == PinSide::Output {
-                format_start_input_label(pin.label.as_deref(), pin.data_type.as_deref())
-            } else if node.title == "return" && pin.side == PinSide::Input {
+            let text = if (node.title == "start" && pin.side == PinSide::Output)
+                || (node.title == "return" && pin.side == PinSide::Input)
+            {
                 format_start_input_label(pin.label.as_deref(), pin.data_type.as_deref())
             } else if node.title == "literal" && pin.side == PinSide::Output {
                 node.literal_value.clone().unwrap_or_default()
