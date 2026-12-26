@@ -588,30 +588,6 @@ impl SaberApp {
             .into_any_element()
     }
 
-    pub(crate) fn open_abstract_contract_modal(
-        &mut self,
-        node_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(definition) = self.active_graph().and_then(|graph| {
-            graph
-                .graph
-                .node(node_id)
-                .and_then(|node| node.definition.clone())
-        }) else {
-            self.status = "Select an abstract node first".into();
-            cx.notify();
-            return;
-        };
-        if !definition.abstract_node {
-            self.status = "Only abstract nodes have editable contracts".into();
-            cx.notify();
-            return;
-        }
-        self.open_abstract_contract_modal_for_definition(&definition, window, cx);
-    }
-
     pub(crate) fn open_abstract_contract_modal_for_definition(
         &mut self,
         definition: &NodeDefinition,

@@ -126,6 +126,65 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn abstract_toggle_switch(
+        &self,
+        node_id: &str,
+        is_abstract: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = format!("abstract-toggle-{node_id}");
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let track_color = if is_abstract {
+            if hovered { 0x7fb2ff } else { ACCENT }
+        } else if hovered {
+            0x4b5670
+        } else {
+            0x3a4356
+        };
+        let node_id_for_toggle = node_id.to_string();
+        div()
+            .id(id.clone())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .cursor_pointer()
+            .on_hover(hover_listener(cx, id))
+            .tooltip(tooltip_builder(
+                "Abstract nodes use their declared contract and output mocks in place of an implementation. Toggle off to make the node concrete.",
+            ))
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                this.toggle_node_abstract(&node_id_for_toggle, cx);
+            }))
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("Abstract"),
+            )
+            .child(
+                div()
+                    .w(px(34.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .bg(rgb(track_color))
+                    .px(px(2.0))
+                    .flex()
+                    .items_center()
+                    .when(is_abstract, |track| track.justify_end())
+                    .when(!is_abstract, |track| track.justify_start())
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .rounded_full()
+                            .bg(rgb(0xf4f7fc)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn inspector_field(
         &self,
         graph: &GraphState,
@@ -894,91 +953,95 @@ impl SaberApp {
                     };
                     let node_id = node.id.clone();
                     let mut rows: Vec<AnyElement> = Vec::new();
-                    rows.push(
+                    let toggleable = node
+                        .definition
+                        .as_ref()
+                        .filter(|definition| {
+                            definition.kind != saber_core::model::NodeKind::Builtin
+                        })
+                        .map(|definition| definition.abstract_node);
+                    let mut header = div().flex().items_start().gap_4().child(
                         div()
-                            .text_size(px(15.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(node.title.clone())
-                            .into_any_element(),
-                    );
-                    rows.push(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child(format!("{} · {}", node.id, kind))
-                            .into_any_element(),
-                    );
-                    if let Some(definition) = im_node_definition(node) {
-                        if let Some(script) = definition.0.clone() {
-                            let script_path = script.clone();
-                            rows.push(
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.0))
+                            .child(
                                 div()
-                                    .mt_2()
-                                    .child(self.small_button(
-                                        format!("node-open-script-{node_id}"),
-                                        "Open Script in New Tab".into(),
-                                        false,
-                                        cx,
-                                        move |app, _window, cx| {
-                                            app.open_file(&script_path, cx);
-                                        },
-                                    ))
-                                    .into_any_element(),
-                            );
-                        }
-                        if let Some(graph_path) = definition.1.clone() {
-                            let graph_for_in_place = graph_path.clone();
-                            let node_id_for_place = node_id.clone();
-                            let title_for_place = node.title.clone();
-                            let graph_for_tab = graph_path.clone();
-                            rows.push(
+                                    .text_size(px(15.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child(node.title.clone()),
+                            )
+                            .child(
                                 div()
-                                    .mt_2()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(self.small_button(
-                                        format!("node-edit-graph-{node_id}"),
-                                        "Edit Graph In Place".into(),
-                                        true,
-                                        cx,
-                                        move |app, _window, cx| {
-                                            app.open_graph_in_place(
-                                                graph_for_in_place.clone(),
-                                                Some(node_id_for_place.clone()),
-                                                Some(title_for_place.clone()),
-                                                cx,
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("{} · {}", node.id, kind)),
+                            ),
+                    );
+                    if let Some(is_abstract) = toggleable {
+                        header =
+                            header.child(self.abstract_toggle_switch(&node_id, is_abstract, cx));
+                    }
+                    rows.push(header.into_any_element());
+                    if let Some(definition) = im_node_definition(node)
+                        && let Some(graph_path) = definition.1.clone()
+                    {
+                        let graph_for_in_place = graph_path.clone();
+                        let node_id_for_place = node_id.clone();
+                        let title_for_place = node.title.clone();
+                        let graph_for_tab = graph_path.clone();
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(self.small_button(
+                                    format!("node-edit-graph-{node_id}"),
+                                    "Edit Graph In Place".into(),
+                                    true,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.open_graph_in_place(
+                                            graph_for_in_place.clone(),
+                                            Some(node_id_for_place.clone()),
+                                            Some(title_for_place.clone()),
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!("node-open-graph-{node_id}"),
+                                    "Open Graph in New Tab".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        if let Some(resolved) =
+                                            app.resolve_graph_path(&graph_for_tab)
+                                        {
+                                            app.open_file(&resolved, cx);
+                                        } else {
+                                            app.status = format!(
+                                                "Graph file '{}' is not in the project",
+                                                graph_for_tab
                                             );
-                                        },
-                                    ))
-                                    .child(self.small_button(
-                                        format!("node-open-graph-{node_id}"),
-                                        "Open Graph in New Tab".into(),
-                                        false,
-                                        cx,
-                                        move |app, _window, cx| {
-                                            if let Some(resolved) =
-                                                app.resolve_graph_path(&graph_for_tab)
-                                            {
-                                                app.open_file(&resolved, cx);
-                                            } else {
-                                                app.status = format!(
-                                                    "Graph file '{}' is not in the project",
-                                                    graph_for_tab
-                                                );
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                    .into_any_element(),
-                            );
-                        }
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
                     }
 
-                    if let Some(definition) = node.definition.as_ref().filter(|definition| {
-                        definition.kind != saber_core::model::NodeKind::Builtin
-                    }) {
+                    if let Some(comment) = node
+                        .definition
+                        .as_ref()
+                        .filter(|definition| {
+                            definition.kind != saber_core::model::NodeKind::Builtin
+                        })
+                        .and_then(|definition| definition.comment.as_deref())
+                    {
                         rows.push(
                             div()
                                 .mt_2()
@@ -988,49 +1051,12 @@ impl SaberApp {
                                 .child("ABSTRACT")
                                 .into_any_element(),
                         );
-                        if let Some(comment) = definition.comment.as_deref() {
-                            rows.push(
-                                div()
-                                    .mt_0p5()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(0xc4ccda))
-                                    .child(comment.to_string())
-                                    .into_any_element(),
-                            );
-                        }
-                        let is_abstract = definition.abstract_node;
-                        let node_id_for_toggle = node_id.clone();
                         rows.push(
                             div()
-                                .mt_1()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(self.small_button(
-                                    format!("abstract-toggle-{node_id}"),
-                                    format!("Abstract: {}", if is_abstract { "on" } else { "off" }),
-                                    is_abstract,
-                                    cx,
-                                    move |app, _window, cx| {
-                                        app.toggle_node_abstract(&node_id_for_toggle, cx);
-                                    },
-                                ))
-                                .when(is_abstract, |column| {
-                                    let node_id_for_edit = node_id.clone();
-                                    column.child(self.small_button(
-                                        format!("abstract-edit-contract-{node_id}"),
-                                        "Edit Contract & Mocks".into(),
-                                        false,
-                                        cx,
-                                        move |app, window, cx| {
-                                            app.open_abstract_contract_modal(
-                                                &node_id_for_edit,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    ))
-                                })
+                                .mt_0p5()
+                                .text_size(px(11.0))
+                                .text_color(rgb(0xc4ccda))
+                                .child(comment.to_string())
                                 .into_any_element(),
                         );
                     }
@@ -1743,59 +1769,6 @@ impl SaberApp {
                         );
                     }
 
-                    rows.push(
-                        div()
-                            .mt_2()
-                            .text_size(px(10.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
-                            .child("PINS")
-                            .into_any_element(),
-                    );
-                    for pin in &node.pins {
-                        let side = match pin.side {
-                            PinSide::Input => "in",
-                            PinSide::Output => "out",
-                        };
-                        let kind = match pin.kind {
-                            PinKind::Exec => "exec",
-                            PinKind::Data => "data",
-                        };
-                        let label = pin.label.clone().unwrap_or_else(|| kind.into());
-                        let data_type = pin
-                            .data_type
-                            .as_ref()
-                            .map(|ty| format!(" : {ty}"))
-                            .unwrap_or_default();
-                        let mock = if pin.kind == PinKind::Data && pin.side == PinSide::Output {
-                            node.definition
-                                .as_ref()
-                                .and_then(|definition| {
-                                    definition.outputs.get(pin.ordinal).and_then(|spec| {
-                                        spec.mock.as_ref().map(|mock| {
-                                            format!(
-                                                " = {}",
-                                                serde_json::to_string(mock).unwrap_or_default()
-                                            )
-                                        })
-                                    })
-                                })
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
-                        rows.push(
-                            div()
-                                .flex()
-                                .justify_between()
-                                .py_0p5()
-                                .text_size(px(11.0))
-                                .text_color(rgb(0xc4ccda))
-                                .child(format!("{side}  {label}{data_type}{mock}"))
-                                .child(div().text_size(px(9.0)).text_color(rgb(MUTED)).child(kind))
-                                .into_any_element(),
-                        );
-                    }
                     if node.kind == CanvasNodeKind::Script
                         && let Some(definition) = node.definition.as_ref()
                     {

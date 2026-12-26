@@ -8,6 +8,7 @@ impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
+            .max_w(px(260.0))
             .px_2()
             .py_1()
             .child(chamfer_surface(
