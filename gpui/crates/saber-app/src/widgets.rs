@@ -27,7 +27,7 @@ pub(crate) fn render_modal_field(label: &str, field: &TextField, active: bool) -
                     Some((1.0, if active { rgb(ACCENT) } else { rgb(BORDER) })),
                     4.0,
                 ))
-                .font_family("monospace")
+                .font_family(code_font_family())
                 .text_size(px(12.0))
                 .text_color(rgb(TEXT))
                 .child(format!("{before}▌{after}")),
@@ -62,7 +62,7 @@ pub(crate) fn input_box(
             Some((1.0, rgb(if focused { ACCENT } else { BORDER }))),
             4.0,
         ))
-        .font_family("monospace")
+        .font_family(code_font_family())
         .text_size(px(11.0))
         .text_color(rgb(if value.is_empty() && !focused {
             MUTED

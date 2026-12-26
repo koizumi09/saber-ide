@@ -13,6 +13,7 @@ impl SaberApp {
                 cx,
                 move |app, _window, cx| {
                     app.settings_section = section;
+                    app.font_picker = None;
                     app.recording_binding = None;
                     app.binding_error = None;
                     cx.notify();
@@ -226,6 +227,128 @@ impl SaberApp {
                         div().text_size(px(9.5)).text_color(rgb(MUTED)).child(
                             "Theme and mode are saved to config.json and applied immediately.",
                         ),
+                    )
+                    .into_any_element()
+            }
+            SettingsSection::Fonts => {
+                let ui_current = self.current_font_family(FontTarget::Ui).to_string();
+                let code_current = self.current_font_family(FontTarget::Code).to_string();
+                let missing = [ui_current.as_str(), code_current.as_str()]
+                    .into_iter()
+                    .filter(|family| {
+                        !family.is_empty()
+                            && !self
+                                .available_fonts
+                                .iter()
+                                .any(|available| available == family)
+                    })
+                    .collect::<Vec<_>>();
+                let note = if missing.is_empty() {
+                    "Font selections are saved to config.json and applied immediately. The terminal keeps its dedicated monospace styling.".to_string()
+                } else {
+                    format!(
+                        "{} not found in installed fonts; GPUI will use a fallback. The terminal keeps its dedicated monospace styling.",
+                        missing.join(", ")
+                    )
+                };
+                let mut content = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child("Typography"),
+                                    )
+                                    .child(div().text_size(px(9.5)).text_color(rgb(MUTED)).child(
+                                        format!(
+                                            "Choose from {} installed font families.",
+                                            self.available_fonts.len()
+                                        ),
+                                    )),
+                            )
+                            .child(self.secondary_button(
+                                "Reset to defaults",
+                                cx,
+                                |app, _window, cx| {
+                                    app.reset_font_families(cx);
+                                },
+                            )),
+                    )
+                    .child(self.render_font_row(FontTarget::Ui, cx));
+                if self
+                    .font_picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.target == FontTarget::Ui)
+                {
+                    content = content.child(self.render_font_picker_panel(FontTarget::Ui, cx));
+                }
+                content = content.child(self.render_font_row(FontTarget::Code, cx));
+                if self
+                    .font_picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.target == FontTarget::Code)
+                {
+                    content = content.child(self.render_font_picker_panel(FontTarget::Code, cx));
+                }
+                content
+                    .child(
+                        div().text_size(px(9.5)).text_color(rgb(MUTED)).child(note),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(PANEL_ALT)),
+                                Some((1.0, rgb(BORDER))),
+                                5.0,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .text_color(rgb(MUTED))
+                                    .child("Interface preview"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(ui_font_family())
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(TEXT))
+                                    .child(
+                                        "The quick brown fox jumps over the lazy dog — Saber Foundry",
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .text_color(rgb(MUTED))
+                                    .child("Code preview"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(code_font_family())
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(TEXT))
+                                    .child(
+                                        "fn main() { println!(\"Hello, Saber\"); }  // 0123456789",
+                                    ),
+                            ),
                     )
                     .into_any_element()
             }
@@ -595,7 +718,7 @@ impl SaberApp {
             .child(
                 div()
                     .min_h(px(320.0))
-                    .max_h(px(430.0))
+                    .max_h(px(460.0))
                     .overflow_hidden()
                     .child(content),
             )
@@ -604,12 +727,198 @@ impl SaberApp {
                 cx,
                 |app, window, cx| {
                     app.modal = None;
+                    app.font_picker = None;
                     app.recording_binding = None;
                     app.binding_error = None;
                     window.focus(&app.focus_handle, cx);
                     cx.notify();
                 },
             )))
+            .into_any_element()
+    }
+
+    fn render_font_row(&self, target: FontTarget, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.current_font_family(target).to_string();
+        let display = if current.is_empty() {
+            target.default_label().to_string()
+        } else {
+            current
+        };
+        let open = self
+            .font_picker
+            .as_ref()
+            .is_some_and(|picker| picker.target == target);
+        let (title, subtitle) = match target {
+            FontTarget::Ui => (
+                "Interface font",
+                "Used across the app shell, panels, dialogs, and controls.",
+            ),
+            FontTarget::Code => (
+                "Code font",
+                "Used for code text, node literals, sidecar editors, and input fields.",
+            ),
+        };
+        let combo_id = format!("font-combo-{}", target.id());
+        let hovered = self.hovered_control.as_deref() == Some(combo_id.as_str());
+        let fill = if open {
+            rgb(0x263452)
+        } else if hovered {
+            rgb(0x263046)
+        } else {
+            rgb(CANVAS)
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(div().text_size(px(11.0)).text_color(rgb(TEXT)).child(title))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                div()
+                    .id(combo_id.clone())
+                    .w(px(250.0))
+                    .px_2()
+                    .py_1()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(chamfer_surface(
+                        Some(fill),
+                        Some((1.0, if open { rgb(ACCENT) } else { rgb(BORDER) })),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, combo_id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        app.toggle_font_picker(target, cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(display),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.0))
+                            .text_color(rgb(MUTED))
+                            .child(if open { "▴" } else { "▾" }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_font_picker_panel(&self, target: FontTarget, cx: &mut Context<Self>) -> AnyElement {
+        let Some(picker) = self.font_picker.as_ref() else {
+            return div().into_any_element();
+        };
+        let choices = self.font_picker_choices();
+        let highlighted = picker.highlighted.min(choices.len().saturating_sub(1));
+        let current = self.current_font_family(target).to_string();
+        let mut list = div()
+            .id(format!("font-picker-list-{}", target.id()))
+            .flex()
+            .flex_col()
+            .max_h(px(156.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.font_picker_scroll);
+        if choices.is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED))
+                    .child("No matching installed fonts"),
+            );
+        }
+        for (index, choice) in choices.into_iter().enumerate() {
+            let id = format!("font-choice-{}-{index}", target.id());
+            let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+            let active = index == highlighted;
+            let selected = choice.value == current;
+            let value = choice.value.clone();
+            let installed = choice.installed;
+            let label = choice.label.clone();
+            let mut row = div()
+                .id(id.clone())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .relative()
+                .cursor_pointer()
+                .on_hover(hover_listener(cx, id))
+                .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                    app.set_font_family(target, &value, cx);
+                }))
+                .child(chamfer_surface(
+                    Some(if active {
+                        rgb(0x263452)
+                    } else if hovered {
+                        rgb(0x263046)
+                    } else {
+                        rgb(CANVAS)
+                    }),
+                    None,
+                    3.0,
+                ))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(if installed { TEXT } else { WARNING }))
+                        .child(label),
+                );
+            if selected {
+                row = row.child(div().text_size(px(9.0)).text_color(rgb(ACCENT)).child("●"));
+            }
+            list = list.child(row);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(PANEL_ALT)),
+                Some((1.0, rgb(BORDER))),
+                5.0,
+            ))
+            .child(input_box(
+                format!("settings-font-search-{}", target.id()),
+                &picker.query.value,
+                picker.query.cursor,
+                true,
+                "Search installed fonts…",
+            ))
+            .child(list)
+            .child(
+                div()
+                    .text_size(px(9.0))
+                    .text_color(rgb(MUTED))
+                    .child("Type to filter · ↑↓ navigate · Enter apply · Esc close"),
+            )
             .into_any_element()
     }
 }

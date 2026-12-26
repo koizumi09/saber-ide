@@ -983,7 +983,7 @@ impl SaberApp {
             let mut content_row = div()
                 .flex()
                 .items_center()
-                .font_family("monospace")
+                .font_family(code_font_family())
                 .text_size(px(12.5));
             if is_cursor {
                 let relative = clamp_cursor(line_text, text.cursor.saturating_sub(line_offset));
@@ -1006,7 +1006,7 @@ impl SaberApp {
                             .w(px(number_size))
                             .pr_3()
                             .text_right()
-                            .font_family("monospace")
+                            .font_family(code_font_family())
                             .text_size(px(10.5))
                             .text_color(rgb(0x5c6678))
                             .child(format!("{}", line_index + 1)),

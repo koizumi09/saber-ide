@@ -135,7 +135,7 @@ impl SaberApp {
                 4.0,
             ))
             .on_hover(hover_listener(cx, field_id))
-            .font_family("monospace")
+            .font_family(code_font_family())
             .text_size(px(10.5))
             .text_color(rgb(color))
             .whitespace_nowrap()
