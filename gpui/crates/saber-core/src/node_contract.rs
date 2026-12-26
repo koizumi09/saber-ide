@@ -1,0 +1,458 @@
+//! Editing contracts for existing non-abstract catalog nodes.
+
+use crate::catalog::{
+    basename, escapes_root, is_absolute_path, normalize_relative_path, resolve_relative,
+};
+use crate::graph_node::{GraphNodeInput, GraphNodeMode, validate_graph_node_edit_input};
+use crate::model::{NodeDefinition, NodeKind, ProjectModel};
+use crate::scaffold::{
+    PinInput, is_language_keyword, is_node_identifier, script_extension,
+    validate_pin_type_for_language,
+};
+use serde_json::{Map, Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeContractEditInput {
+    pub language: String,
+    pub language_version: String,
+    /// Script path relative to the node's catalog directory.
+    pub script_file: String,
+    pub comment: String,
+    pub exec_in: u8,
+    pub exec_out: u8,
+    pub inputs: Vec<PinInput>,
+    pub outputs: Vec<PinInput>,
+    pub error_enabled: bool,
+    pub error_name: String,
+    pub error_type: String,
+}
+
+pub fn relative_to_directory(directory: &str, path: &str) -> String {
+    let normalized = normalize_relative_path(path);
+    if directory.is_empty() {
+        return normalized;
+    }
+    let prefix = format!("{}/", normalize_relative_path(directory));
+    normalized
+        .strip_prefix(&prefix)
+        .unwrap_or(normalized.as_str())
+        .to_string()
+}
+
+fn validate_script_contract(
+    project: &ProjectModel,
+    definition: &NodeDefinition,
+    input: &NodeContractEditInput,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let language = if input.language.trim() == "rust" {
+        "rust"
+    } else {
+        "python"
+    };
+    if input.language.trim() != "python" && input.language.trim() != "rust" {
+        errors.push("Language must be 'python' or 'rust'.".into());
+    }
+    let label = if language == "rust" { "Rust" } else { "Python" };
+    if input.language_version.trim().is_empty() {
+        errors.push("Language version is required.".into());
+    }
+    if input.exec_in > 1 {
+        errors.push("Exec input count must be 0 or 1.".into());
+    }
+    if input.exec_out > 1 {
+        errors.push("Exec output count must be 0 or 1.".into());
+    }
+
+    let script_file = input.script_file.trim();
+    let extension = script_extension(language);
+    if script_file.is_empty() {
+        errors.push("Script file name is required.".into());
+    } else if is_absolute_path(script_file) {
+        errors.push("Script file must be a relative path inside the project.".into());
+    } else if !script_file.ends_with(extension) {
+        errors.push(format!("Script file must end with '{extension}'."));
+    } else {
+        let script_path =
+            normalize_relative_path(&resolve_relative(&definition.directory, script_file));
+        if escapes_root(&script_path) {
+            errors.push("Script file must stay inside the project root.".into());
+        } else if !project.entries.iter().any(|entry| {
+            entry.kind == crate::model::FileKind::File && entry.relative_path == script_path
+        }) {
+            errors.push(format!(
+                "Script file '{script_path}' does not exist in the project."
+            ));
+        }
+    }
+
+    let mut input_names = std::collections::HashSet::new();
+    for (index, pin) in input.inputs.iter().enumerate() {
+        let prefix = format!("Input {}", index + 1);
+        let name = pin.name.trim();
+        let data_type = pin.data_type.trim();
+        if name.is_empty() {
+            errors.push(format!("{prefix} name is required."));
+        } else if !is_node_identifier(name) {
+            errors.push(format!(
+                "{prefix} name '{name}' must be a valid {label} identifier."
+            ));
+        } else if is_language_keyword(language, name) {
+            errors.push(format!("{prefix} name '{name}' is a {label} keyword."));
+        } else if !input_names.insert(name.to_string()) {
+            errors.push(format!("{prefix} name '{name}' is duplicated."));
+        }
+        if data_type.is_empty() {
+            errors.push(format!("{prefix} type is required."));
+        } else if let Some(error) = validate_pin_type_for_language(language, data_type) {
+            errors.push(format!("{prefix} type: {error}"));
+        }
+    }
+
+    let mut output_names = std::collections::HashSet::new();
+    for (index, pin) in input.outputs.iter().enumerate() {
+        let prefix = format!("Output {}", index + 1);
+        let name = pin.name.trim();
+        let data_type = pin.data_type.trim();
+        if name.is_empty() {
+            errors.push(format!("{prefix} name is required."));
+        } else if !output_names.insert(name.to_string()) {
+            errors.push(format!("{prefix} name '{name}' is duplicated."));
+        }
+        if data_type.is_empty() {
+            errors.push(format!("{prefix} type is required."));
+        } else if let Some(error) = validate_pin_type_for_language(language, data_type) {
+            errors.push(format!("{prefix} type: {error}"));
+        }
+    }
+
+    if input.error_enabled {
+        let error_name = input.error_name.trim();
+        let error_type = input.error_type.trim();
+        if error_name.is_empty() {
+            errors.push("Error pin name is required.".into());
+        }
+        if error_type.is_empty() {
+            errors.push("Error pin type is required.".into());
+        }
+        if !error_name.is_empty() && output_names.contains(error_name) {
+            errors.push(format!(
+                "Error pin name '{error_name}' conflicts with an output pin name."
+            ));
+        }
+        if input.exec_in + input.exec_out == 0 {
+            errors.push("Error pins require at least one normal exec pin.".into());
+        }
+    }
+    errors
+}
+
+pub fn validate_node_contract_edit(
+    project: &ProjectModel,
+    definition: &NodeDefinition,
+    input: &NodeContractEditInput,
+) -> Vec<String> {
+    match definition.kind {
+        NodeKind::Graph => {
+            let mode = if input.exec_in == 0 && input.exec_out == 0 {
+                GraphNodeMode::Pure
+            } else {
+                GraphNodeMode::Control
+            };
+            let graph_input = GraphNodeInput {
+                name: definition.name.clone(),
+                mode,
+                inputs: input.inputs.clone(),
+                outputs: input.outputs.clone(),
+                error_enabled: input.error_enabled && mode == GraphNodeMode::Control,
+                error_name: input.error_name.clone(),
+                error_type: input.error_type.clone(),
+                is_abstract: false,
+                comment: input.comment.clone(),
+            };
+            let mut errors = validate_graph_node_edit_input(project, definition, &graph_input);
+            if (input.exec_in, input.exec_out) != (0, 0)
+                && (input.exec_in, input.exec_out) != (1, 1)
+            {
+                errors.push(
+                    "Graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control).".into(),
+                );
+            }
+            errors
+        }
+        NodeKind::Script => validate_script_contract(project, definition, input),
+        NodeKind::Builtin => vec!["Built-in nodes do not have editable contracts.".into()],
+    }
+}
+
+fn existing_entry(existing_text: &str, node_name: &str) -> Result<Map<String, Value>, String> {
+    let parsed: Value = serde_json::from_str(existing_text)
+        .map_err(|error| format!("Existing .saber is not valid JSON: {error}"))?;
+    let catalog = parsed
+        .as_object()
+        .ok_or_else(|| "Existing catalog must be a JSON object.".to_string())?;
+    let nodes = catalog
+        .get("nodes")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Existing catalog.nodes must be an object.".to_string())?;
+    nodes
+        .get(node_name)
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| format!("Node '{node_name}' was not found in the catalog."))
+}
+
+fn preserve_pin_defaults(pins: &[PinInput], existing_raw: Option<&Value>) -> Value {
+    let existing = existing_raw.and_then(Value::as_array);
+    Value::Array(
+        pins.iter()
+            .map(|pin| {
+                let mut object = Map::new();
+                object.insert("name".into(), json!(pin.name.trim()));
+                object.insert("type".into(), json!(pin.data_type.trim()));
+                if let Some(existing) = existing
+                    && let Some(existing_pin) = existing.iter().find(|candidate| {
+                        candidate.get("name").and_then(Value::as_str) == Some(pin.name.trim())
+                    })
+                    && let Some(default) = existing_pin.get("default")
+                {
+                    object.insert("default".into(), default.clone());
+                }
+                Value::Object(object)
+            })
+            .collect(),
+    )
+}
+
+/// Replace an existing non-abstract node entry in catalog JSON text, preserving
+/// pin defaults and unrelated metadata.
+pub fn update_existing_node_contract(
+    existing_text: &str,
+    definition: &NodeDefinition,
+    input: &NodeContractEditInput,
+) -> Result<String, String> {
+    let parsed: Value = serde_json::from_str(existing_text)
+        .map_err(|error| format!("Existing .saber is not valid JSON: {error}"))?;
+    let existing = existing_entry(existing_text, &definition.name)?;
+    let mut metadata = existing.clone();
+    metadata.remove("abstract");
+    if definition.kind == NodeKind::Graph {
+        let graph_file = definition
+            .graph
+            .as_deref()
+            .map(|path| relative_to_directory(&definition.directory, path))
+            .ok_or_else(|| "Graph node has no graph file.".to_string())?;
+        let (exec_in, exec_out) = if input.exec_in == 0 && input.exec_out == 0 {
+            (0, 0)
+        } else {
+            (1, 1)
+        };
+        metadata.insert("kind".into(), json!("graph"));
+        metadata.insert("graph".into(), json!(graph_file));
+        metadata.insert("exec".into(), json!({ "in": exec_in, "out": exec_out }));
+        metadata.insert(
+            "inputs".into(),
+            preserve_pin_defaults(&input.inputs, existing.get("inputs")),
+        );
+        metadata.insert(
+            "outputs".into(),
+            preserve_pin_defaults(&input.outputs, existing.get("outputs")),
+        );
+        if input.error_enabled && exec_in == 1 && exec_out == 1 {
+            metadata.insert(
+                "error".into(),
+                json!({
+                    "name": input.error_name.trim(),
+                    "type": input.error_type.trim(),
+                }),
+            );
+        } else {
+            metadata.remove("error");
+        }
+    } else {
+        metadata.insert("kind".into(), json!("script"));
+        metadata.insert("language".into(), json!(input.language.trim()));
+        metadata.insert(
+            "languageVersion".into(),
+            json!(input.language_version.trim()),
+        );
+        metadata.insert("script".into(), json!(input.script_file.trim()));
+        metadata.insert(
+            "exec".into(),
+            json!({ "in": input.exec_in, "out": input.exec_out }),
+        );
+        metadata.insert(
+            "inputs".into(),
+            preserve_pin_defaults(&input.inputs, existing.get("inputs")),
+        );
+        metadata.insert(
+            "outputs".into(),
+            preserve_pin_defaults(&input.outputs, existing.get("outputs")),
+        );
+        if input.error_enabled {
+            metadata.insert(
+                "error".into(),
+                json!({
+                    "name": input.error_name.trim(),
+                    "type": input.error_type.trim(),
+                }),
+            );
+        } else {
+            metadata.remove("error");
+        }
+    }
+    if input.comment.trim().is_empty() {
+        metadata.remove("comment");
+    } else {
+        metadata.insert("comment".into(), json!(input.comment.trim()));
+    }
+    let mut catalog = parsed
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "Existing catalog must be a JSON object.".to_string())?;
+    let mut nodes = catalog
+        .get("nodes")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| "Existing catalog.nodes must be an object.".to_string())?;
+    nodes.insert(definition.name.clone(), Value::Object(metadata));
+    catalog.insert("nodes".into(), Value::Object(nodes));
+    Ok(format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(catalog)).unwrap_or_default()
+    ))
+}
+
+pub fn script_relative_name(definition: &NodeDefinition) -> String {
+    definition
+        .script
+        .as_deref()
+        .map(|path| relative_to_directory(&definition.directory, path))
+        .unwrap_or_default()
+}
+
+pub fn graph_relative_name(definition: &NodeDefinition) -> String {
+    definition
+        .graph
+        .as_deref()
+        .map(|path| relative_to_directory(&definition.directory, path))
+        .unwrap_or_else(|| {
+            definition
+                .graph
+                .as_deref()
+                .map(basename)
+                .unwrap_or_default()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ExecSpec, FileEntry, FileKind, PinSpec};
+
+    fn project() -> ProjectModel {
+        ProjectModel {
+            root: "/project".into(),
+            entries: vec![
+                FileEntry {
+                    relative_path: "scripts".into(),
+                    name: "scripts".into(),
+                    kind: FileKind::Dir,
+                },
+                FileEntry {
+                    relative_path: "scripts/math.py".into(),
+                    name: "math.py".into(),
+                    kind: FileKind::File,
+                },
+            ],
+            ..ProjectModel::default()
+        }
+    }
+
+    fn definition() -> NodeDefinition {
+        NodeDefinition {
+            name: "increment".into(),
+            kind: NodeKind::Script,
+            abstract_node: false,
+            comment: None,
+            language: Some("python".into()),
+            language_version: Some("3.14".into()),
+            script: Some("scripts/math.py".into()),
+            files: Vec::new(),
+            graph: None,
+            exec: ExecSpec {
+                exec_in: 1,
+                exec_out: 1,
+            },
+            inputs: vec![PinSpec::new("x", "int")],
+            outputs: vec![PinSpec::new("result", "int")],
+            error: None,
+            catalog_path: Some(".saber".into()),
+            fragment_path: None,
+            directory: String::new(),
+            issues: Vec::new(),
+        }
+    }
+
+    fn input() -> NodeContractEditInput {
+        NodeContractEditInput {
+            language: "python".into(),
+            language_version: "3.14".into(),
+            script_file: "scripts/math.py".into(),
+            comment: "adds one".into(),
+            exec_in: 1,
+            exec_out: 1,
+            inputs: vec![PinInput {
+                name: "x".into(),
+                data_type: "int".into(),
+                mock: None,
+            }],
+            outputs: vec![PinInput {
+                name: "result".into(),
+                data_type: "int".into(),
+                mock: None,
+            }],
+            error_enabled: false,
+            error_name: "error".into(),
+            error_type: "string".into(),
+        }
+    }
+
+    #[test]
+    fn validates_and_updates_script_contract_preserving_defaults() {
+        let catalog = r#"{
+          "nodes": {
+            "increment": {
+              "language": "python",
+              "languageVersion": "3.14",
+              "script": "scripts/math.py",
+              "exec": { "in": 1, "out": 1 },
+              "inputs": [{ "name": "x", "type": "int", "default": 2 }],
+              "outputs": [{ "name": "result", "type": "int" }]
+            }
+          }
+        }"#;
+        let project = project();
+        let definition = definition();
+        let edit = input();
+        assert!(validate_node_contract_edit(&project, &definition, &edit).is_empty());
+        let updated = update_existing_node_contract(catalog, &definition, &edit).unwrap();
+        let parsed: Value = serde_json::from_str(&updated).unwrap();
+        let node = &parsed["nodes"]["increment"];
+        assert_eq!(node["comment"], "adds one");
+        assert_eq!(node["inputs"][0]["default"], 2);
+        assert_eq!(node["language"], "python");
+    }
+
+    #[test]
+    fn rejects_missing_script_and_invalid_pins() {
+        let project = project();
+        let definition = definition();
+        let mut edit = input();
+        edit.script_file = "scripts/missing.py".into();
+        edit.outputs.push(edit.outputs[0].clone());
+        let errors = validate_node_contract_edit(&project, &definition, &edit);
+        assert!(errors.iter().any(|error| error.contains("does not exist")));
+        assert!(errors.iter().any(|error| error.contains("Output 2 name")));
+    }
+}

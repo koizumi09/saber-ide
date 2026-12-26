@@ -17,6 +17,8 @@ mod modal_actions;
 mod modal_ui;
 mod new_node;
 pub(crate) use new_node::{NewNodeFocus, NewNodeLanguage, NewNodeState};
+mod node_contract_modal;
+pub(crate) use node_contract_modal::{EditContractFocus, EditNodeContractState};
 mod settings_ui;
 mod shell_ui;
 mod terminal;
@@ -33,9 +35,9 @@ mod tests;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
-    QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, Window, WindowBounds,
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, DragMoveEvent, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    Point, QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, Window, WindowBounds,
     WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
@@ -82,6 +84,7 @@ use saber_core::model::{
     WorkspaceFiles,
 };
 use saber_core::navigation::{DirectionKey, find_directional_node};
+use saber_core::node_contract::validate_node_contract_edit;
 use saber_core::node_edit::{
     add_break_tuple_output, add_exec_pin, add_return_output, add_start_input,
     remove_break_tuple_output, remove_exec_pin, remove_pin, select_event_signal,
@@ -535,6 +538,7 @@ enum Modal {
     },
     NewNode(NewNodeState),
     EditAbstract(Box<AbstractEditState>),
+    EditContract(Box<EditNodeContractState>),
     ConfirmAbstractRegenerate(Box<ConfirmAbstractState>),
     UseGraphNode(UseGraphNodeState),
     NewVariable(NewVariableState),
@@ -617,6 +621,8 @@ pub struct SaberApp {
     node_panel_search_focused: bool,
     hovered_control: Option<String>,
     hovered_comment: Option<String>,
+    inspected_node: Option<NodeDefinition>,
+    sidebar_drag_world: Option<Vec2>,
 }
 
 fn fixture_root() -> String {
@@ -1498,6 +1504,8 @@ impl SaberApp {
             node_panel_search_focused: false,
             hovered_control: None,
             hovered_comment: None,
+            inspected_node: None,
+            sidebar_drag_world: None,
         }
     }
 

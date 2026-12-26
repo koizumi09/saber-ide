@@ -303,8 +303,17 @@ impl SaberApp {
             cx.notify();
             return;
         }
+        self.open_abstract_contract_modal_for_definition(&definition, window, cx);
+    }
+
+    pub(crate) fn open_abstract_contract_modal_for_definition(
+        &mut self,
+        definition: &NodeDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.modal = Some(Modal::EditAbstract(Box::new(
-            AbstractEditState::from_definition(&definition),
+            AbstractEditState::from_definition(definition),
         )));
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -432,6 +441,17 @@ impl SaberApp {
         }
         let _ = self.reload_project_model_only();
         self.refresh_open_graph_definitions();
+        if let Some(current) = &self.inspected_node {
+            self.inspected_node = self
+                .project
+                .as_ref()
+                .and_then(|project| {
+                    project.model.nodes.iter().find(|candidate| {
+                        candidate.name == current.name && candidate.directory == current.directory
+                    })
+                })
+                .cloned();
+        }
         self.status = format!("Regenerated abstract stub for '{}'", definition.name);
         cx.notify();
         Ok(())
