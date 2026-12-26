@@ -21,6 +21,7 @@ mod settings_ui;
 mod shell_ui;
 mod terminal;
 mod text_buffer;
+mod text_editor;
 mod theme;
 mod variable_modal;
 pub(crate) use variable_modal::{
@@ -117,8 +118,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use terminal::TerminalDock;
 use text_buffer::{
-    TextField, clamp_cursor, delete_next, delete_prev, insert_text, line_index_at,
-    line_start_offset, line_texts, move_down, move_end, move_home, move_left, move_right, move_up,
+    TextField, TokenKind, clamp_cursor, column_offset, delete_next, delete_prev, delete_selection,
+    find_matches, highlight_lines, indent_prefix_at, language_for_path, leading_indent_columns,
+    line_index_at, line_range_at, line_selection_range_at, line_start_offset, line_texts,
+    move_down, move_end, move_home, move_left, move_right, move_up, next_match_index,
+    replace_all_matches, replace_range, selection_range, styled_line_spans, word_range_at,
 };
 
 use fonts::{
@@ -128,6 +132,8 @@ use fonts::{
 use theme::{
     THEME_OPTIONS, ThemeMode, normalize_theme_id, normalize_theme_mode, pin_connected_color,
     pin_disconnected_color, raw_rgb, rgb, rgba, set_active as set_active_theme,
+    syntax_comment_color, syntax_keyword_color, syntax_number_color, syntax_operator_color,
+    syntax_property_color, syntax_string_color, syntax_type_color,
 };
 use widgets::*;
 
@@ -386,11 +392,42 @@ impl GraphState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextFindFocus {
+    Query,
+    Replace,
+}
+
+#[derive(Clone, Debug)]
+struct TextFindState {
+    query: TextField,
+    replacement: TextField,
+    focus: TextFindFocus,
+}
+
+#[derive(Clone, Debug)]
 struct TextState {
     content: String,
     saved_content: String,
     cursor: usize,
+    anchor: usize,
     scroll_line: usize,
+    mouse_selecting: bool,
+    find: Option<TextFindState>,
+}
+
+impl TextState {
+    fn new(content: String, saved_content: String) -> Self {
+        Self {
+            content,
+            saved_content,
+            cursor: 0,
+            anchor: 0,
+            scroll_line: 0,
+            mouse_selecting: false,
+            find: None,
+        }
+    }
 }
 
 // GraphState is the dominant active-tab payload; boxing it would add noise
@@ -585,6 +622,8 @@ pub struct SaberApp {
     drag: DragState,
     canvas_origin: Rc<Cell<Vec2>>,
     canvas_size: Rc<Cell<Vec2>>,
+    text_editor_origin: Rc<Cell<Vec2>>,
+    text_editor_size: Rc<Cell<Vec2>>,
     focus_handle: FocusHandle,
     status: String,
     menu_open: bool,
@@ -1462,6 +1501,8 @@ impl SaberApp {
             drag: DragState::Idle,
             canvas_origin: Rc::new(Cell::new(Vec2::default())),
             canvas_size: Rc::new(Cell::new(Vec2::new(700.0, 520.0))),
+            text_editor_origin: Rc::new(Cell::new(Vec2::default())),
+            text_editor_size: Rc::new(Cell::new(Vec2::new(0.0, 0.0))),
             focus_handle: cx.focus_handle(),
             status: "Ready".into(),
             menu_open: false,
@@ -1692,6 +1733,20 @@ impl SaberApp {
         self.active_tab_mut().and_then(|tab| match &mut tab.body {
             TabBody::Graph(graph) => Some(graph.active_mut()),
             TabBody::Text(_) => None,
+        })
+    }
+
+    fn active_text(&self) -> Option<&TextState> {
+        self.active_tab().and_then(|tab| match &tab.body {
+            TabBody::Text(text) => Some(text),
+            TabBody::Graph(_) => None,
+        })
+    }
+
+    fn active_text_mut(&mut self) -> Option<&mut TextState> {
+        self.active_tab_mut().and_then(|tab| match &mut tab.body {
+            TabBody::Text(text) => Some(text),
+            TabBody::Graph(_) => None,
         })
     }
 

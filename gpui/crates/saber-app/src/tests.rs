@@ -780,19 +780,13 @@ async fn sidecar_vars_and_signals_open_save_and_reload_graph(cx: &mut TestAppCon
   ]
 }"#;
     app.update(cx, |app, cx| {
-        app.tabs[vars_index].body = TabBody::Text(TextState {
-            content: vars_content.into(),
-            saved_content: vars_content.into(),
-            cursor: 0,
-            scroll_line: 0,
-        });
+        app.tabs[vars_index].body =
+            TabBody::Text(TextState::new(vars_content.into(), vars_content.into()));
         app.save_tab("reference.vars").unwrap();
-        app.tabs[signals_index].body = TabBody::Text(TextState {
-            content: signals_content.into(),
-            saved_content: signals_content.into(),
-            cursor: 0,
-            scroll_line: 0,
-        });
+        app.tabs[signals_index].body = TabBody::Text(TextState::new(
+            signals_content.into(),
+            signals_content.into(),
+        ));
         app.save_tab("reference.signals").unwrap();
         app.active_tab = Some(graph_index);
         cx.notify();
@@ -820,12 +814,7 @@ async fn sidecar_vars_and_signals_open_save_and_reload_graph(cx: &mut TestAppCon
     // Invalid sidecar edits surface diagnostics on save.
     let bad_vars = "{ not json";
     app.update(cx, |app, cx| {
-        app.tabs[vars_index].body = TabBody::Text(TextState {
-            content: bad_vars.into(),
-            saved_content: bad_vars.into(),
-            cursor: 0,
-            scroll_line: 0,
-        });
+        app.tabs[vars_index].body = TabBody::Text(TextState::new(bad_vars.into(), bad_vars.into()));
         app.save_tab("reference.vars").unwrap();
         app.active_tab = Some(graph_index);
         cx.notify();
@@ -3121,4 +3110,199 @@ async fn agent_modal_uses_selected_node_defaults_and_validates_prompt(cx: &mut T
         }
         _ => panic!("agent modal should remain open after validation error"),
     });
+}
+
+#[gpui::test]
+async fn text_editor_selection_find_replace_mouse_and_clipboard(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("text-editor");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("scripts/math.py", cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("scripts/math.py")
+        );
+        let text = app.active_text().unwrap();
+        assert_eq!(text.cursor, 0);
+        assert_eq!(text.anchor, 0);
+        let (origin, size) = (app.text_editor_origin.get(), app.text_editor_size.get());
+        assert!(size.x > 0.0 && size.y > 0.0, "{origin:?} {size:?}");
+    });
+
+    // Keyboard selection is replaced by typing.
+    for _ in 0..3 {
+        cx.simulate_keystrokes("shift-right");
+    }
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((0, 3)));
+    });
+    cx.simulate_input("pub");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert!(text.content.starts_with("pub source() -> int:"));
+        assert_eq!(text.anchor, 3);
+        assert_eq!(text.cursor, 3);
+    });
+
+    // Ctrl+A + Ctrl+C writes the whole buffer to the clipboard.
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes("ctrl-c");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(
+            selection_range(text.anchor, text.cursor),
+            Some((0, text.content.len()))
+        );
+        assert_eq!(
+            app.status,
+            format!("Copied {} chars", text.content.chars().count())
+        );
+    });
+
+    // Reset to a controlled buffer for find/replace.
+    let content = "alpha beta alpha\nsecond alpha line\n";
+    app.update(cx, |app, cx| {
+        let text = app.active_text_mut().unwrap();
+        text.content = content.into();
+        text.saved_content = content.into();
+        text.cursor = 0;
+        text.anchor = 0;
+        text.scroll_line = 0;
+        text.find = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("alpha");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        let find = text.find.as_ref().expect("find bar open");
+        assert_eq!(find.query.value, "alpha");
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((0, 5)));
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((11, 16)));
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((24, 29)));
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((0, 5)));
+    });
+
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("ALPHA");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(text.content, "ALPHA beta alpha\nsecond alpha line\n");
+        let find = text.find.as_ref().unwrap();
+        assert_eq!(find.focus, TextFindFocus::Replace);
+        assert_eq!(find.replacement.value, "ALPHA");
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((11, 16)));
+    });
+    app.update(cx, |app, cx| {
+        app.text_find_replace_all(cx);
+    });
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(text.content, "ALPHA beta ALPHA\nsecond ALPHA line\n");
+        assert!(text.find.is_some());
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.active_text().unwrap().find.is_none());
+    });
+
+    // Mouse drag selection maps coordinates to line/column offsets.
+    let content = "first line\nsecond line\nthird line\n";
+    app.update(cx, |app, cx| {
+        let text = app.active_text_mut().unwrap();
+        text.content = content.into();
+        text.saved_content = content.into();
+        text.cursor = 0;
+        text.anchor = 0;
+        text.scroll_line = 0;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = app.read_with(cx, |app, _| {
+        let origin = app.text_editor_origin.get();
+        let padding = crate::text_editor::TEXT_EDITOR_PADDING;
+        point(
+            px(origin.x
+                + padding
+                + crate::text_editor::TEXT_EDITOR_NUMBER_WIDTH
+                + 2.0 * crate::text_editor::TEXT_EDITOR_CHAR_WIDTH),
+            px(origin.y + padding + crate::text_editor::TEXT_EDITOR_LINE_HEIGHT * 0.5),
+        )
+    });
+    let end = app.read_with(cx, |app, _| {
+        let origin = app.text_editor_origin.get();
+        let padding = crate::text_editor::TEXT_EDITOR_PADDING;
+        point(
+            px(origin.x
+                + padding
+                + crate::text_editor::TEXT_EDITOR_NUMBER_WIDTH
+                + 4.0 * crate::text_editor::TEXT_EDITOR_CHAR_WIDTH),
+            px(origin.y + padding + crate::text_editor::TEXT_EDITOR_LINE_HEIGHT * 1.5),
+        )
+    });
+    cx.simulate_mouse_move(start, None, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((2, 15)));
+        assert!(!text.mouse_selecting);
+    });
+
+    // Double-click selects the word under the pointer.
+    let word_point = app.read_with(cx, |app, _| {
+        let origin = app.text_editor_origin.get();
+        let padding = crate::text_editor::TEXT_EDITOR_PADDING;
+        point(
+            px(origin.x
+                + padding
+                + crate::text_editor::TEXT_EDITOR_NUMBER_WIDTH
+                + 1.0 * crate::text_editor::TEXT_EDITOR_CHAR_WIDTH),
+            px(origin.y + padding + crate::text_editor::TEXT_EDITOR_LINE_HEIGHT * 0.5),
+        )
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.on_text_editor_mouse_down(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: word_point,
+                    modifiers: Modifiers::default(),
+                    click_count: 2,
+                    first_mouse: false,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    app.read_with(cx, |app, _| {
+        let text = app.active_text().unwrap();
+        assert_eq!(selection_range(text.anchor, text.cursor), Some((0, 5)));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = root;
 }

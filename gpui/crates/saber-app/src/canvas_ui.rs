@@ -1,4 +1,7 @@
 use super::*;
+use crate::text_editor::{
+    TEXT_EDITOR_CHAR_WIDTH, TEXT_EDITOR_LINE_HEIGHT, TEXT_EDITOR_NUMBER_WIDTH, TEXT_EDITOR_PADDING,
+};
 
 impl SaberApp {
     fn render_comment(
@@ -1108,59 +1111,273 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn text_token_color(kind: TokenKind) -> Rgba {
+        match kind {
+            TokenKind::Plain => rgb(TEXT),
+            TokenKind::Keyword => syntax_keyword_color(),
+            TokenKind::Type => syntax_type_color(),
+            TokenKind::String => syntax_string_color(),
+            TokenKind::Number => syntax_number_color(),
+            TokenKind::Comment => syntax_comment_color(),
+            TokenKind::Property => syntax_property_color(),
+            TokenKind::Operator => syntax_operator_color(),
+        }
+    }
+
+    fn text_find_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        handler: impl Fn(&mut SaberApp, &mut Context<SaberApp>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .px_2()
+            .py_1()
+            .relative()
+            .cursor_pointer()
+            .child(chamfer_surface(
+                Some(rgb(PANEL_ALT)),
+                Some((1.0, rgb(BORDER))),
+                3.0,
+            ))
+            .text_size(px(10.0))
+            .text_color(rgb(TEXT))
+            .child(label)
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                handler(app, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_text_find_bar(
+        &self,
+        text: &TextState,
+        find: &TextFindState,
+        matches: &[(usize, usize)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selection = selection_range(text.anchor, text.cursor);
+        let current_index = matches
+            .iter()
+            .position(|(start, end)| selection == Some((*start, *end)));
+        let match_label = if find.query.value.is_empty() {
+            String::new()
+        } else if matches.is_empty() {
+            "0 matches".to_string()
+        } else if let Some(index) = current_index {
+            format!("{}/{}", index + 1, matches.len())
+        } else {
+            format!("{} matches", matches.len())
+        };
+        let query_focused = find.focus == TextFindFocus::Query;
+        let replace_focused = find.focus == TextFindFocus::Replace;
+        let query_input = input_box(
+            "text-find-query".into(),
+            &find.query.value,
+            find.query.cursor,
+            query_focused,
+            "Find…",
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                app.set_text_find_focus(TextFindFocus::Query, cx);
+            }),
+        );
+        let replace_input = input_box(
+            "text-find-replace".into(),
+            &find.replacement.value,
+            find.replacement.cursor,
+            replace_focused,
+            "Replace…",
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                app.set_text_find_focus(TextFindFocus::Replace, cx);
+            }),
+        );
+        div()
+            .id("text-find-bar")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .bg(rgb(PANEL_ALT))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(div().flex_1().min_w(px(64.0)).child(query_input))
+            .child(
+                div()
+                    .min_w(px(42.0))
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .child(match_label),
+            )
+            .child(self.text_find_button("text-find-prev", "‹", cx, |app, cx| {
+                app.text_find_step(true, cx);
+            }))
+            .child(self.text_find_button("text-find-next", "›", cx, |app, cx| {
+                app.text_find_step(false, cx);
+            }))
+            .child(div().w(px(1.0)).h(px(16.0)).bg(rgb(BORDER)))
+            .child(div().flex_1().min_w(px(64.0)).child(replace_input))
+            .child(
+                self.text_find_button("text-find-replace-one", "Repl", cx, |app, cx| {
+                    app.text_find_replace_current(cx)
+                }),
+            )
+            .child(
+                self.text_find_button("text-find-replace-all", "All", cx, |app, cx| {
+                    app.text_find_replace_all(cx)
+                }),
+            )
+            .child(
+                self.text_find_button("text-find-close", "×", cx, |app, cx| {
+                    app.close_text_find(cx);
+                }),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_text_editor(
         &self,
         tab: &OpenTab,
         text: &TextState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let language = language_for_path(&tab.path);
         let lines = line_texts(&text.content);
+        let syntax_lines = highlight_lines(language, &text.content);
+        let selection = selection_range(text.anchor, text.cursor);
+        let find_matches_list = text
+            .find
+            .as_ref()
+            .map(|find| find_matches(&text.content, &find.query.value))
+            .unwrap_or_default();
         let cursor_line = line_index_at(&text.content, text.cursor);
-        let start_line = text.scroll_line.min(cursor_line);
-        let visible_lines = 34usize;
+        let cursor_line_start = line_start_offset(&text.content, cursor_line);
+        let cursor_column = text.content[cursor_line_start..text.cursor.min(text.content.len())]
+            .chars()
+            .count()
+            + 1;
+        let visible_lines = self.text_visible_lines().max(1);
+        let max_start = lines.len().saturating_sub(visible_lines);
+        let start_line = text.scroll_line.min(max_start).min(cursor_line);
         let end_line = (start_line + visible_lines).min(lines.len());
         let mut rows: Vec<AnyElement> = Vec::new();
         for (line_index, line_text) in lines.iter().enumerate().take(end_line).skip(start_line) {
             let line_text = *line_text;
             let line_offset = line_start_offset(&text.content, line_index);
-            let is_cursor = line_index == cursor_line;
-            let number_size = 48.0;
+            let is_cursor_line = line_index == cursor_line;
+            let indent_columns = leading_indent_columns(line_text);
+            let guides: Vec<AnyElement> = if line_text.trim().is_empty() {
+                Vec::new()
+            } else {
+                (0..(indent_columns / 4))
+                    .map(|level| {
+                        div()
+                            .absolute()
+                            .left(px((level as f32 * 4.0 + 2.0) * TEXT_EDITOR_CHAR_WIDTH))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(1.0))
+                            .bg(rgba(0x8892a655))
+                            .into_any_element()
+                    })
+                    .collect()
+            };
+            let syntax = syntax_lines
+                .get(line_index)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let spans = styled_line_spans(
+                line_text.len(),
+                line_offset,
+                syntax,
+                selection,
+                &find_matches_list,
+                is_cursor_line.then_some(text.cursor),
+            );
             let mut content_row = div()
+                .relative()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex()
                 .items_center()
                 .font_family(code_font_family())
-                .text_size(px(12.5));
-            if is_cursor {
-                let relative = clamp_cursor(line_text, text.cursor.saturating_sub(line_offset));
-                let (before, after) = line_text.split_at(relative);
-                content_row = content_row
-                    .child(div().text_color(rgb(0xd8deea)).child(before.to_string()))
-                    .child(div().w(px(1.5)).h(px(16.0)).bg(rgb(ACCENT)))
-                    .child(div().text_color(rgb(0xd8deea)).child(after.to_string()));
-            } else {
-                content_row =
-                    content_row.child(div().text_color(rgb(0xb9c1d0)).child(line_text.to_string()));
-            }
-            rows.push(
-                div()
+                .text_size(px(12.5))
+                .whitespace_nowrap();
+            let mut cursor_drawn = false;
+            for span in &spans {
+                if is_cursor_line && !cursor_drawn && span.start + line_offset >= text.cursor {
+                    content_row =
+                        content_row.child(div().flex_none().w(px(1.5)).h(px(16.0)).bg(rgb(ACCENT)));
+                    cursor_drawn = true;
+                }
+                let mut piece = div()
                     .flex()
                     .items_center()
-                    .h(px(19.0))
-                    .child(
-                        div()
-                            .w(px(number_size))
-                            .pr_3()
-                            .text_right()
-                            .font_family(code_font_family())
-                            .text_size(px(10.5))
-                            .text_color(rgb(0x5c6678))
-                            .child(format!("{}", line_index + 1)),
-                    )
-                    .child(content_row)
-                    .into_any_element(),
-            );
+                    .h(px(18.0))
+                    .text_color(Self::text_token_color(span.kind))
+                    .child(line_text[span.start..span.end].to_string());
+                if span.selected {
+                    piece = piece.bg(rgba(0x4d6fb866));
+                } else if span.matched {
+                    piece = piece.bg(rgba(0xf2c14e38));
+                }
+                content_row = content_row.child(piece);
+            }
+            if is_cursor_line && !cursor_drawn {
+                content_row =
+                    content_row.child(div().flex_none().w(px(1.5)).h(px(16.0)).bg(rgb(ACCENT)));
+            }
+            let content_area = div()
+                .relative()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .flex()
+                .items_center()
+                .children(guides)
+                .child(content_row);
+            let line_number = div()
+                .w(px(TEXT_EDITOR_NUMBER_WIDTH))
+                .pr(px(10.0))
+                .flex_none()
+                .text_right()
+                .font_family(code_font_family())
+                .text_size(px(10.5))
+                .text_color(rgb(0x5c6678))
+                .child(format!("{}", line_index + 1));
+            let row = div()
+                .id(format!("text-line-{}", line_index))
+                .flex()
+                .items_center()
+                .h(px(TEXT_EDITOR_LINE_HEIGHT))
+                .when(is_cursor_line, |row| row.bg(rgba(0x7c9cff10)))
+                .child(line_number)
+                .child(content_area);
+            rows.push(row.into_any_element());
         }
-        let path_for_focus = tab.path.clone();
+        let selection_label = selection
+            .map(|(start, end)| {
+                let count = text.content[start..end].chars().count();
+                format!("  ·  {count} selected")
+            })
+            .unwrap_or_default();
+        let find_bar = text
+            .find
+            .as_ref()
+            .map(|find| self.render_text_find_bar(text, find, &find_matches_list, cx));
+        let origin_slot = self.text_editor_origin.clone();
+        let size_slot = self.text_editor_size.clone();
         div()
             .id("text-editor")
             .flex_1()
@@ -1169,15 +1386,6 @@ impl SaberApp {
             .flex_col()
             .bg(rgb(CANVAS))
             .cursor(CursorStyle::IBeam)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, _: &MouseDownEvent, window, cx| {
-                    app.terminal.focused = false;
-                    window.focus(&app.focus_handle, cx);
-                    app.status = format!("Editing {}", path_for_focus);
-                    cx.notify();
-                }),
-            )
             .child(
                 div()
                     .h(px(28.0))
@@ -1191,19 +1399,26 @@ impl SaberApp {
                     .border_color(rgb(BORDER))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .text_size(px(11.0))
                             .text_color(rgb(MUTED))
                             .child(format!(
-                                "{}  ·  UTF-8  ·  Ln {}, Col {}",
+                                "{}  ·  {}  ·  UTF-8  ·  Ln {}, Col {}{}",
                                 tab.path,
+                                language.label(),
                                 cursor_line + 1,
-                                text.cursor
-                                    .saturating_sub(line_start_offset(&text.content, cursor_line))
-                                    + 1
+                                cursor_column,
+                                selection_label
                             )),
                     )
                     .child(
                         div()
+                            .flex_none()
+                            .pl_2()
                             .text_size(px(10.0))
                             .text_color(rgb(if text.content != text.saved_content {
                                 WARNING
@@ -1217,6 +1432,7 @@ impl SaberApp {
                             }),
                     ),
             )
+            .when_some(find_bar, |editor, bar| editor.child(bar))
             .when_some(tab.load_error.clone(), |editor, error| {
                 editor.child(
                     div()
@@ -1230,13 +1446,55 @@ impl SaberApp {
             })
             .child(
                 div()
+                    .id("text-editor-body")
+                    .relative()
                     .flex_1()
                     .min_h(px(0.0))
-                    .p_2()
                     .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .children(rows),
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                            app.terminal.focused = false;
+                            window.focus(&app.focus_handle, cx);
+                            app.on_text_editor_mouse_down(event, window, cx);
+                        }),
+                    )
+                    .on_scroll(cx.listener(Self::on_text_editor_scroll))
+                    .child(
+                        canvas(
+                            move |bounds, _window, _cx| {
+                                origin_slot.set(Vec2::new(
+                                    bounds.origin.x.as_f32(),
+                                    bounds.origin.y.as_f32(),
+                                ));
+                                size_slot.set(Vec2::new(
+                                    bounds.size.width.as_f32(),
+                                    bounds.size.height.as_f32(),
+                                ));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .right_0()
+                            .bottom_0()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .pl(px(TEXT_EDITOR_PADDING))
+                            .pr(px(TEXT_EDITOR_PADDING))
+                            .pt(px(TEXT_EDITOR_PADDING))
+                            .children(rows),
+                    ),
             )
             .into_any_element()
     }

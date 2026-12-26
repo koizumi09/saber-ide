@@ -805,6 +805,34 @@ pub fn pin_disconnected_color() -> Rgba {
     rgba_from_hex(active_base().pin_disconnected, 1.0)
 }
 
+pub fn syntax_keyword_color() -> Rgba {
+    rgba_from_hex(active_base().accent_text, 1.0)
+}
+
+pub fn syntax_string_color() -> Rgba {
+    rgba_from_hex(active_base().success, 1.0)
+}
+
+pub fn syntax_number_color() -> Rgba {
+    rgba_from_hex(active_base().warning, 1.0)
+}
+
+pub fn syntax_comment_color() -> Rgba {
+    rgba_from_hex(active_base().text_muted, 0.9)
+}
+
+pub fn syntax_type_color() -> Rgba {
+    rgba_from_hex(active_base().pin_connected, 1.0)
+}
+
+pub fn syntax_property_color() -> Rgba {
+    rgba_from_hex(active_base().accent, 1.0)
+}
+
+pub fn syntax_operator_color() -> Rgba {
+    rgba_from_hex(active_base().text_muted, 0.9)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -837,6 +865,24 @@ mod tests {
                 dracula_disconnected.b
             )
         );
+    }
+
+    #[test]
+    fn syntax_colors_follow_active_theme() {
+        set_active("saber", ThemeMode::Dark);
+        let dark_keyword = syntax_keyword_color();
+        let dark_string = syntax_string_color();
+        assert_ne!(
+            (dark_keyword.r, dark_keyword.g, dark_keyword.b),
+            (dark_string.r, dark_string.g, dark_string.b)
+        );
+        set_active("solarized", ThemeMode::Light);
+        let light_keyword = syntax_keyword_color();
+        assert_ne!(
+            (dark_keyword.r, dark_keyword.g, dark_keyword.b),
+            (light_keyword.r, light_keyword.g, light_keyword.b)
+        );
+        set_active("saber", ThemeMode::Dark);
     }
 
     #[test]

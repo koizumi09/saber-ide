@@ -776,6 +776,23 @@ impl SaberApp {
             return;
         }
 
+        if matches!(
+            self.active_tab(),
+            Some(OpenTab {
+                body: TabBody::Text(_),
+                ..
+            })
+        ) {
+            if self.active_text().is_some_and(|text| text.find.is_some()) {
+                self.handle_text_find_key(event, cx);
+            } else {
+                self.handle_text_editor_key(event, cx);
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         let editing_text = self
             .active_tab()
             .is_some_and(|tab| matches!(tab.body, TabBody::Text(_)));
@@ -968,88 +985,6 @@ impl SaberApp {
             return;
         }
 
-        let changed = match self.active_tab_mut() {
-            Some(OpenTab {
-                body: TabBody::Text(text),
-                ..
-            }) => match key.as_str() {
-                "backspace" => {
-                    delete_prev(&mut text.content, &mut text.cursor);
-                    true
-                }
-                "delete" => {
-                    delete_next(&mut text.content, &mut text.cursor);
-                    true
-                }
-                "left" => {
-                    move_left(&text.content, &mut text.cursor);
-                    false
-                }
-                "right" => {
-                    move_right(&text.content, &mut text.cursor);
-                    false
-                }
-                "up" => {
-                    move_up(&text.content, &mut text.cursor);
-                    false
-                }
-                "down" => {
-                    move_down(&text.content, &mut text.cursor);
-                    false
-                }
-                "home" => {
-                    move_home(&text.content, &mut text.cursor);
-                    false
-                }
-                "end" => {
-                    move_end(&text.content, &mut text.cursor);
-                    false
-                }
-                "enter" => {
-                    insert_text(&mut text.content, &mut text.cursor, "\n");
-                    true
-                }
-                "tab" => {
-                    insert_text(&mut text.content, &mut text.cursor, "    ");
-                    true
-                }
-                _ => {
-                    if let Some(insert) = keystroke.key_char.as_deref() {
-                        if !ctrl && !alt && !insert.is_empty() && !event.prefer_character_input {
-                            insert_text(&mut text.content, &mut text.cursor, insert);
-                            true
-                        } else if let Some(insert) = keystroke.key_char.as_deref() {
-                            if !ctrl && !alt && !insert.is_empty() {
-                                insert_text(&mut text.content, &mut text.cursor, insert);
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                }
-            },
-            _ => false,
-        };
-        if changed {
-            if let Some(OpenTab {
-                body: TabBody::Text(text),
-                ..
-            }) = self.active_tab_mut()
-            {
-                let line = line_index_at(&text.content, text.cursor);
-                if line < text.scroll_line {
-                    text.scroll_line = line;
-                } else if line > text.scroll_line + 30 {
-                    text.scroll_line = line.saturating_sub(30);
-                }
-            }
-            self.status = "Modified".into();
-        }
         cx.notify();
         cx.stop_propagation();
     }

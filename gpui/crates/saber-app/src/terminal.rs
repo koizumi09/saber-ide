@@ -806,7 +806,9 @@ impl SaberApp {
                 cx.notify();
             }
             cx.stop_propagation();
+            return;
         }
+        self.on_text_editor_root_mouse_move(event, cx);
     }
 
     pub(crate) fn on_root_mouse_up(
@@ -818,6 +820,7 @@ impl SaberApp {
         if self.terminal.dragging.take().is_some() {
             cx.notify();
         }
+        self.on_text_editor_root_mouse_up(cx);
     }
 
     fn sync_terminal_size(&mut self, window: &Window) {

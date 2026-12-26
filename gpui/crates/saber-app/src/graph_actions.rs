@@ -1069,12 +1069,7 @@ impl SaberApp {
                     }
                     Err(error) => OpenTab {
                         path: path.to_string(),
-                        body: TabBody::Text(TextState {
-                            content: text.clone(),
-                            saved_content: text,
-                            cursor: 0,
-                            scroll_line: 0,
-                        }),
+                        body: TabBody::Text(TextState::new(text.clone(), text)),
                         load_error: Some(format!("Invalid Excalidraw JSON: {error}")),
                     },
                 },
@@ -1088,12 +1083,7 @@ impl SaberApp {
             match read_text_file(&root, path) {
                 Ok(content) => OpenTab {
                     path: path.to_string(),
-                    body: TabBody::Text(TextState {
-                        cursor: 0,
-                        saved_content: content.clone(),
-                        content,
-                        scroll_line: 0,
-                    }),
+                    body: TabBody::Text(TextState::new(content.clone(), content)),
                     load_error: None,
                 },
                 Err(error) => {
