@@ -103,9 +103,36 @@ There is no DOM or browser DevTools in GPUI. Use these layers:
    cd gpui
    cargo run -p saber-app --bin saber-ide-gpui -- [project-path]
    ```
-   Snapshot the desktop with `cosmic-screenshot --interactive=false --modal=false --notify=false --save-dir /tmp/opencode`; it prints the saved `Screenshot_*.png` path. Crop/resize with Python PIL or ffmpeg before inspecting. `xdotool` cannot drive native Wayland windows, and `ffmpeg -f x11grab` on `:1` does not capture the Wayland window (XWayland root is black), so do not use those for live snapshots.
+   Snapshot the desktop with `cosmic-screenshot --interactive=false --modal=false --notify=false --save-dir /tmp/opencode`; it prints the saved `Screenshot_*.png` path. Crop/resize with Python PIL or ffmpeg before inspecting. `xdotool` cannot drive native Wayland windows, and `ffmpeg -f x11grab` on `:1` does not capture the Wayland window (XWayland root is black), so do not use those for live snapshots. For agent-driven live interaction use the virtual-input daemon below.
 3. **Headless Linux / interactive automation.** For CI or isolated runs use `xvfb-run -a` with Mesa lavapipe for software Vulkan. Verify X11-under-Xvfb input automation when it is first needed; prefer the in-process GPUI test context for deterministic interaction tests rather than OS-level coordinate clicking.
 4. **`gpui-agent` MCP is optional, not the default.** It provides element snapshots with refs, clicks, typing, drags, screenshots, and probes, but requires a patched GPUI checkout and a dev-only in-app crate. Do not introduce it unless coordinate-based driving and headless tests prove insufficient; if adopted, keep it behind a non-default feature and document the branch/version patch here.
+
+#### Driving the live Wayland app with the virtual-input daemon
+
+`gpui/scripts/waydrv.py` (daemon) and `gpui/scripts/drive.py` (CLI client) let an agent drive the live GPUI window with real pointer and keyboard input on the COSMIC Wayland desktop. Neither tool is part of a release build; they live outside the Cargo crates and use only the Python standard library. They require write access to `/dev/uinput` (udev ACL or the `input`/`uinput` group) and do not depend on `wtype`, `ydotool`, or `xdotool` (none of which can inject input into native Wayland surfaces reliably here).
+
+Start a session against a scratch copy of the fixture project so ad hoc edits do not dirty `tests/fixtures/`:
+
+```bash
+rm -rf /tmp/opencode/saber-demo && cp -r tests/fixtures/project /tmp/opencode/saber-demo
+mkdir -p /tmp/opencode/shots
+python3 gpui/scripts/waydrv.py &          # prints "ready"; socket: /tmp/opencode/waydrv.sock
+SABER_CLI=../saber-foundry/target/debug/saber \
+  ./gpui/run.sh /tmp/opencode/saber-demo &  # or run the built binary directly
+```
+
+Take screenshots and send input:
+
+```bash
+cosmic-screenshot --interactive=false --modal=false --notify=false --save-dir /tmp/opencode/shots
+python3 gpui/scripts/drive.py "combo ALT+TAB" "sleep 0.5"
+python3 gpui/scripts/drive.py "click 960 590" "sleep 0.8"
+python3 gpui/scripts/drive.py "type my_double" "key ESC"
+```
+
+Inspect the printed `Screenshot_*.png` with the image viewer/read tool. For coordinate targeting, annotate crops with a PIL grid (e.g. say `1920x1080` screenshot pixels map 1:1 to pointer coordinates; crop the window region and draw 100px grid lines). Screenshots do **not** include the cursor, so target widgets from the rendered image and confirm actions by the resulting UI/status change. Tools live in `gpui/scripts/`; both default to `/tmp/opencode/waydrv.sock` (`$WAYDRV_SOCK` overrides it). The daemon assumes a 1920x1080 logical screen by default (`$WAYDRV_SCREEN=WIDTHxHEIGHT` overrides it).
+
+`drive.py` forwards each argument as one newline-delimited command to `waydrv.py` (see the `waydrv.py` docstring for the full list): `move X Y`, `click X Y [left|right|middle]`, `down`/`up [btn]`, `scroll N`, `key NAME` (Linux key name from the script's `KEYMAP`), `combo MOD+KEY` (aliases `ALT`, `CTRL`, `SHIFT`, `SUPER`/`META`), `type TEXT` (ASCII only), and `sleep SECONDS`. For drags, issue `move` then `down`, intermediate `move` steps, and `up`; for text entry, click the field first and `sleep` briefly before typing. `Alt+Tab` switches/raises windows when the GPUI window is behind another window. Stop both processes when finished (the daemon destroys the virtual input device and removes the socket on exit) and keep automated scenarios reproducible with headless `#[gpui::test]`/visual tests where possible; live driving is for exploratory UI checks and debugging.
 
 Run formatting and linting before committing GPUI changes:
 ```bash
