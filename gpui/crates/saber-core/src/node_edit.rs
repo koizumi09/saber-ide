@@ -68,6 +68,100 @@ pub fn set_event_mode(node: &mut CanvasNode, mode: crate::canvas::EventMode) -> 
     true
 }
 
+/// Rebuild an `emit` or `listen` node's data pins from a declared signal's
+/// outputs (or the generic legacy `payload: any` pin when `signal` is `None`).
+/// Existing pins with matching output names keep their ids; returns whether the
+/// node changed and the list of removed data pin ids so callers can prune wires.
+pub fn sync_event_node(
+    node: &mut CanvasNode,
+    signal: Option<&GraphSignalDef>,
+    mut make_id: impl FnMut(&str) -> String,
+) -> (bool, Vec<String>) {
+    if node.title != "emit" && node.title != "listen" {
+        return (false, Vec::new());
+    }
+    let before = node.clone();
+    let legacy;
+    let outputs = match signal {
+        Some(signal) => signal.outputs.as_slice(),
+        None => {
+            legacy = GraphSignalDef::legacy("");
+            legacy.outputs.as_slice()
+        }
+    };
+    let side = if node.title == "emit" {
+        PinSide::Input
+    } else {
+        PinSide::Output
+    };
+    let existing_data: Vec<CanvasPin> = node
+        .pins
+        .iter()
+        .filter(|pin| pin.kind == PinKind::Data && pin.side == side)
+        .cloned()
+        .collect();
+    let mut used_existing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut pins: Vec<CanvasPin> = node
+        .pins
+        .iter()
+        .filter(|pin| pin.kind == PinKind::Exec)
+        .cloned()
+        .collect();
+    for (index, output) in outputs.iter().enumerate() {
+        let name = output.name.trim().to_string();
+        let data_type = output.data_type.trim().to_string();
+        let matched = existing_data
+            .iter()
+            .find(|pin| {
+                !used_existing.contains(&pin.id)
+                    && pin
+                        .label
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|label| label == name)
+            })
+            .or_else(|| {
+                existing_data.get(index).filter(|pin| {
+                    !used_existing.contains(&pin.id)
+                        && !existing_data.iter().any(|other| {
+                            !used_existing.contains(&other.id)
+                                && other
+                                    .label
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_some_and(|label| label == name)
+                        })
+                })
+            })
+            .cloned();
+        let pin_id = if let Some(matched) = &matched {
+            used_existing.insert(matched.id.clone());
+            matched.id.clone()
+        } else {
+            make_id("pin")
+        };
+        pins.push(CanvasPin {
+            id: pin_id,
+            kind: PinKind::Data,
+            side,
+            label: Some(name),
+            data_type: Some(data_type),
+            is_error: false,
+            ordinal: index,
+        });
+    }
+    let new_ids: std::collections::HashSet<&str> = pins.iter().map(|pin| pin.id.as_str()).collect();
+    let removed: Vec<String> = node
+        .pins
+        .iter()
+        .filter(|pin| pin.kind == PinKind::Data && !new_ids.contains(pin.id.as_str()))
+        .map(|pin| pin.id.clone())
+        .collect();
+    node.pins = pins;
+    sync_node_layout(node);
+    (*node != before, removed)
+}
+
 pub fn sync_variable_node(
     node: &mut CanvasNode,
     variable_name: &str,
@@ -719,5 +813,139 @@ mod tests {
             sync_callable_reference(&mut builtin_node, true, |_| "x".into()),
             (false, Vec::new())
         );
+    }
+
+    #[test]
+    fn sync_event_node_rebuilds_signal_pins_and_preserves_matching_ids() {
+        let builtins = crate::catalog::builtin_nodes();
+        let emit_def = builtins.iter().find(|node| node.name == "emit").unwrap();
+        let listen_def = builtins.iter().find(|node| node.name == "listen").unwrap();
+        let mut emit = crate::canvas::create_node_from_definition(emit_def, 0.0, 0.0, |prefix| {
+            format!("{prefix}-1")
+        });
+        let mut listen =
+            crate::canvas::create_node_from_definition(listen_def, 100.0, 0.0, |prefix| {
+                format!("{prefix}-2")
+            });
+        let signal = GraphSignalDef {
+            id: "sig-order".into(),
+            name: "order".into(),
+            outputs: vec![
+                crate::model::SignalOutputDef {
+                    name: "x".into(),
+                    data_type: "int".into(),
+                },
+                crate::model::SignalOutputDef {
+                    name: "label".into(),
+                    data_type: "string".into(),
+                },
+            ],
+            passthrough: false,
+        };
+        let (emit_changed, removed) =
+            sync_event_node(&mut emit, Some(&signal), |prefix| format!("{prefix}-new"));
+        assert!(emit_changed);
+        assert!(removed.is_empty());
+        let emit_data: Vec<_> = emit
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Input)
+            .collect();
+        assert_eq!(emit_data.len(), 2);
+        assert_eq!(emit_data[0].label.as_deref(), Some("x"));
+        assert_eq!(emit_data[0].data_type.as_deref(), Some("int"));
+        assert_eq!(emit_data[1].label.as_deref(), Some("label"));
+        assert_eq!(emit_data[1].data_type.as_deref(), Some("string"));
+        assert_eq!(
+            emit.pins
+                .iter()
+                .filter(|pin| pin.kind == PinKind::Exec)
+                .count(),
+            2
+        );
+        let (listen_changed, _) =
+            sync_event_node(&mut listen, Some(&signal), |prefix| format!("{prefix}-new"));
+        assert!(listen_changed);
+        let listen_data: Vec<_> = listen
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Output)
+            .collect();
+        assert_eq!(listen_data.len(), 2);
+        assert_eq!(listen_data[0].label.as_deref(), Some("x"));
+        let x_pin_id = listen_data[0].id.clone();
+        let label_pin_id = listen_data[1].id.clone();
+
+        // Renaming/removing outputs keeps matching pins and reports removed ids.
+        let updated = GraphSignalDef {
+            id: "sig-order".into(),
+            name: "order".into(),
+            outputs: vec![
+                crate::model::SignalOutputDef {
+                    name: "x".into(),
+                    data_type: "int".into(),
+                },
+                crate::model::SignalOutputDef {
+                    name: "note".into(),
+                    data_type: "string".into(),
+                },
+            ],
+            passthrough: false,
+        };
+        let (changed, removed) = sync_event_node(&mut listen, Some(&updated), |prefix| {
+            format!("{prefix}-new")
+        });
+        assert!(changed);
+        assert!(removed.is_empty());
+        assert_eq!(
+            listen
+                .pins
+                .iter()
+                .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Output)
+                .count(),
+            2
+        );
+        let x_after = listen
+            .pins
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("x"))
+            .unwrap();
+        assert_eq!(x_after.id, x_pin_id);
+        let note_after = listen
+            .pins
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("note"))
+            .unwrap();
+        assert_eq!(note_after.id, label_pin_id);
+
+        // Removing an output reports its pin id so callers can prune wires.
+        let reduced = GraphSignalDef {
+            id: "sig-order".into(),
+            name: "order".into(),
+            outputs: vec![crate::model::SignalOutputDef {
+                name: "x".into(),
+                data_type: "int".into(),
+            }],
+            passthrough: false,
+        };
+        let (changed, removed) = sync_event_node(&mut listen, Some(&reduced), |prefix| {
+            format!("{prefix}-new")
+        });
+        assert!(changed);
+        assert_eq!(removed, vec![label_pin_id]);
+
+        // Legacy binding restores a single generic payload pin.
+        let (changed, removed) =
+            sync_event_node(&mut emit, None, |prefix| format!("{prefix}-legacy"));
+        assert!(changed);
+        assert_eq!(removed.len(), 1);
+        let emit_data: Vec<_> = emit
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Data)
+            .collect();
+        assert_eq!(emit_data.len(), 1);
+        assert_eq!(emit_data[0].label.as_deref(), Some("payload"));
+        assert_eq!(emit_data[0].data_type.as_deref(), Some("any"));
     }
 }

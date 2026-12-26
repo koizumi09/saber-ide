@@ -216,7 +216,33 @@ impl SaberApp {
                     | PropertyTarget::ReturnPinType(pin_id) => set_pin_type(node, pin_id, &value),
                 }
             };
-            if applied {
+            let mut pins_changed = false;
+            if applied
+                && matches!(target, PropertyTarget::EventName)
+                && let Some(graph) = self.active_graph_mut()
+            {
+                let event_info = graph.graph.node(&node_id).and_then(|node| {
+                    let has_signal = node
+                        .signal_id
+                        .as_deref()
+                        .is_some_and(|id| !id.trim().is_empty());
+                    (!has_signal)
+                        .then(|| node.event_name.as_deref().unwrap_or("").trim().to_string())
+                });
+                if let Some(event_name) = event_info {
+                    let signal = if event_name.is_empty() {
+                        None
+                    } else {
+                        graph
+                            .signals
+                            .iter()
+                            .find(|signal| signal.name == event_name)
+                            .cloned()
+                    };
+                    pins_changed = sync_event_node_pins(graph, &node_id, signal.as_ref());
+                }
+            }
+            if applied || pins_changed {
                 let coalesce = format!("property:{node_id}:{target:?}");
                 self.commit_active_graph(Some(&coalesce));
                 self.status = format!("Updated {target:?}");
@@ -606,6 +632,14 @@ impl SaberApp {
                     "escape" => close_modal = true,
                     "enter" => submit_modal = true,
                     _ => {}
+                },
+                Modal::Signal(state) => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "tab" => state.cycle_focus(keystroke.modifiers.shift),
+                    _ => {
+                        state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
                 },
                 Modal::NewVariable(state) => match key.as_str() {
                     "escape" => {

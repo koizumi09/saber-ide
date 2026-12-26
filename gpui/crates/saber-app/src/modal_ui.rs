@@ -1751,6 +1751,272 @@ impl SaberApp {
         .into_any_element()
     }
 
+    fn render_signal_modal(&self, state: &SignalEditState, cx: &mut Context<Self>) -> AnyElement {
+        let existing = self
+            .active_graph()
+            .map(|graph| graph.signals.clone())
+            .unwrap_or_default();
+        let graph_path = self
+            .active_graph()
+            .map(|graph| graph.path.clone())
+            .unwrap_or_default();
+        let active = state.focus;
+        let editing = state.editing_id.is_some();
+        let errors = state.validation_errors(&existing);
+        let can_submit = errors.is_empty();
+        let visible_error = state.error.clone().or_else(|| {
+            (!state.name.value.trim().is_empty() && !errors.is_empty()).then(|| errors.join("\n"))
+        });
+        let name_field = input_box(
+            "signal-name".into(),
+            &state.name.value,
+            state.name.cursor,
+            active == SignalField::Name,
+            "signal_name",
+        )
+        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+            if let Some(Modal::Signal(state)) = app.modal.as_mut() {
+                state.focus = SignalField::Name;
+                cx.notify();
+            }
+        }));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(if editing { "Edit Signal" } else { "New Signal" }),
+            )
+            .child(div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
+                if graph_path.is_empty() {
+                    "Signal definition stored in the graph .signals sidecar".to_string()
+                } else {
+                    format!("Graph: {graph_path} · stored in .signals")
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Signal name"),
+                    )
+                    .child(name_field),
+            )
+            .child(
+                div()
+                    .id("signal-passthrough-toggle")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        if let Some(Modal::Signal(state)) = app.modal.as_mut() {
+                            state.passthrough = !state.passthrough;
+                            state.error = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .text_size(px(14.0))
+                            .text_color(rgb(if state.passthrough { ACCENT } else { MUTED }))
+                            .child(if state.passthrough { "☑" } else { "☐" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(TEXT))
+                            .child("Passthrough"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child("forward the received value through emitted signals"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Payload outputs"),
+                    )
+                    .child(self.small_button(
+                        "signal-add-output".into(),
+                        "+ Add output".into(),
+                        false,
+                        cx,
+                        |app, _window, cx| {
+                            if let Some(Modal::Signal(state)) = app.modal.as_mut() {
+                                state.add_output();
+                                cx.notify();
+                            }
+                        },
+                    )),
+            );
+        let mut output_rows: Vec<AnyElement> = Vec::new();
+        for (index, output) in state.outputs.iter().enumerate() {
+            let name_field = input_box(
+                format!("signal-output-name-{index}"),
+                &output.name.value,
+                output.name.cursor,
+                active == SignalField::OutputName(index),
+                "name",
+            )
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::Signal(state)) = app.modal.as_mut() {
+                    state.focus = SignalField::OutputName(index);
+                    cx.notify();
+                }
+            }));
+            let type_field = input_box(
+                format!("signal-output-type-{index}"),
+                &output.data_type.value,
+                output.data_type.cursor,
+                active == SignalField::OutputType(index),
+                "int / any",
+            )
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::Signal(state)) = app.modal.as_mut() {
+                    state.focus = SignalField::OutputType(index);
+                    cx.notify();
+                }
+            }));
+            output_rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .w(px(54.0))
+                            .flex_none()
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child(format!("out {}", index + 1)),
+                    )
+                    .child(div().flex_1().min_w(px(90.0)).child(name_field))
+                    .child(div().w(px(118.0)).flex_none().child(type_field))
+                    .child(
+                        div()
+                            .id(format!("signal-output-remove-{index}"))
+                            .flex_none()
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .hover(|style| style.text_color(rgb(ERROR)))
+                            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                                if let Some(Modal::Signal(state)) = app.modal.as_mut() {
+                                    state.remove_output(index);
+                                    cx.notify();
+                                }
+                            }))
+                            .child("×"),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if output_rows.is_empty() {
+            output_rows.push(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("No outputs declared (zero-output signal).")
+                    .into_any_element(),
+            );
+        }
+        body = body.child(
+            div()
+                .id("signal-outputs")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .max_h(px(220.0))
+                .overflow_y_scroll()
+                .children(output_rows),
+        );
+        if let Some(error) = visible_error {
+            body = body.child(
+                div()
+                    .p_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(0x2a1a1f)),
+                        Some((1.0, rgb(ERROR))),
+                        4.0,
+                    ))
+                    .text_size(px(10.5))
+                    .text_color(rgb(ERROR))
+                    .child(error),
+            );
+        }
+        body = body.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(rgb(MUTED))
+                .child(
+                    "Outputs become data pins on bound emit/listen nodes. Supported types match signal declarations (int, string, list<...>, map<string, ...>, any, …).",
+                ),
+        );
+        let cancel = self.new_node_action_button(
+            "signal-cancel",
+            "Cancel",
+            false,
+            true,
+            cx,
+            |app, window, cx| {
+                app.modal = None;
+                window.focus(&app.focus_handle, cx);
+                cx.notify();
+            },
+        );
+        let submit = self.new_node_action_button(
+            "signal-submit",
+            if editing {
+                "Save Signal"
+            } else {
+                "Create Signal"
+            },
+            true,
+            can_submit,
+            cx,
+            |app, window, cx| app.submit_signal_modal(window, cx),
+        );
+        let mut buttons = div().flex().justify_end().gap_2();
+        if editing {
+            buttons = buttons.child(self.new_node_action_button(
+                "signal-delete",
+                "Delete",
+                false,
+                true,
+                cx,
+                |app, window, cx| app.delete_signal_modal(window, cx),
+            ));
+        }
+        body.child(buttons.child(cancel).child(submit))
+            .into_any_element()
+    }
+
     pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(modal) = self.modal.as_ref() else {
             return div().into_any_element();
@@ -3093,6 +3359,7 @@ impl SaberApp {
             Modal::EditContract(state) => self.render_edit_contract_modal(state, cx),
             Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
             Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
+            Modal::Signal(state) => self.render_signal_modal(state, cx),
             Modal::RenameFile { path, name, error } => div()
                 .flex()
                 .flex_col()
@@ -3827,6 +4094,8 @@ impl SaberApp {
             660.0
         } else if matches!(self.modal, Some(Modal::Settings)) {
             620.0
+        } else if matches!(self.modal, Some(Modal::Signal(_))) {
+            580.0
         } else {
             520.0
         };

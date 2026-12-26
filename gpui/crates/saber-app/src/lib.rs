@@ -21,6 +21,8 @@ mod node_contract_modal;
 pub(crate) use node_contract_modal::{EditContractFocus, EditNodeContractState};
 mod settings_ui;
 mod shell_ui;
+mod signal_modal;
+pub(crate) use signal_modal::{SignalEditState, SignalField};
 mod terminal;
 mod text_buffer;
 mod text_editor;
@@ -90,7 +92,7 @@ use saber_core::node_edit::{
     add_break_tuple_output, add_exec_pin, add_return_output, add_start_input,
     remove_break_tuple_output, remove_exec_pin, remove_pin, select_event_signal,
     set_callable_frozen, set_event_mode, set_event_name, set_pin_label, set_pin_type,
-    sync_callable_reference, sync_variable_node, update_literal_value,
+    sync_callable_reference, sync_event_node, sync_variable_node, update_literal_value,
 };
 use saber_core::order::default_node_order;
 use saber_core::scaffold::{
@@ -128,6 +130,7 @@ use text_buffer::{
     replace_all_matches, replace_range, selection_range, styled_line_spans, word_range_at,
 };
 
+use edit_actions::sync_event_node_pins;
 use fonts::{
     FontChoice, FontTarget, code_font_family, font_choices, set_active as set_active_fonts,
     ui_font_family,
@@ -579,6 +582,7 @@ enum Modal {
     ConfirmAbstractRegenerate(Box<ConfirmAbstractState>),
     UseGraphNode(UseGraphNodeState),
     NewVariable(NewVariableState),
+    Signal(SignalEditState),
     RenameFile {
         path: String,
         name: TextField,

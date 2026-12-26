@@ -1062,10 +1062,23 @@ impl SaberApp {
                         rows.push(
                             div()
                                 .mt_2()
-                                .text_size(px(10.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(MUTED))
-                                .child("EVENT")
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("EVENT"),
+                                )
+                                .child(self.small_button(
+                                    format!("new-signal-{node_id}"),
+                                    "+ Signal".into(),
+                                    false,
+                                    cx,
+                                    |app, window, cx| app.open_new_signal_modal(window, cx),
+                                ))
                                 .into_any_element(),
                         );
                         if !graph.signals.is_empty() {

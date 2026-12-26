@@ -18,6 +18,10 @@ impl SaberApp {
             self.submit_new_variable_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::Signal(_))) {
+            self.submit_signal_modal(window, cx);
+            return;
+        }
         if matches!(self.modal, Some(Modal::EditAbstract(_))) {
             self.submit_abstract_contract_modal(window, cx);
             return;
@@ -423,7 +427,8 @@ impl SaberApp {
             | Modal::EditContract(_)
             | Modal::ConfirmAbstractRegenerate(_)
             | Modal::UseGraphNode(_)
-            | Modal::NewVariable(_) => {
+            | Modal::NewVariable(_)
+            | Modal::Signal(_) => {
                 window.focus(&self.focus_handle, cx);
             }
         }
@@ -595,6 +600,51 @@ impl SaberApp {
                     if sync_variable_node(node, &variable_name, variables, |_| {
                         next_id.take().unwrap_or_else(|| "pin-extra".into())
                     }) {
+                        pins_changed = true;
+                    }
+                }
+            }
+            if let Some(signals) = signals.as_ref() {
+                let event_nodes: Vec<(String, Option<String>, String)> = graph
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter(|node| node.title == "emit" || node.title == "listen")
+                    .map(|node| {
+                        (
+                            node.id.clone(),
+                            node.signal_id.clone(),
+                            node.event_name.clone().unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                for (node_id, signal_id, event_name) in event_nodes {
+                    let signal_id = signal_id.as_deref().unwrap_or("").trim();
+                    let event_name = event_name.trim();
+                    let resolved = if !signal_id.is_empty() {
+                        signals
+                            .iter()
+                            .find(|signal| signal.id == signal_id)
+                            .cloned()
+                    } else if !event_name.is_empty() {
+                        signals
+                            .iter()
+                            .find(|signal| signal.name == event_name)
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    if !signal_id.is_empty() && resolved.is_none() {
+                        continue;
+                    }
+                    if let Some(declared) = &resolved
+                        && let Some(node) = graph.graph.node_mut(&node_id)
+                        && node.event_name.as_deref() != Some(declared.name.as_str())
+                    {
+                        node.event_name = Some(declared.name.clone());
+                        pins_changed = true;
+                    }
+                    if sync_event_node_pins(graph, &node_id, resolved.as_ref()) {
                         pins_changed = true;
                     }
                 }

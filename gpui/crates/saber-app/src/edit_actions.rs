@@ -1,5 +1,31 @@
 use super::*;
 
+pub(crate) fn sync_event_node_pins(
+    graph: &mut GraphState,
+    node_id: &str,
+    signal: Option<&saber_core::model::GraphSignalDef>,
+) -> bool {
+    let needed = signal
+        .map(|signal| signal.outputs.len())
+        .unwrap_or(1)
+        .max(1);
+    let mut fresh: Vec<String> = (0..needed)
+        .map(|_| new_entity_id(&graph.graph, "pin"))
+        .collect();
+    let Some(node) = graph.graph.node_mut(node_id) else {
+        return false;
+    };
+    let (changed, removed) = sync_event_node(node, signal, |_| {
+        fresh.pop().unwrap_or_else(|| "pin-extra".into())
+    });
+    if !removed.is_empty() {
+        graph.graph.wires.retain(|wire| {
+            !removed.contains(&wire.source_pin_id) && !removed.contains(&wire.target_pin_id)
+        });
+    }
+    changed
+}
+
 impl SaberApp {
     fn comment_anchor_world(&self) -> Vec2 {
         let Some(graph) = self.active_graph() else {
@@ -460,10 +486,12 @@ impl SaberApp {
             let Some(graph) = self.active_graph_mut() else {
                 return;
             };
-            graph
+            let field_changed = graph
                 .graph
                 .node_mut(node_id)
-                .is_some_and(|node| select_event_signal(node, signal.as_ref()))
+                .is_some_and(|node| select_event_signal(node, signal.as_ref()));
+            let pins_changed = sync_event_node_pins(graph, node_id, signal.as_ref());
+            field_changed || pins_changed
         };
         if changed {
             let coalesce = format!("event-config:{node_id}");

@@ -827,6 +827,97 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn signal_row(
+        &self,
+        signal: &saber_core::model::GraphSignalDef,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut meta = if signal.outputs.is_empty() {
+            "0 outputs".to_string()
+        } else {
+            format!(
+                "{} output{}",
+                signal.outputs.len(),
+                if signal.outputs.len() == 1 { "" } else { "s" }
+            )
+        };
+        if signal.passthrough {
+            meta.push_str(" · pass");
+        }
+        let signal_id = signal.id.clone();
+        div()
+            .id(format!("graph-signal-{}", signal.id))
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(22.0))
+            .pl(px(8.0))
+            .pr(px(4.0))
+            .rounded(px(2.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x1d2331)))
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                app.open_edit_signal_modal(&signal_id, window, cx);
+            }))
+            .child(
+                div()
+                    .w(px(8.0))
+                    .text_size(px(8.0))
+                    .text_color(rgb(ACCENT))
+                    .child("◆"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(0xe2e8f3))
+                    .child(signal.name.clone()),
+            )
+            .child(
+                div()
+                    .max_w(px(105.0))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(9.0))
+                    .text_color(rgb(0xa6b0c4))
+                    .child(meta),
+            )
+            .into_any_element()
+    }
+
+    fn signal_section_title(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .mt_1()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xd4dceb))
+                    .child("Signals"),
+            )
+            .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
+            .child(self.small_button(
+                "add-signal".into(),
+                "+ New Signal".into(),
+                false,
+                cx,
+                |app, window, cx| {
+                    app.open_new_signal_modal(window, cx);
+                },
+            ))
+            .into_any_element()
+    }
+
     fn render_graph_variables_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let collapsed = self.variables_panel_collapsed;
         let mut panel = div()
@@ -875,7 +966,7 @@ impl SaberApp {
                             .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
-                            .child("GRAPH VARIABLES"),
+                            .child("GRAPH VARIABLES & SIGNALS"),
                     ),
             );
         if collapsed {
@@ -900,6 +991,12 @@ impl SaberApp {
             .iter()
             .filter(|diagnostic| diagnostic.message.starts_with("flow.vars:"))
             .count();
+        let signal_issue_count = graph
+            .base_diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message.starts_with("flow.signals:"))
+            .count();
+        let signals = graph.signals.clone();
         let languages = graph_languages_in_graph(&graph.graph);
         if variable_issue_count > 0 {
             panel = panel.child(
@@ -918,12 +1015,45 @@ impl SaberApp {
                     )),
             );
         }
+        if signal_issue_count > 0 {
+            panel = panel.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(rgba(0xe06c7566))
+                    .bg(rgba(0xe06c7514))
+                    .text_size(px(10.0))
+                    .text_color(rgb(ERROR))
+                    .child(format!(
+                        "{signal_issue_count} signal issue{}",
+                        if signal_issue_count == 1 { "" } else { "s" }
+                    )),
+            );
+        }
         panel = panel.child(
             div()
                 .text_size(px(9.0))
                 .text_color(rgb(0x9aa5bb))
                 .child(graph_path),
         );
+
+        // Signal definitions.
+        panel = panel.child(self.signal_section_title(cx));
+        if signals.is_empty() {
+            panel = panel.child(
+                div()
+                    .pl(px(8.0))
+                    .text_size(px(10.5))
+                    .text_color(rgb(0x8c96ab))
+                    .child("None"),
+            );
+        } else {
+            for signal in &signals {
+                panel = panel.child(self.signal_row(signal, cx));
+            }
+        }
 
         // General (language-agnostic) section.
         panel = panel.child(self.variable_section_title(

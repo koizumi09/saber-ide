@@ -3374,3 +3374,252 @@ async fn text_editor_selection_find_replace_mouse_and_clipboard(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(&temp_root);
     let _ = root;
 }
+
+#[gpui::test]
+async fn signal_definition_modal_adds_edits_deletes_and_syncs_event_pins(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("signal-modal");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    let (emit_id, listen_id, listen_height_before) = app.update(cx, |app, cx| {
+        let model = app.project.as_ref().unwrap().model.clone();
+        let emit = model
+            .builtins
+            .iter()
+            .find(|node| node.name == "emit")
+            .unwrap()
+            .clone();
+        let listen = model
+            .builtins
+            .iter()
+            .find(|node| node.name == "listen")
+            .unwrap()
+            .clone();
+        let emit_id = app
+            .insert_definition_at(emit, Vec2::new(320.0, 220.0), cx)
+            .unwrap();
+        let listen_id = app
+            .insert_definition_at(listen, Vec2::new(640.0, 220.0), cx)
+            .unwrap();
+        let height = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .node(&listen_id)
+            .unwrap()
+            .height;
+        (emit_id, listen_id, height)
+    });
+
+    // New signal modal creates a definition in the .signals sidecar.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_signal_modal(window, cx);
+        });
+    });
+    app.update(cx, |app, cx| {
+        let Some(Modal::Signal(state)) = app.modal.as_mut() else {
+            panic!("expected signal modal");
+        };
+        assert_eq!(state.outputs.len(), 1);
+        state.name = TextField::new("order_placed");
+        state.passthrough = true;
+        state.outputs[0].name = TextField::new("x");
+        state.outputs[0].data_type = TextField::new("int");
+        state.add_output();
+        state.outputs[1].name = TextField::new("count");
+        state.outputs[1].data_type = TextField::new("string");
+        assert!(state.validation_errors(&[]).is_empty());
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.submit_signal_modal(window, cx);
+        });
+    });
+    let signal_id = app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.signals.len(), 1);
+        assert_eq!(graph.signals[0].name, "order_placed");
+        assert_eq!(graph.signals[0].outputs.len(), 2);
+        assert!(graph.signals[0].passthrough);
+        let id = graph.signals[0].id.clone();
+        assert!(id.starts_with("sig-"));
+        id
+    });
+    let sidecar =
+        std::fs::read_to_string(std::path::Path::new(&root).join("reference.signals")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&sidecar).unwrap();
+    assert_eq!(parsed["signals"][0]["name"], "order_placed");
+    assert_eq!(parsed["signals"][0]["passthrough"], true);
+    assert_eq!(parsed["signals"][0]["outputs"][0]["name"], "x");
+    assert_eq!(parsed["signals"][0]["outputs"][1]["type"], "string");
+
+    // Binding emit/listen to the signal automatically rebuilds their pins.
+    app.update(cx, |app, cx| {
+        app.set_node_event_signal(&emit_id, Some(signal_id.clone()), cx);
+        app.set_node_event_signal(&listen_id, Some(signal_id.clone()), cx);
+    });
+    let (emit_count_pin, listen_count_pin, listen_x_pin, count_wire_id) =
+        app.read_with(cx, |app, _| {
+            let graph = app.active_graph().unwrap();
+            let emit = graph.graph.node(&emit_id).unwrap();
+            assert_eq!(emit.event_name.as_deref(), Some("order_placed"));
+            assert_eq!(emit.signal_id.as_deref(), Some(signal_id.as_str()));
+            let emit_data: Vec<_> = emit
+                .pins
+                .iter()
+                .filter(|pin| pin.kind == PinKind::Data)
+                .collect();
+            assert_eq!(emit_data.len(), 2);
+            assert!(emit_data.iter().all(|pin| pin.side == PinSide::Input));
+            assert_eq!(emit_data[0].label.as_deref(), Some("x"));
+            assert_eq!(emit_data[0].data_type.as_deref(), Some("int"));
+            assert_eq!(emit_data[1].label.as_deref(), Some("count"));
+            assert_eq!(emit_data[1].data_type.as_deref(), Some("string"));
+            assert_eq!(
+                emit.pins
+                    .iter()
+                    .filter(|pin| pin.kind == PinKind::Exec)
+                    .count(),
+                2
+            );
+            let listen = graph.graph.node(&listen_id).unwrap();
+            assert!(listen.height > listen_height_before);
+            let listen_data: Vec<_> = listen
+                .pins
+                .iter()
+                .filter(|pin| pin.kind == PinKind::Data)
+                .collect();
+            assert_eq!(listen_data.len(), 2);
+            assert!(listen_data.iter().all(|pin| pin.side == PinSide::Output));
+            assert_eq!(listen_data[0].label.as_deref(), Some("x"));
+            assert_eq!(listen_data[1].label.as_deref(), Some("count"));
+            let emit_count_pin = emit_data[1].id.clone();
+            let listen_count_pin = listen_data[1].id.clone();
+            let listen_x_pin = listen_data[0].id.clone();
+            let wire_id = "wire-signal-count".to_string();
+            let emit_id = emit_id.clone();
+            let listen_id = listen_id.clone();
+            let count_type = "string".to_string();
+            let source_pin = listen_count_pin.clone();
+            let target_pin = emit_count_pin.clone();
+            // Push via separate update below.
+            (
+                emit_count_pin,
+                listen_count_pin,
+                listen_x_pin,
+                (
+                    wire_id, emit_id, listen_id, count_type, source_pin, target_pin,
+                ),
+            )
+        });
+    let (wire_id, emit_id_for_wire, listen_id_for_wire, count_type, source_pin, target_pin) =
+        count_wire_id;
+    let _ = (&emit_count_pin, &listen_count_pin);
+    app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.graph.wires.push(saber_core::canvas::CanvasWire {
+            id: wire_id,
+            source_node_id: listen_id_for_wire,
+            source_pin_id: source_pin,
+            target_node_id: emit_id_for_wire,
+            target_pin_id: target_pin,
+            kind: PinKind::Data,
+            is_error: false,
+            data_type: Some(count_type),
+            waypoints: Vec::new(),
+            style: WireStyle::Curved,
+        });
+        graph.sync_selection();
+        cx.notify();
+    });
+    let wire_id = "wire-signal-count";
+
+    // Editing the definition renames the signal, updates bound nodes and prunes
+    // pins/wires for removed outputs while preserving matching pins.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_signal_modal(&signal_id, window, cx);
+        });
+    });
+    app.update(cx, |app, cx| {
+        let Some(Modal::Signal(state)) = app.modal.as_mut() else {
+            panic!("expected edit signal modal");
+        };
+        state.name = TextField::new("order_paid");
+        state.remove_output(1);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.submit_signal_modal(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.signals.len(), 1);
+        assert_eq!(graph.signals[0].name, "order_paid");
+        assert_eq!(graph.signals[0].outputs.len(), 1);
+        let emit = graph.graph.node(&emit_id).unwrap();
+        let listen = graph.graph.node(&listen_id).unwrap();
+        assert_eq!(emit.event_name.as_deref(), Some("order_paid"));
+        assert_eq!(listen.event_name.as_deref(), Some("order_paid"));
+        let emit_data: Vec<_> = emit
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Data)
+            .collect();
+        let listen_data: Vec<_> = listen
+            .pins
+            .iter()
+            .filter(|pin| pin.kind == PinKind::Data)
+            .collect();
+        assert_eq!(emit_data.len(), 1);
+        assert_eq!(emit_data[0].label.as_deref(), Some("x"));
+        assert_eq!(listen_data.len(), 1);
+        assert_eq!(listen_data[0].label.as_deref(), Some("x"));
+        assert_eq!(listen_data[0].id, listen_x_pin);
+        assert!(
+            graph
+                .graph
+                .wires
+                .iter()
+                .all(|wire| wire.id != wire_id && wire.source_pin_id != listen_count_pin)
+        );
+    });
+    let sidecar =
+        std::fs::read_to_string(std::path::Path::new(&root).join("reference.signals")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&sidecar).unwrap();
+    assert_eq!(parsed["signals"][0]["name"], "order_paid");
+    assert_eq!(parsed["signals"][0]["outputs"].as_array().unwrap().len(), 1);
+
+    // Delete removes the definition from the sidecar and graph.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_signal_modal(&signal_id, window, cx);
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.delete_signal_modal(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(app.active_graph().unwrap().signals.is_empty());
+    });
+    let sidecar =
+        std::fs::read_to_string(std::path::Path::new(&root).join("reference.signals")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&sidecar).unwrap();
+    assert!(parsed["signals"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

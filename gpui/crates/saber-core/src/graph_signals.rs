@@ -20,7 +20,7 @@ fn push_issue(issues: &mut Vec<NodeIssue>, code: &str, message: String) {
     });
 }
 
-fn is_valid_output_type(type_name: &str) -> bool {
+pub fn is_valid_signal_output_type(type_name: &str) -> bool {
     let text = type_name.trim();
     if text.is_empty() {
         return false;
@@ -32,12 +32,12 @@ fn is_valid_output_type(type_name: &str) -> bool {
         return true;
     }
     if let Some(inner) = text.strip_prefix("list<").and_then(|t| t.strip_suffix('>')) {
-        return is_valid_output_type(inner);
+        return is_valid_signal_output_type(inner);
     }
     if let Some(inner) = text.strip_prefix("map<").and_then(|t| t.strip_suffix('>'))
         && let Some((key, value)) = inner.split_once(',')
     {
-        return key.trim() == "string" && is_valid_output_type(value);
+        return key.trim() == "string" && is_valid_signal_output_type(value);
     }
     false
 }
@@ -204,7 +204,7 @@ pub fn parse_graph_signals_detailed(raw: Option<&str>) -> GraphSignalsParseResul
                         );
                         continue;
                     }
-                    if !is_valid_output_type(output_type) {
+                    if !is_valid_signal_output_type(output_type) {
                         push_issue(
                             &mut issues,
                             "signals-output",
