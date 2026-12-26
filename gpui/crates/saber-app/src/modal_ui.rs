@@ -3356,6 +3356,7 @@ impl SaberApp {
             Modal::ConfirmAbstractRegenerate(state) => {
                 self.render_confirm_abstract_modal(state, cx)
             }
+            Modal::ConfirmLanguageSwitch(state) => self.render_confirm_language_switch(state, cx),
             Modal::EditContract(state) => self.render_edit_contract_modal(state, cx),
             Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
             Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),

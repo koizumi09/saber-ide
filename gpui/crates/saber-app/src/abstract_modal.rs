@@ -1,11 +1,19 @@
 use super::*;
 use crate::input::apply_text_field_key;
 use saber_core::abstract_node::{
-    AbstractContract, apply_contract_to_metadata, contract_from_definition,
-    regenerate_abstract_stub_files, update_catalog_node_entry, validate_abstract_contract,
+    AbstractContract, abstract_target_files, abstract_target_metadata, contract_from_definition,
+    implementation_language, implementation_path, target_definition, update_catalog_node_entry,
+    validate_abstract_contract, validate_abstract_language_target,
 };
 use saber_core::model::NodeKind;
+use saber_core::node_contract::{graph_relative_name, script_relative_name};
 use saber_core::scaffold::{parse_mock_text, resolve_abstract_mock, validate_mock_value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AbstractEditorContext {
+    Modal,
+    Inspector,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct AbstractPinField {
@@ -16,6 +24,8 @@ pub(crate) struct AbstractPinField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AbstractField {
+    LanguageVersion,
+    ScriptFile,
     Comment,
     InputName(usize),
     InputType(usize),
@@ -29,6 +39,9 @@ pub(crate) enum AbstractField {
 #[derive(Clone, Debug)]
 pub(crate) struct AbstractEditState {
     pub(crate) definition: NodeDefinition,
+    pub(crate) language: NewNodeLanguage,
+    pub(crate) language_version: TextField,
+    pub(crate) script_file: TextField,
     pub(crate) comment: TextField,
     pub(crate) exec_in: bool,
     pub(crate) exec_out: bool,
@@ -45,6 +58,22 @@ pub(crate) struct AbstractEditState {
 pub(crate) struct ConfirmAbstractState {
     pub(crate) edit: Box<AbstractEditState>,
     pub(crate) dont_ask: bool,
+    pub(crate) context: AbstractEditorContext,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LanguageSwitchState {
+    pub(crate) edit: AbstractEditState,
+    pub(crate) target_language: NewNodeLanguage,
+    pub(crate) source: AbstractEditorContext,
+    pub(crate) dont_ask: bool,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AbstractInspectorEdit {
+    pub(crate) node_id: String,
+    pub(crate) state: AbstractEditState,
 }
 
 fn mock_text(value: Option<&serde_json::Value>) -> String {
@@ -55,9 +84,32 @@ fn mock_text(value: Option<&serde_json::Value>) -> String {
 
 impl AbstractEditState {
     pub(crate) fn from_definition(definition: &NodeDefinition) -> Self {
+        let language = if definition.kind == NodeKind::Graph {
+            NewNodeLanguage::Graph
+        } else if definition.language.as_deref() == Some("rust") {
+            NewNodeLanguage::Rust
+        } else {
+            NewNodeLanguage::Python
+        };
         let contract = contract_from_definition(definition);
+        let script_file = if language == NewNodeLanguage::Graph {
+            graph_relative_name(definition)
+        } else {
+            script_relative_name(definition)
+        };
+        let language_version = if language == NewNodeLanguage::Graph {
+            String::new()
+        } else {
+            definition
+                .language_version
+                .clone()
+                .unwrap_or_else(|| language.default_version().to_string())
+        };
         Self {
             definition: definition.clone(),
+            language,
+            language_version: TextField::new(language_version),
+            script_file: TextField::new(script_file),
             comment: TextField::new(contract.comment),
             exec_in: contract.exec_in == 1,
             exec_out: contract.exec_out == 1,
@@ -87,6 +139,32 @@ impl AbstractEditState {
         }
     }
 
+    pub(crate) fn target_file_for_language(&self, target: NewNodeLanguage) -> String {
+        let current = self.script_file.value.trim();
+        let source = if current.is_empty() {
+            self.definition.name.trim()
+        } else {
+            current
+        };
+        let stem = source
+            .strip_suffix(".py")
+            .or_else(|| source.strip_suffix(".rs"))
+            .or_else(|| source.strip_suffix(".excalidraw"))
+            .unwrap_or(source);
+        format!("{stem}{}", target.extension())
+    }
+
+    pub(crate) fn with_language_target(&self, target: NewNodeLanguage) -> Self {
+        let mut next = self.clone();
+        if next.language != target {
+            next.language = target;
+            next.language_version = TextField::new(target.default_version());
+            next.script_file = TextField::new(self.target_file_for_language(target));
+            next.error = None;
+        }
+        next
+    }
+
     pub(crate) fn build_contract(&self) -> Result<AbstractContract, String> {
         let mut outputs = Vec::with_capacity(self.outputs.len());
         for (index, pin) in self.outputs.iter().enumerate() {
@@ -107,10 +185,16 @@ impl AbstractEditState {
                 mock: None,
             })
             .collect();
+        let (exec_in, exec_out) = if self.language == NewNodeLanguage::Graph {
+            let control = self.exec_in && self.exec_out;
+            (u8::from(control), u8::from(control))
+        } else {
+            (u8::from(self.exec_in), u8::from(self.exec_out))
+        };
         Ok(AbstractContract {
             comment: self.comment.value.trim().to_string(),
-            exec_in: u8::from(self.exec_in),
-            exec_out: u8::from(self.exec_out),
+            exec_in,
+            exec_out,
             inputs,
             outputs,
             error_enabled: self.error_enabled,
@@ -119,7 +203,7 @@ impl AbstractEditState {
         })
     }
 
-    pub(crate) fn validation_errors(&self) -> Vec<String> {
+    pub(crate) fn validation_errors(&self, project: Option<&ProjectModel>) -> Vec<String> {
         let mut errors = Vec::new();
         for (index, pin) in self.outputs.iter().enumerate() {
             let prefix = format!("Output {}", index + 1);
@@ -143,11 +227,39 @@ impl AbstractEditState {
         let Ok(contract) = self.build_contract() else {
             return errors;
         };
-        validate_abstract_contract(&self.definition, &contract)
+        let target_language = self.language.as_str();
+        let target_version = if self.language == NewNodeLanguage::Graph {
+            ""
+        } else {
+            self.language_version.value.trim()
+        };
+        if let Some(project) = project {
+            errors.extend(validate_abstract_language_target(
+                project,
+                &self.definition,
+                target_language,
+                target_version,
+                self.script_file.value.trim(),
+                &contract,
+            ));
+        } else if let Ok(target) = target_definition(
+            &self.definition,
+            target_language,
+            target_version,
+            self.script_file.value.trim(),
+        ) {
+            errors.extend(validate_abstract_contract(&target, &contract));
+        }
+        errors
     }
 
     pub(crate) fn fields(&self) -> Vec<AbstractField> {
-        let mut fields = vec![AbstractField::Comment];
+        let mut fields = Vec::new();
+        if self.language != NewNodeLanguage::Graph {
+            fields.push(AbstractField::LanguageVersion);
+        }
+        fields.push(AbstractField::ScriptFile);
+        fields.push(AbstractField::Comment);
         for index in 0..self.inputs.len() {
             fields.push(AbstractField::InputName(index));
             fields.push(AbstractField::InputType(index));
@@ -224,6 +336,12 @@ impl AbstractEditState {
         alt: bool,
     ) {
         match self.focus {
+            AbstractField::LanguageVersion => {
+                apply_text_field_key(&mut self.language_version, key, key_char, ctrl, alt);
+            }
+            AbstractField::ScriptFile => {
+                apply_text_field_key(&mut self.script_file, key, key_char, ctrl, alt);
+            }
             AbstractField::Comment => {
                 apply_text_field_key(&mut self.comment, key, key_char, ctrl, alt);
             }
@@ -259,10 +377,158 @@ impl AbstractEditState {
                 apply_text_field_key(&mut self.error_type, key, key_char, ctrl, alt);
             }
         }
+        self.error = None;
     }
 }
 
 impl SaberApp {
+    pub(crate) fn abstract_edit_state(
+        &self,
+        context: AbstractEditorContext,
+    ) -> Option<&AbstractEditState> {
+        match context {
+            AbstractEditorContext::Modal => match self.modal.as_ref() {
+                Some(Modal::EditAbstract(state)) => Some(state.as_ref()),
+                _ => None,
+            },
+            AbstractEditorContext::Inspector => self
+                .inspector_contract_edit
+                .as_ref()
+                .map(|binding| &binding.state),
+        }
+    }
+
+    pub(crate) fn abstract_edit_state_mut(
+        &mut self,
+        context: AbstractEditorContext,
+    ) -> Option<&mut AbstractEditState> {
+        match context {
+            AbstractEditorContext::Modal => match self.modal.as_mut() {
+                Some(Modal::EditAbstract(state)) => Some(state.as_mut()),
+                _ => None,
+            },
+            AbstractEditorContext::Inspector => self
+                .inspector_contract_edit
+                .as_mut()
+                .map(|binding| &mut binding.state),
+        }
+    }
+
+    pub(crate) fn sync_inspector_abstract_edit(&mut self) {
+        if self.inspected_node.is_some() {
+            if self.inspector_contract_edit.take().is_some() {
+                self.inspector_contract_focused = false;
+            }
+            return;
+        }
+        let selected = self.active_graph().and_then(|graph| {
+            let node_id = graph.selected_node.as_deref()?;
+            let node = graph.graph.node(node_id)?;
+            let definition = node
+                .definition
+                .as_ref()
+                .filter(|definition| {
+                    definition.abstract_node && definition.kind != NodeKind::Builtin
+                })?
+                .clone();
+            Some((node_id.to_string(), definition))
+        });
+        match selected {
+            Some((node_id, definition)) => {
+                let matches = self
+                    .inspector_contract_edit
+                    .as_ref()
+                    .is_some_and(|binding| {
+                        binding.node_id == node_id && binding.state.definition == definition
+                    });
+                if !matches {
+                    self.inspector_contract_edit = Some(AbstractInspectorEdit {
+                        node_id,
+                        state: AbstractEditState::from_definition(&definition),
+                    });
+                    self.inspector_contract_focused = false;
+                }
+            }
+            None => {
+                if self.inspector_contract_edit.take().is_some() {
+                    self.inspector_contract_focused = false;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn refresh_inspector_abstract_edit_from_project(&mut self) {
+        let Some(binding) = self.inspector_contract_edit.as_ref() else {
+            return;
+        };
+        let node_id = binding.node_id.clone();
+        let definition = self.active_graph().and_then(|graph| {
+            graph
+                .graph
+                .node(&node_id)
+                .and_then(|node| node.definition.clone())
+        });
+        if let Some(definition) = definition
+            && definition.abstract_node
+            && definition.kind != NodeKind::Builtin
+        {
+            let next = AbstractEditState::from_definition(&definition);
+            if binding.state.definition != definition {
+                self.inspector_contract_edit = Some(AbstractInspectorEdit {
+                    node_id,
+                    state: next,
+                });
+            }
+        } else {
+            self.inspector_contract_edit = None;
+            self.inspector_contract_focused = false;
+        }
+    }
+
+    pub(crate) fn handle_abstract_inspector_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.inspector_contract_focused {
+            return false;
+        }
+        if self.inspector_contract_edit.is_none() {
+            self.inspector_contract_focused = false;
+            return false;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.to_ascii_lowercase();
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        match key.as_str() {
+            "escape" => {
+                self.inspector_contract_focused = false;
+            }
+            "enter" => {
+                self.inspector_contract_focused = false;
+                self.submit_abstract_contract(AbstractEditorContext::Inspector, window, cx);
+            }
+            "tab" => {
+                if let Some(binding) = self.inspector_contract_edit.as_mut() {
+                    binding.state.cycle_focus(keystroke.modifiers.shift);
+                }
+            }
+            _ => {
+                if let Some(binding) = self.inspector_contract_edit.as_mut() {
+                    binding
+                        .state
+                        .apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                }
+                cx.notify();
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn abstract_text_field(
         &self,
         id: String,
@@ -270,15 +536,55 @@ impl SaberApp {
         focused: bool,
         placeholder: &'static str,
         target: AbstractField,
+        context: AbstractEditorContext,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         input_box(id, &field.value, field.cursor, focused, placeholder)
             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
-                if let Some(Modal::EditAbstract(state)) = app.modal.as_mut() {
+                if let Some(state) = app.abstract_edit_state_mut(context) {
                     state.focus = target;
-                    cx.notify();
+                    state.error = None;
                 }
+                if context == AbstractEditorContext::Inspector {
+                    app.inspector_contract_focused = true;
+                }
+                cx.notify();
             }))
+            .into_any_element()
+    }
+
+    fn abstract_checkbox(
+        &self,
+        id: String,
+        label: &'static str,
+        checked: bool,
+        context: AbstractEditorContext,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut AbstractEditState) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(state) = app.abstract_edit_state_mut(context) {
+                    f(state);
+                    state.error = None;
+                }
+                if context == AbstractEditorContext::Inspector {
+                    app.inspector_contract_focused = false;
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(if checked { ACCENT } else { MUTED }))
+                    .child(if checked { "☑" } else { "☐" }),
+            )
+            .child(div().text_size(px(11.0)).text_color(rgb(TEXT)).child(label))
             .into_any_element()
     }
 
@@ -324,22 +630,33 @@ impl SaberApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Modal::EditAbstract(state)) = self.modal.as_ref() else {
+        self.submit_abstract_contract(AbstractEditorContext::Modal, window, cx);
+    }
+
+    pub(crate) fn submit_abstract_contract(
+        &mut self,
+        context: AbstractEditorContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.abstract_edit_state(context).cloned() else {
             return;
         };
-        let errors = state.validation_errors();
+        let errors = edit.validation_errors(self.project.as_ref().map(|project| &project.model));
         if !errors.is_empty() {
-            if let Some(Modal::EditAbstract(state)) = self.modal.as_mut() {
+            if let Some(state) = self.abstract_edit_state_mut(context) {
                 state.error = Some(errors.join("\n"));
             }
             cx.notify();
             return;
         }
-        let edit = (**state).clone();
         if self.config.abstract_regenerate_dont_ask {
-            match self.apply_abstract_contract_update(&edit, cx) {
+            match self.apply_abstract_contract_update(&edit, false, cx) {
                 Ok(()) => {
-                    self.modal = None;
+                    if context == AbstractEditorContext::Modal {
+                        self.modal = None;
+                    }
+                    self.inspector_contract_focused = false;
                     self.status = format!(
                         "Updated abstract contract and regenerated stub for '{}'",
                         edit.definition.name
@@ -347,16 +664,18 @@ impl SaberApp {
                     window.focus(&self.focus_handle, cx);
                 }
                 Err(error) => {
-                    if let Some(Modal::EditAbstract(state)) = self.modal.as_mut() {
+                    if let Some(state) = self.abstract_edit_state_mut(context) {
                         state.error = Some(error);
                     }
                 }
             }
         } else {
+            self.inspector_contract_focused = false;
             self.modal = Some(Modal::ConfirmAbstractRegenerate(Box::new(
                 ConfirmAbstractState {
                     edit: Box::new(edit),
                     dont_ask: false,
+                    context,
                 },
             )));
             window.focus(&self.focus_handle, cx);
@@ -373,18 +692,26 @@ impl SaberApp {
             self.config.abstract_regenerate_dont_ask = true;
             self.save_config_best_effort();
         }
-        match self.apply_abstract_contract_update(&state.edit, cx) {
+        match self.apply_abstract_contract_update(&state.edit, false, cx) {
             Ok(()) => {
                 self.modal = None;
+                self.inspector_contract_focused = false;
                 self.status = format!(
                     "Updated abstract contract and regenerated stub for '{}'",
                     state.edit.definition.name
                 );
             }
             Err(error) => {
-                let mut edit = *state.edit;
-                edit.error = Some(error);
-                self.modal = Some(Modal::EditAbstract(Box::new(edit)));
+                if state.context == AbstractEditorContext::Modal {
+                    let mut edit = *state.edit;
+                    edit.error = Some(error);
+                    self.modal = Some(Modal::EditAbstract(Box::new(edit)));
+                } else {
+                    self.modal = None;
+                    if let Some(binding) = self.inspector_contract_edit.as_mut() {
+                        binding.state.error = Some(error);
+                    }
+                }
             }
         }
         cx.notify();
@@ -393,29 +720,139 @@ impl SaberApp {
     pub(crate) fn cancel_abstract_regenerate(
         &mut self,
         edit: AbstractEditState,
+        context: AbstractEditorContext,
         cx: &mut Context<Self>,
     ) {
-        self.modal = Some(Modal::EditAbstract(Box::new(edit)));
+        if context == AbstractEditorContext::Modal {
+            self.modal = Some(Modal::EditAbstract(Box::new(edit)));
+        } else {
+            self.modal = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn request_abstract_language_change(
+        &mut self,
+        target: NewNodeLanguage,
+        context: AbstractEditorContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edit) = self.abstract_edit_state(context).cloned() else {
+            return;
+        };
+        if edit.language == target {
+            return;
+        }
+        if context == AbstractEditorContext::Inspector {
+            self.inspector_contract_focused = false;
+        }
+        if self.config.language_switch_dont_ask {
+            let target_edit = edit.with_language_target(target);
+            match self.apply_abstract_contract_update(&target_edit, false, cx) {
+                Ok(()) => {
+                    if context == AbstractEditorContext::Modal {
+                        self.modal = None;
+                    }
+                    self.inspector_contract_focused = false;
+                    window.focus(&self.focus_handle, cx);
+                }
+                Err(error) => {
+                    if let Some(state) = self.abstract_edit_state_mut(context) {
+                        state.error = Some(error);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        self.modal = Some(Modal::ConfirmLanguageSwitch(Box::new(
+            LanguageSwitchState {
+                edit,
+                target_language: target,
+                source: context,
+                dont_ask: false,
+                error: None,
+            },
+        )));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_language_switch(
+        &mut self,
+        state: LanguageSwitchState,
+        delete_old: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if state.dont_ask {
+            self.config.language_switch_dont_ask = true;
+            self.save_config_best_effort();
+        }
+        let target_edit = state.edit.with_language_target(state.target_language);
+        match self.apply_abstract_contract_update(&target_edit, delete_old, cx) {
+            Ok(()) => {
+                self.modal = None;
+                self.inspector_contract_focused = false;
+                window.focus(&self.focus_handle, cx);
+            }
+            Err(error) => {
+                if let Some(Modal::ConfirmLanguageSwitch(pending)) = self.modal.as_mut() {
+                    pending.error = Some(error);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_language_switch(&mut self, cx: &mut Context<Self>) {
+        if let Some(Modal::ConfirmLanguageSwitch(state)) = self.modal.take()
+            && state.source == AbstractEditorContext::Modal
+        {
+            self.modal = Some(Modal::EditAbstract(Box::new(state.edit)));
+        }
         cx.notify();
     }
 
     fn apply_abstract_contract_update(
         &mut self,
         edit: &AbstractEditState,
+        delete_old: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let model = self
+            .project
+            .as_ref()
+            .map(|project| project.model.clone())
+            .ok_or_else(|| "No project open".to_string())?;
         let root = self
             .project_root()
             .ok_or_else(|| "No project open".to_string())?;
-        let definition = &edit.definition;
+        let definition = edit.definition.clone();
         let contract = edit.build_contract()?;
-        let errors = validate_abstract_contract(definition, &contract);
+        let target_language = edit.language.as_str();
+        let target_version = if edit.language == NewNodeLanguage::Graph {
+            ""
+        } else {
+            edit.language_version.value.trim()
+        };
+        let target_file = edit.script_file.value.trim();
+        let errors = validate_abstract_language_target(
+            &model,
+            &definition,
+            target_language,
+            target_version,
+            target_file,
+            &contract,
+        );
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
         let catalog_path = definition
-            .catalog_path
+            .fragment_path
             .clone()
+            .or_else(|| definition.catalog_path.clone())
             .unwrap_or_else(|| catalog_path_for_directory(&definition.directory));
         let catalog_text = read_text_file(&root, &catalog_path)?;
         let parsed: serde_json::Value = serde_json::from_str(&catalog_text)
@@ -429,16 +866,80 @@ impl SaberApp {
                     definition.name, catalog_path
                 )
             })?;
-        let metadata = apply_contract_to_metadata(existing, definition, &contract)?;
+        let metadata = abstract_target_metadata(
+            existing,
+            &definition,
+            target_language,
+            target_version,
+            target_file,
+            &contract,
+        )?;
         let updated_catalog =
             update_catalog_node_entry(&catalog_text, &definition.name, &metadata)?;
-        let files = regenerate_abstract_stub_files(definition, &contract)?;
-        write_text_file(&root, &catalog_path, &updated_catalog)?;
-        for (path, content) in &files {
-            if let Err(error) = write_text_file(&root, path, content) {
-                return Err(format!("Failed to regenerate {}: {error}", path));
+        let files = abstract_target_files(
+            &definition,
+            target_language,
+            target_version,
+            target_file,
+            &contract,
+        )?;
+        let new_paths: HashSet<String> = files.iter().map(|(path, _)| path.clone()).collect();
+        let mut backups: Vec<(String, Option<String>)> = Vec::new();
+        for (path, _) in &files {
+            backups.push((path.clone(), read_text_file(&root, path).ok()));
+        }
+        let mut written: Vec<String> = Vec::new();
+        let write_result = (|| -> Result<(), String> {
+            for (path, content) in &files {
+                write_text_file(&root, path, content)
+                    .map_err(|error| format!("Failed to write {path}: {error}"))?;
+                written.push(path.clone());
+            }
+            write_text_file(&root, &catalog_path, &updated_catalog)
+                .map_err(|error| format!("Failed to update {catalog_path}: {error}"))?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            for path in &written {
+                if let Some((_, previous)) = backups.iter().find(|(candidate, _)| candidate == path)
+                {
+                    if let Some(previous) = previous {
+                        let _ = write_text_file(&root, path, previous);
+                    } else {
+                        let _ = delete_file(&root, path);
+                    }
+                }
+            }
+            return Err(error);
+        }
+
+        let old_language = implementation_language(&definition).to_string();
+        let old_path = implementation_path(&definition).map(str::to_string);
+        let mut removed_old = false;
+        if delete_old
+            && let Some(old_path) = old_path
+            && !new_paths.contains(&old_path)
+        {
+            let mut removal_paths = vec![old_path.clone()];
+            if old_path.ends_with(".excalidraw") {
+                let base = old_path
+                    .strip_suffix(".excalidraw")
+                    .unwrap_or(old_path.as_str());
+                removal_paths.push(format!("{base}.vars"));
+                removal_paths.push(format!("{base}.signals"));
+            }
+            for path in &removal_paths {
+                if delete_file(&root, path).is_ok() {
+                    removed_old = true;
+                }
+            }
+            for path in &removal_paths {
+                while self.tabs.iter().any(|tab| tab.path == *path) {
+                    self.close_tab_now(path);
+                }
             }
         }
+
         let _ = self.reload_project_model_only();
         self.refresh_open_graph_definitions();
         if let Some(current) = &self.inspected_node {
@@ -452,9 +953,748 @@ impl SaberApp {
                 })
                 .cloned();
         }
-        self.status = format!("Regenerated abstract stub for '{}'", definition.name);
+        self.refresh_inspector_abstract_edit_from_project();
+        let new_language = target_language.to_string();
+        self.status = if old_language != new_language {
+            let old_label = if old_language == "graph" {
+                "graph"
+            } else {
+                "script"
+            };
+            if removed_old {
+                format!(
+                    "Switched '{}' to {} and deleted old {}",
+                    definition.name, new_language, old_label
+                )
+            } else {
+                format!(
+                    "Switched '{}' to {} (old {} kept)",
+                    definition.name, new_language, old_label
+                )
+            }
+        } else {
+            format!("Regenerated abstract stub for '{}'", definition.name)
+        };
         cx.notify();
         Ok(())
+    }
+
+    pub(crate) fn render_abstract_contract_form(
+        &self,
+        state: &AbstractEditState,
+        context: AbstractEditorContext,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let live_errors =
+            state.validation_errors(self.project.as_ref().map(|project| &project.model));
+        let active = if context == AbstractEditorContext::Modal || self.inspector_contract_focused {
+            Some(state.focus)
+        } else {
+            None
+        };
+        let is_narrow = context == AbstractEditorContext::Inspector;
+        let id_prefix = if context == AbstractEditorContext::Modal {
+            "abstract"
+        } else {
+            "inspector-abstract"
+        };
+        let mut body = div().flex().flex_col().gap_2();
+
+        // Language selector.
+        let mut language_row = div().flex().gap_1();
+        for language in [
+            NewNodeLanguage::Graph,
+            NewNodeLanguage::Python,
+            NewNodeLanguage::Rust,
+        ] {
+            language_row = language_row.child(self.small_button(
+                format!("{id_prefix}-lang-{}", language.as_str()),
+                language.label().into(),
+                state.language == language,
+                cx,
+                move |app, window, cx| {
+                    app.request_abstract_language_change(language, context, window, cx);
+                },
+            ));
+        }
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child("LANGUAGE"),
+                )
+                .child(language_row),
+        );
+
+        let script_file_field = self.abstract_text_field(
+            format!("{id_prefix}-script-file"),
+            &state.script_file,
+            active == Some(AbstractField::ScriptFile),
+            if state.language == NewNodeLanguage::Graph {
+                "node.excalidraw"
+            } else {
+                "node.py"
+            },
+            AbstractField::ScriptFile,
+            context,
+            cx,
+        );
+        if state.language == NewNodeLanguage::Graph {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Graph file"),
+                    )
+                    .child(script_file_field),
+            );
+        } else {
+            let version_field = self.abstract_text_field(
+                format!("{id_prefix}-language-version"),
+                &state.language_version,
+                active == Some(AbstractField::LanguageVersion),
+                "3.14",
+                AbstractField::LanguageVersion,
+                context,
+                cx,
+            );
+            let row = if is_narrow {
+                div().flex().flex_col().gap_1()
+            } else {
+                div().flex().gap_2()
+            };
+            body = body.child(
+                row.child(
+                    div()
+                        .when(!is_narrow, |column| column.w(px(110.0)))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Language version"),
+                        )
+                        .child(version_field),
+                )
+                .child(
+                    div()
+                        .when(!is_narrow, |column| column.flex_1())
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Script file"),
+                        )
+                        .child(script_file_field),
+                ),
+            );
+        }
+
+        // Exec pins / graph mode.
+        let mut exec_section = div().flex().flex_col().gap_1().child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("EXEC"),
+        );
+        if state.language == NewNodeLanguage::Graph {
+            let control = state.exec_in && state.exec_out;
+            exec_section = exec_section.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(self.small_button(
+                        format!("{id_prefix}-mode-pure"),
+                        "Pure (exec 0/0)".into(),
+                        !control,
+                        cx,
+                        move |app, _window, cx| {
+                            if let Some(state) = app.abstract_edit_state_mut(context) {
+                                state.exec_in = false;
+                                state.exec_out = false;
+                                state.error = None;
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.small_button(
+                        format!("{id_prefix}-mode-control"),
+                        "Control (exec 1/1)".into(),
+                        control,
+                        cx,
+                        move |app, _window, cx| {
+                            if let Some(state) = app.abstract_edit_state_mut(context) {
+                                state.exec_in = true;
+                                state.exec_out = true;
+                                state.error = None;
+                            }
+                            cx.notify();
+                        },
+                    )),
+            );
+        } else {
+            let exec_in = state.exec_in;
+            let exec_out = state.exec_out;
+            exec_section = exec_section.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(self.abstract_checkbox(
+                        format!("{id_prefix}-exec-in"),
+                        "Exec input",
+                        exec_in,
+                        context,
+                        cx,
+                        |state| {
+                            state.exec_in = !state.exec_in;
+                            if !state.exec_in && !state.exec_out {
+                                state.error_enabled = false;
+                            }
+                        },
+                    ))
+                    .child(self.abstract_checkbox(
+                        format!("{id_prefix}-exec-out"),
+                        "Exec output",
+                        exec_out,
+                        context,
+                        cx,
+                        |state| {
+                            state.exec_out = !state.exec_out;
+                            if !state.exec_in && !state.exec_out {
+                                state.error_enabled = false;
+                            }
+                        },
+                    )),
+            );
+        }
+        body = body.child(exec_section);
+
+        let comment = self.abstract_text_field(
+            format!("{id_prefix}-comment"),
+            &state.comment,
+            active == Some(AbstractField::Comment),
+            "optional comment…",
+            AbstractField::Comment,
+            context,
+            cx,
+        );
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(MUTED))
+                        .child("Comment"),
+                )
+                .child(comment),
+        );
+
+        for (label, outputs) in [("INPUTS", false), ("OUTPUTS", true)] {
+            let mut section = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            );
+            let count = if outputs {
+                state.outputs.len()
+            } else {
+                state.inputs.len()
+            };
+            for index in 0..count {
+                let (name, data_type, mock, name_target, type_target, mock_target) = if outputs {
+                    let pin = &state.outputs[index];
+                    (
+                        &pin.name,
+                        &pin.data_type,
+                        Some(&pin.mock),
+                        AbstractField::OutputName(index),
+                        AbstractField::OutputType(index),
+                        Some(AbstractField::OutputMock(index)),
+                    )
+                } else {
+                    let pin = &state.inputs[index];
+                    (
+                        &pin.name,
+                        &pin.data_type,
+                        None,
+                        AbstractField::InputName(index),
+                        AbstractField::InputType(index),
+                        None,
+                    )
+                };
+                let kind_label = if outputs { "output" } else { "input" };
+                let name_field = self.abstract_text_field(
+                    format!("{id_prefix}-{kind_label}-name-{index}"),
+                    name,
+                    active == Some(name_target),
+                    "name",
+                    name_target,
+                    context,
+                    cx,
+                );
+                let type_field = self.abstract_text_field(
+                    format!("{id_prefix}-{kind_label}-type-{index}"),
+                    data_type,
+                    active == Some(type_target),
+                    "int",
+                    type_target,
+                    context,
+                    cx,
+                );
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().child(name_field))
+                    .child(
+                        div()
+                            .w(px(if is_narrow { 64.0 } else { 140.0 }))
+                            .child(type_field),
+                    )
+                    .child(self.small_button(
+                        format!("{id_prefix}-remove-{kind_label}-{index}"),
+                        "×".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            if let Some(state) = app.abstract_edit_state_mut(context) {
+                                state.remove_pin(outputs, index);
+                            }
+                            cx.notify();
+                        },
+                    ));
+                if let (Some(mock_field), Some(mock_target)) = (mock, mock_target) {
+                    let mock_input = self.abstract_text_field(
+                        format!("{id_prefix}-output-mock-{index}"),
+                        mock_field,
+                        active == Some(mock_target),
+                        "mock JSON (optional)",
+                        mock_target,
+                        context,
+                        cx,
+                    );
+                    row = div().flex().flex_col().gap_1().child(row).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(30.0))
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("mock"),
+                            )
+                            .child(div().flex_1().child(mock_input)),
+                    );
+                }
+                section = section.child(row);
+            }
+            section = section.child(self.small_button(
+                format!(
+                    "{id_prefix}-add-{}",
+                    if outputs { "output" } else { "input" }
+                ),
+                if outputs {
+                    "+ Add output".into()
+                } else {
+                    "+ Add input".into()
+                },
+                false,
+                cx,
+                move |app, _window, cx| {
+                    if let Some(state) = app.abstract_edit_state_mut(context) {
+                        state.add_pin(outputs);
+                    }
+                    if context == AbstractEditorContext::Inspector {
+                        app.inspector_contract_focused = false;
+                    }
+                    cx.notify();
+                },
+            ));
+            body = body.child(section);
+        }
+
+        let error_toggle_label = if state.error_enabled {
+            "☑ Error pin"
+        } else {
+            "☐ Error pin"
+        };
+        body = body.child(self.abstract_checkbox(
+            format!("{id_prefix}-error-toggle"),
+            error_toggle_label,
+            state.error_enabled,
+            context,
+            cx,
+            |state| {
+                if state.language != NewNodeLanguage::Graph || (state.exec_in && state.exec_out) {
+                    state.error_enabled = !state.error_enabled;
+                }
+            },
+        ));
+        if state.language == NewNodeLanguage::Graph && !(state.exec_in && state.exec_out) {
+            body = body.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Error pins are only available for control graph nodes."),
+            );
+        }
+        if state.error_enabled {
+            let error_name = self.abstract_text_field(
+                format!("{id_prefix}-error-name"),
+                &state.error_name,
+                active == Some(AbstractField::ErrorName),
+                "error",
+                AbstractField::ErrorName,
+                context,
+                cx,
+            );
+            let error_type = self.abstract_text_field(
+                format!("{id_prefix}-error-type"),
+                &state.error_type,
+                active == Some(AbstractField::ErrorType),
+                "string",
+                AbstractField::ErrorType,
+                context,
+                cx,
+            );
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_1().child(error_name))
+                    .child(div().flex_1().child(error_type)),
+            );
+        }
+        if !live_errors.is_empty() {
+            body = body.child(
+                div()
+                    .p_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(0x1a1f2b)),
+                        Some((1.0, rgb(ERROR))),
+                        4.0,
+                    ))
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(live_errors.into_iter().map(|error| {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(ERROR))
+                            .child(error)
+                            .into_any_element()
+                    })),
+            );
+        }
+        if let Some(error) = state.error.clone() {
+            body = body.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(ERROR))
+                    .child(error),
+            );
+        }
+        body.into_any_element()
+    }
+
+    pub(crate) fn render_abstract_edit_modal(
+        &self,
+        state: &AbstractEditState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let disabled = !state
+            .validation_errors(self.project.as_ref().map(|project| &project.model))
+            .is_empty();
+        let body = self.render_abstract_contract_form(state, AbstractEditorContext::Modal, cx);
+        let scroll = div()
+            .id("abstract-modal-scroll")
+            .max_h(px(560.0))
+            .overflow_y_scroll()
+            .pr_1()
+            .child(body);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(format!(
+                        "Edit Abstract Contract · {}",
+                        state.definition.name
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "{} · {}",
+                        match state.definition.kind {
+                            NodeKind::Graph => "graph",
+                            _ => state.definition.language.as_deref().unwrap_or("script"),
+                        },
+                        state.definition.catalog_path.clone().unwrap_or_default()
+                    )),
+            )
+            .child(scroll)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                        app.modal = None;
+                        app.inspector_contract_focused = false;
+                        window.focus(&app.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        self.primary_button("Save & Regenerate", cx, move |app, window, cx| {
+                            if !disabled {
+                                app.submit_abstract_contract_modal(window, cx);
+                            }
+                        }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_confirm_abstract_modal(
+        &self,
+        state: &ConfirmAbstractState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let edit = state.edit.clone();
+        let context = state.context;
+        let dont_ask = state.dont_ask;
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Regenerate abstract stub"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(0xc4ccda))
+                    .child(format!(
+                        "Saving this contract will overwrite the stub implementation for '{}' ({}). Any custom logic inside it will be replaced.",
+                        state.edit.definition.name,
+                        edit.definition
+                            .script
+                            .as_deref()
+                            .or(edit.definition.graph.as_deref())
+                            .unwrap_or("implementation file")
+                    )),
+            )
+            .child(
+                div()
+                    .id("abstract-dont-ask")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        if let Some(Modal::ConfirmAbstractRegenerate(state)) =
+                            app.modal.as_mut()
+                        {
+                            state.dont_ask = !state.dont_ask;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(if dont_ask { ACCENT } else { MUTED }))
+                            .child(if dont_ask { "☑" } else { "☐" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT))
+                            .child("Don't display again"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, move |app, window, cx| {
+                        app.cancel_abstract_regenerate((*edit).clone(), context, cx);
+                        window.focus(&app.focus_handle, cx);
+                    }))
+                    .child(self.primary_button("Regenerate Stub", cx, move |app, _window, cx| {
+                        if let Some(Modal::ConfirmAbstractRegenerate(state)) = app.modal.take() {
+                            app.confirm_abstract_regenerate(*state, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_confirm_language_switch(
+        &self,
+        state: &LanguageSwitchState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let definition = &state.edit.definition;
+        let target = state.target_language;
+        let target_file = state.edit.target_file_for_language(target);
+        let old_is_graph = definition.kind == NodeKind::Graph;
+        let old_label = if old_is_graph { "graph" } else { "script" };
+        let old_path = implementation_path(definition)
+            .unwrap_or("implementation file")
+            .to_string();
+        let new_label = match target {
+            NewNodeLanguage::Graph => "graph",
+            NewNodeLanguage::Python => "Python script",
+            NewNodeLanguage::Rust => "Rust script",
+        };
+        let dont_ask = state.dont_ask;
+        let delete_label = if old_is_graph {
+            "Switch and Delete Graph"
+        } else {
+            "Switch and Delete Script"
+        };
+        let error = state.error.clone();
+        let summary = if old_is_graph {
+            format!(
+                "Switching '{}' from graph to {} will lose work in the current implementation. Switch creates a new {} and updates .saber, but keeps the existing graph. Switch and Delete also removes the old graph ({old_path}).",
+                definition.name, new_label, target_file
+            )
+        } else {
+            format!(
+                "Switching '{}' from {} to {} may lose work in the current implementation. Switch creates a new {} and updates .saber, but keeps the existing script ({old_path}). Switch and Delete also removes that old script.",
+                definition.name, old_label, new_label, target_file
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Switch node language"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(0xc4ccda))
+                    .child(summary),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_family(code_font_family())
+                    .text_color(rgb(MUTED))
+                    .child(format!("{} → {target_file}", old_path)),
+            )
+            .when_some(error.clone(), |column, error| {
+                column.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .id("language-switch-dont-ask")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        if let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.as_mut() {
+                            state.dont_ask = !state.dont_ask;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(if dont_ask { ACCENT } else { MUTED }))
+                            .child(if dont_ask { "☑" } else { "☐" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT))
+                            .child("Don't display again"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                        app.cancel_language_switch(cx);
+                        window.focus(&app.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(self.warning_action_button(
+                        "language-switch-confirm".into(),
+                        "Switch".into(),
+                        WARNING,
+                        cx,
+                        move |app, window, cx| {
+                            if let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.take() {
+                                app.confirm_language_switch(*state, false, window, cx);
+                            }
+                        },
+                    ))
+                    .child(self.warning_action_button(
+                        "language-switch-delete".into(),
+                        delete_label.into(),
+                        ERROR,
+                        cx,
+                        move |app, window, cx| {
+                            if let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.take() {
+                                app.confirm_language_switch(*state, true, window, cx);
+                            }
+                        },
+                    )),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn toggle_node_abstract(&mut self, node_id: &str, cx: &mut Context<Self>) {
@@ -570,422 +1810,5 @@ impl SaberApp {
                 refresh_state(graph, &lookup);
             }
         }
-    }
-
-    pub(crate) fn render_abstract_edit_modal(
-        &self,
-        state: &AbstractEditState,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let live_errors = state.validation_errors();
-        let active = state.focus;
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child(format!(
-                        "Edit Abstract Contract · {}",
-                        state.definition.name
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(MUTED))
-                    .child(format!(
-                        "{} · {}",
-                        match state.definition.kind {
-                            NodeKind::Graph => "graph",
-                            _ => state.definition.language.as_deref().unwrap_or("script"),
-                        },
-                        state.definition.catalog_path.clone().unwrap_or_default()
-                    )),
-            );
-        let comment = self.abstract_text_field(
-            "abstract-comment".into(),
-            &state.comment,
-            active == AbstractField::Comment,
-            "optional comment…",
-            AbstractField::Comment,
-            cx,
-        );
-        body = body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(MUTED))
-                        .child("Comment"),
-                )
-                .child(comment),
-        );
-        let mut exec_row = div().flex().gap_3().items_center().child(
-            div()
-                .text_size(px(10.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
-                .child("EXEC"),
-        );
-        for (label, value, target) in [
-            ("Exec input", state.exec_in, true),
-            ("Exec output", state.exec_out, false),
-        ] {
-            let id = format!(
-                "abstract-{}-{}",
-                if target { "exec-in" } else { "exec-out" },
-                value
-            );
-            exec_row = exec_row.child(
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
-                        if let Some(Modal::EditAbstract(state)) = app.modal.as_mut() {
-                            if target {
-                                state.exec_in = !state.exec_in;
-                            } else {
-                                state.exec_out = !state.exec_out;
-                            }
-                            state.error = None;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(if value { ACCENT } else { MUTED }))
-                            .child(if value { "☑" } else { "☐" }),
-                    )
-                    .child(div().text_size(px(11.0)).text_color(rgb(TEXT)).child(label)),
-            );
-        }
-        body = body.child(exec_row);
-
-        for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
-            let mut section = div().flex().flex_col().gap_1().child(
-                div()
-                    .text_size(px(10.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
-                    .child(label),
-            );
-            let pins: Vec<(usize, String, String, String)> = if outputs {
-                state
-                    .outputs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, pin)| {
-                        (
-                            i,
-                            pin.name.value.clone(),
-                            pin.data_type.value.clone(),
-                            pin.mock.value.clone(),
-                        )
-                    })
-                    .collect()
-            } else {
-                state
-                    .inputs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, pin)| {
-                        (
-                            i,
-                            pin.name.value.clone(),
-                            pin.data_type.value.clone(),
-                            String::new(),
-                        )
-                    })
-                    .collect()
-            };
-            for (index, _name, _data_type, _mock) in pins {
-                let name_target = if outputs {
-                    AbstractField::OutputName(index)
-                } else {
-                    AbstractField::InputName(index)
-                };
-                let type_target = if outputs {
-                    AbstractField::OutputType(index)
-                } else {
-                    AbstractField::InputType(index)
-                };
-                // Render from state fields directly so focus/cursor are live.
-                let name_field = if outputs {
-                    self.abstract_text_field(
-                        format!("abstract-output-name-{index}"),
-                        &state.outputs[index].name,
-                        active == name_target,
-                        "name",
-                        name_target,
-                        cx,
-                    )
-                } else {
-                    self.abstract_text_field(
-                        format!("abstract-input-name-{index}"),
-                        &state.inputs[index].name,
-                        active == name_target,
-                        "name",
-                        name_target,
-                        cx,
-                    )
-                };
-                let type_field = if outputs {
-                    self.abstract_text_field(
-                        format!("abstract-output-type-{index}"),
-                        &state.outputs[index].data_type,
-                        active == type_target,
-                        "int",
-                        type_target,
-                        cx,
-                    )
-                } else {
-                    self.abstract_text_field(
-                        format!("abstract-input-type-{index}"),
-                        &state.inputs[index].data_type,
-                        active == type_target,
-                        "int",
-                        type_target,
-                        cx,
-                    )
-                };
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(name_field))
-                    .child(div().w(px(140.0)).child(type_field));
-                if outputs {
-                    let mock_target = AbstractField::OutputMock(index);
-                    let mock_field = self.abstract_text_field(
-                        format!("abstract-output-mock-{index}"),
-                        &state.outputs[index].mock,
-                        active == mock_target,
-                        "mock JSON (optional)",
-                        mock_target,
-                        cx,
-                    );
-                    row = row.child(div().w(px(170.0)).child(mock_field));
-                }
-                row = row.child(self.small_button(
-                    format!(
-                        "abstract-remove-{}-{index}",
-                        if outputs { "output" } else { "input" }
-                    ),
-                    "×".into(),
-                    false,
-                    cx,
-                    move |app, _window, cx| {
-                        if let Some(Modal::EditAbstract(state)) = app.modal.as_mut() {
-                            state.remove_pin(outputs, index);
-                            cx.notify();
-                        }
-                    },
-                ));
-                section = section.child(row);
-            }
-            section = section.child(self.small_button(
-                if outputs {
-                    "abstract-add-output".into()
-                } else {
-                    "abstract-add-input".into()
-                },
-                if outputs {
-                    "+ Add output".into()
-                } else {
-                    "+ Add input".into()
-                },
-                false,
-                cx,
-                move |app, _window, cx| {
-                    if let Some(Modal::EditAbstract(state)) = app.modal.as_mut() {
-                        state.add_pin(outputs);
-                        cx.notify();
-                    }
-                },
-            ));
-            body = body.child(section);
-        }
-        let error_toggle_label = if state.error_enabled {
-            "☑ Error pin"
-        } else {
-            "☐ Error pin"
-        };
-        body = body.child(
-            div()
-                .id("abstract-error-toggle")
-                .text_size(px(11.0))
-                .text_color(rgb(TEXT))
-                .cursor_pointer()
-                .child(error_toggle_label)
-                .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-                    if let Some(Modal::EditAbstract(state)) = app.modal.as_mut() {
-                        state.error_enabled = !state.error_enabled;
-                        cx.notify();
-                    }
-                })),
-        );
-        if state.error_enabled {
-            let error_name = self.abstract_text_field(
-                "abstract-error-name".into(),
-                &state.error_name,
-                active == AbstractField::ErrorName,
-                "error",
-                AbstractField::ErrorName,
-                cx,
-            );
-            let error_type = self.abstract_text_field(
-                "abstract-error-type".into(),
-                &state.error_type,
-                active == AbstractField::ErrorType,
-                "string",
-                AbstractField::ErrorType,
-                cx,
-            );
-            body = body.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(error_name))
-                    .child(div().flex_1().child(error_type)),
-            );
-        }
-        if !live_errors.is_empty() {
-            body = body.child(
-                div()
-                    .p_2()
-                    .relative()
-                    .child(chamfer_surface(
-                        Some(rgb(0x2a1a1f)),
-                        Some((1.0, rgb(ERROR))),
-                        4.0,
-                    ))
-                    .children(live_errors.into_iter().map(|error| {
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(ERROR))
-                            .child(error)
-                            .into_any_element()
-                    })),
-            );
-        }
-        if let Some(error) = state.error.clone() {
-            body = body.child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(ERROR))
-                    .child(error),
-            );
-        }
-        let disabled = !state.validation_errors().is_empty();
-        body.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                    app.modal = None;
-                    window.focus(&app.focus_handle, cx);
-                    cx.notify();
-                }))
-                .child(
-                    self.primary_button("Save & Regenerate", cx, move |app, window, cx| {
-                        if !disabled {
-                            app.submit_abstract_contract_modal(window, cx);
-                        }
-                    }),
-                ),
-        )
-        .into_any_element()
-    }
-
-    pub(crate) fn render_confirm_abstract_modal(
-        &self,
-        state: &ConfirmAbstractState,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let edit = state.edit.clone();
-        let dont_ask = state.dont_ask;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child("Regenerate abstract stub"),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(0xc4ccda))
-                    .child(format!(
-                        "Saving this contract will overwrite the stub implementation for '{}' ({}). Any custom logic inside it will be replaced.",
-                        state.edit.definition.name,
-                        state
-                            .edit
-                            .definition
-                            .script
-                            .as_deref()
-                            .or(state.edit.definition.graph.as_deref())
-                            .unwrap_or("implementation file")
-                    )),
-            )
-            .child(
-                div()
-                    .id("abstract-dont-ask")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-                        if let Some(Modal::ConfirmAbstractRegenerate(state)) =
-                            app.modal.as_mut()
-                        {
-                            state.dont_ask = !state.dont_ask;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(rgb(if dont_ask { ACCENT } else { MUTED }))
-                            .child(if dont_ask { "☑" } else { "☐" }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(TEXT))
-                            .child("Don't ask again"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(self.secondary_button("Cancel", cx, move |app, window, cx| {
-                        app.cancel_abstract_regenerate((*edit).clone(), cx);
-                        window.focus(&app.focus_handle, cx);
-                    }))
-                    .child(self.primary_button("Regenerate Stub", cx, move |app, _window, cx| {
-                        if let Some(Modal::ConfirmAbstractRegenerate(state)) = app.modal.take() {
-                            app.confirm_abstract_regenerate(*state, cx);
-                        }
-                    })),
-            )
-            .into_any_element()
     }
 }

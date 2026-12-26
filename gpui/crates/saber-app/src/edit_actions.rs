@@ -185,8 +185,8 @@ impl SaberApp {
         let definition = node
             .definition
             .ok_or_else(|| "Only project-defined nodes can be renamed".to_string())?;
-        if definition.kind != NodeKind::Graph {
-            return Err("Only graph nodes can be renamed inline".into());
+        if definition.kind == NodeKind::Builtin {
+            return Err("Built-in nodes cannot be renamed".into());
         }
         if project_model
             .builtins
@@ -242,7 +242,7 @@ impl SaberApp {
                 continue;
             }
             let matches_definition = node.definition.as_ref().is_some_and(|definition| {
-                definition.kind == NodeKind::Graph
+                definition.kind != NodeKind::Builtin
                     && definition.name == old_name
                     && definition
                         .catalog_path

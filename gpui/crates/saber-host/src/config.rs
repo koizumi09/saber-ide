@@ -91,6 +91,8 @@ pub struct AppConfig {
     pub opencode: Option<OpenCodeConnection>,
     #[serde(default)]
     pub abstract_regenerate_dont_ask: bool,
+    #[serde(default)]
+    pub language_switch_dont_ask: bool,
 }
 
 impl Default for AppConfig {
@@ -107,6 +109,7 @@ impl Default for AppConfig {
             keybindings: BTreeMap::new(),
             opencode: None,
             abstract_regenerate_dont_ask: false,
+            language_switch_dont_ask: false,
         }
     }
 }

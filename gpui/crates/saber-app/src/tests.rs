@@ -3623,3 +3623,223 @@ async fn signal_definition_modal_adds_edits_deletes_and_syncs_event_pins(cx: &mu
     assert!(parsed["signals"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[gpui::test]
+async fn abstract_node_inspector_language_switch_warns_converts_and_deletes(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("abstract-language-switch");
+    let root = temp_root.to_string_lossy().to_string();
+    let root_path = std::path::PathBuf::from(&root);
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.persist_config = false;
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    let add_abstract = |app: &gpui::Entity<SaberApp>, cx: &mut gpui::VisualTestContext| -> String {
+        app.update(cx, |app, cx| {
+            app.quick_add_abstract_graph_node(Vec2::new(420.0, 260.0), cx);
+            app.finish_node_title_edit(true, cx);
+            app.sync_inspector_abstract_edit();
+            app.inspector_contract_edit
+                .as_ref()
+                .unwrap()
+                .node_id
+                .clone()
+        })
+    };
+
+    let node_one = add_abstract(&app, cx);
+    app.read_with(cx, |app, _| {
+        let binding = app.inspector_contract_edit.as_ref().unwrap();
+        assert_eq!(binding.node_id, node_one);
+        assert_eq!(binding.state.language, NewNodeLanguage::Graph);
+        assert_eq!(binding.state.script_file.value, "node_1.excalidraw");
+    });
+
+    // Requesting Python shows the warning first and does not touch files.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_abstract_language_change(
+                NewNodeLanguage::Python,
+                AbstractEditorContext::Inspector,
+                window,
+                cx,
+            );
+        });
+    });
+    app.read_with(cx, |app, _| {
+        let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.as_ref() else {
+            panic!("expected language switch warning");
+        };
+        assert_eq!(state.target_language, NewNodeLanguage::Python);
+        assert_eq!(state.edit.language, NewNodeLanguage::Graph);
+        assert!(!state.dont_ask);
+    });
+    assert!(root_path.join("node_1.excalidraw").is_file());
+    assert!(root_path.join("node_1.vars").is_file());
+    assert!(!root_path.join("node_1.py").exists());
+
+    // Cancel keeps the editor and files unchanged.
+    cx.update(|_window, cx| {
+        app.update(cx, |app, cx| app.cancel_language_switch(cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.inspector_contract_edit.as_ref().unwrap().state.language,
+            NewNodeLanguage::Graph
+        );
+    });
+
+    // Switch creates the new script and updates .saber, but keeps the graph.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_abstract_language_change(
+                NewNodeLanguage::Python,
+                AbstractEditorContext::Inspector,
+                window,
+                cx,
+            );
+            let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.take() else {
+                panic!("expected language switch warning");
+            };
+            app.confirm_language_switch(*state, false, window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let binding = app.inspector_contract_edit.as_ref().unwrap();
+        assert_eq!(binding.state.language, NewNodeLanguage::Python);
+        assert_eq!(binding.state.script_file.value, "node_1.py");
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "node_1")
+            .unwrap();
+        assert_eq!(definition.kind, saber_core::model::NodeKind::Script);
+        assert_eq!(definition.language.as_deref(), Some("python"));
+        assert_eq!(definition.script.as_deref(), Some("node_1.py"));
+        assert!(definition.graph.is_none());
+        assert!(definition.abstract_node);
+        let script = std::fs::read_to_string(root_path.join("node_1.py")).unwrap();
+        assert!(script.contains("def node_1(x: int) -> int:"));
+        assert!(script.contains("return 0"));
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        let entry = &parsed["nodes"]["node_1"];
+        assert_eq!(entry["kind"], "script");
+        assert_eq!(entry["language"], "python");
+        assert_eq!(entry["languageVersion"], "3.14");
+        assert_eq!(entry["script"], "node_1.py");
+        assert_eq!(entry["abstract"], true);
+        assert!(entry.get("graph").is_none());
+        assert!(root_path.join("node_1.excalidraw").is_file());
+        assert!(root_path.join("node_1.vars").is_file());
+        let canvas_node = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .node(&binding.node_id)
+            .unwrap();
+        assert_eq!(canvas_node.kind, CanvasNodeKind::Script);
+    });
+
+    // Switch and delete removes the old script when switching language again.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_abstract_language_change(
+                NewNodeLanguage::Rust,
+                AbstractEditorContext::Inspector,
+                window,
+                cx,
+            );
+            let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.take() else {
+                panic!("expected language switch warning");
+            };
+            app.confirm_language_switch(*state, true, window, cx);
+        });
+    });
+    assert!(!root_path.join("node_1.py").exists());
+    assert!(root_path.join("node_1.rs").is_file());
+    let rust = std::fs::read_to_string(root_path.join("node_1.rs")).unwrap();
+    assert!(rust.contains("pub fn node_1(x: i64) -> i64"));
+    assert!(rust.contains("0i64"));
+    app.read_with(cx, |app, _| {
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "node_1")
+            .unwrap();
+        assert_eq!(definition.language.as_deref(), Some("rust"));
+        assert_eq!(definition.language_version.as_deref(), Some("1.85"));
+        assert_eq!(definition.script.as_deref(), Some("node_1.rs"));
+        let binding = app.inspector_contract_edit.as_ref().unwrap();
+        assert_eq!(binding.state.language, NewNodeLanguage::Rust);
+        assert_eq!(binding.state.script_file.value, "node_1.rs");
+    });
+
+    // Switching an abstract graph with Switch and Delete removes the graph and
+    // its graph sidecars. Checking "Don't display again" persists the choice.
+    let _node_two = add_abstract(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_abstract_language_change(
+                NewNodeLanguage::Rust,
+                AbstractEditorContext::Inspector,
+                window,
+                cx,
+            );
+            let Some(Modal::ConfirmLanguageSwitch(mut state)) = app.modal.take() else {
+                panic!("expected language switch warning");
+            };
+            state.dont_ask = true;
+            app.modal = Some(Modal::ConfirmLanguageSwitch(state));
+            let Some(Modal::ConfirmLanguageSwitch(state)) = app.modal.take() else {
+                unreachable!();
+            };
+            app.confirm_language_switch(*state, true, window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.config.language_switch_dont_ask);
+    });
+    assert!(!root_path.join("node_2.excalidraw").exists());
+    assert!(!root_path.join("node_2.vars").exists());
+    assert!(root_path.join("node_2.rs").is_file());
+
+    // With the suppression saved, future switches happen without a warning.
+    let _node_three = add_abstract(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_abstract_language_change(
+                NewNodeLanguage::Python,
+                AbstractEditorContext::Inspector,
+                window,
+                cx,
+            );
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let binding = app.inspector_contract_edit.as_ref().unwrap();
+        assert_eq!(binding.state.language, NewNodeLanguage::Python);
+        assert_eq!(binding.state.script_file.value, "node_3.py");
+    });
+    assert!(root_path.join("node_3.py").is_file());
+    assert!(root_path.join("node_3.excalidraw").is_file());
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

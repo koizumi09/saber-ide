@@ -354,6 +354,7 @@ impl SaberApp {
                 return;
             }
             let mut close_modal = false;
+            let mut cancel_language_switch = false;
             let mut submit_modal = false;
             let mut save_settings = false;
             let new_node_submitting = self.new_node_submitting;
@@ -633,6 +634,11 @@ impl SaberApp {
                     "enter" => submit_modal = true,
                     _ => {}
                 },
+                Modal::ConfirmLanguageSwitch(_) => match key.as_str() {
+                    "escape" => cancel_language_switch = true,
+                    "enter" => submit_modal = true,
+                    _ => {}
+                },
                 Modal::Signal(state) => match key.as_str() {
                     "escape" => close_modal = true,
                     "enter" => submit_modal = true,
@@ -735,7 +741,9 @@ impl SaberApp {
                     }
                 },
             }
-            if close_modal {
+            if cancel_language_switch {
+                self.cancel_language_switch(cx);
+            } else if close_modal {
                 self.modal = None;
                 self.font_picker = None;
                 self.recording_binding = None;
@@ -814,6 +822,12 @@ impl SaberApp {
         }
         if ctrl && key == "n" {
             self.open_new_project_modal(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if self.inspector_contract_focused && self.handle_abstract_inspector_key(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }

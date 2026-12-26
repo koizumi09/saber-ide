@@ -1,7 +1,10 @@
 //! GPUI shell for the Saber IDE port: Phase 2 app shell and file workflow.
 
 mod abstract_modal;
-pub(crate) use abstract_modal::{AbstractEditState, ConfirmAbstractState};
+pub(crate) use abstract_modal::{
+    AbstractEditState, AbstractEditorContext, AbstractInspectorEdit, ConfirmAbstractState,
+    LanguageSwitchState,
+};
 mod canvas_input;
 mod canvas_ui;
 mod commands;
@@ -580,6 +583,7 @@ enum Modal {
     EditAbstract(Box<AbstractEditState>),
     EditContract(Box<EditNodeContractState>),
     ConfirmAbstractRegenerate(Box<ConfirmAbstractState>),
+    ConfirmLanguageSwitch(Box<LanguageSwitchState>),
     UseGraphNode(UseGraphNodeState),
     NewVariable(NewVariableState),
     Signal(SignalEditState),
@@ -665,6 +669,8 @@ pub struct SaberApp {
     hovered_control: Option<String>,
     hovered_comment: Option<String>,
     inspected_node: Option<NodeDefinition>,
+    inspector_contract_edit: Option<AbstractInspectorEdit>,
+    inspector_contract_focused: bool,
     sidebar_drag_world: Option<Vec2>,
     variables_panel_collapsed: bool,
     nodes_panel_collapsed: bool,
@@ -1552,6 +1558,8 @@ impl SaberApp {
             hovered_control: None,
             hovered_comment: None,
             inspected_node: None,
+            inspector_contract_edit: None,
+            inspector_contract_focused: false,
             sidebar_drag_world: None,
             variables_panel_collapsed: false,
             nodes_panel_collapsed: false,
@@ -1802,6 +1810,7 @@ impl Render for SaberApp {
             normalize_theme_mode(&self.config.theme_mode),
         );
         self.ensure_selected_docstring(cx);
+        self.sync_inspector_abstract_edit();
         let active_graph_for_panel = self.active_graph().map(|graph| {
             (
                 graph.path.clone(),

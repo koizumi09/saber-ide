@@ -34,6 +34,13 @@ impl SaberApp {
             cx.notify();
             return;
         }
+        if let Some(Modal::ConfirmLanguageSwitch(_)) = self.modal.as_ref() {
+            if let Some(Modal::ConfirmLanguageSwitch(state)) = self.modal.take() {
+                self.confirm_language_switch(*state, false, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(modal) = self.modal.take() else {
             return;
         };
@@ -426,6 +433,7 @@ impl SaberApp {
             | Modal::EditAbstract(_)
             | Modal::EditContract(_)
             | Modal::ConfirmAbstractRegenerate(_)
+            | Modal::ConfirmLanguageSwitch(_)
             | Modal::UseGraphNode(_)
             | Modal::NewVariable(_)
             | Modal::Signal(_) => {

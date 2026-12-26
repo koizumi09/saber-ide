@@ -26,6 +26,40 @@ impl SaberApp {
             .into_any_element()
     }
 
+    pub(crate) fn warning_action_button<F>(
+        &self,
+        id: String,
+        label: String,
+        color: u32,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        div()
+            .id(id.clone())
+            .px_3()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(color)),
+                Some((if hovered { 2.0 } else { 1.0 }, rgb(0x0c0f15))),
+                5.0,
+            ))
+            .on_hover(hover_listener(cx, id))
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(0x0c0f15))
+            .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn secondary_button<F>(
         &self,
         label: &'static str,
@@ -997,6 +1031,62 @@ impl SaberApp {
                                         },
                                     ))
                                 })
+                                .into_any_element(),
+                        );
+                    }
+
+                    if node
+                        .definition
+                        .as_ref()
+                        .is_some_and(|definition| definition.abstract_node)
+                        && let Some(binding) = self
+                            .inspector_contract_edit
+                            .as_ref()
+                            .filter(|binding| binding.node_id == node_id)
+                    {
+                        rows.push(
+                            div()
+                                .mt_3()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("CONTRACT")
+                                .into_any_element(),
+                        );
+                        let disabled = !binding
+                            .state
+                            .validation_errors(self.project.as_ref().map(|project| &project.model))
+                            .is_empty();
+                        rows.push(
+                            div()
+                                .mt_1()
+                                .child(self.render_abstract_contract_form(
+                                    &binding.state,
+                                    AbstractEditorContext::Inspector,
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        );
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .justify_end()
+                                .child(self.small_button(
+                                    "inspector-abstract-save".into(),
+                                    "Save & Regenerate".into(),
+                                    !disabled,
+                                    cx,
+                                    move |app, window, cx| {
+                                        if !disabled {
+                                            app.submit_abstract_contract(
+                                                AbstractEditorContext::Inspector,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                ))
                                 .into_any_element(),
                         );
                     }
