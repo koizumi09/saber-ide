@@ -57,6 +57,12 @@ pub fn normalize_theme_mode(raw: &str) -> String {
     }
 }
 
+/// Trim a configured font family name. Empty means "use the built-in
+/// default" (system UI font for interface text, monospace for code).
+pub fn normalize_font_family(raw: &str) -> String {
+    raw.trim().to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -72,6 +78,13 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    /// Installed font family used for interface text; empty selects the
+    /// platform system UI font.
+    #[serde(default)]
+    pub ui_font: String,
+    /// Installed font family used for code/editor text; empty selects monospace.
+    #[serde(default)]
+    pub code_font: String,
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +100,8 @@ impl Default for AppConfig {
             snap_to_grid: true,
             theme: default_theme(),
             theme_mode: default_theme_mode(),
+            ui_font: String::new(),
+            code_font: String::new(),
             keybindings: BTreeMap::new(),
             opencode: None,
         }
@@ -125,6 +140,8 @@ impl AppConfig {
         self.recent_projects = normalize_recent_projects(&self.recent_projects);
         self.theme = normalize_theme_id(&self.theme);
         self.theme_mode = normalize_theme_mode(&self.theme_mode);
+        self.ui_font = normalize_font_family(&self.ui_font);
+        self.code_font = normalize_font_family(&self.code_font);
         if let Some(connection) = self.opencode.as_mut() {
             normalize_opencode_connection(connection);
         }
@@ -353,10 +370,35 @@ mod tests {
         assert_eq!(json["snapToGrid"], true);
         assert_eq!(json["theme"], "saber");
         assert_eq!(json["themeMode"], "dark");
+        assert_eq!(json["uiFont"], "");
+        assert_eq!(json["codeFont"], "");
         assert_eq!(EdgeStyle::Straight.next(), EdgeStyle::Curved);
         assert_eq!(EdgeStyle::Curved.next(), EdgeStyle::Orthogonal);
         assert_eq!(EdgeStyle::Orthogonal.next(), EdgeStyle::Straight);
     }
+    #[test]
+    fn font_families_are_trimmed_and_roundtrip_as_camel_case() {
+        let mut config = AppConfig {
+            ui_font: "  Inter  ".into(),
+            code_font: " JetBrains Mono ".into(),
+            ..Default::default()
+        };
+        config.normalize();
+        assert_eq!(config.ui_font, "Inter");
+        assert_eq!(config.code_font, "JetBrains Mono");
+
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["uiFont"], "Inter");
+        assert_eq!(json["codeFont"], "JetBrains Mono");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        save_config_to(&path, &config).unwrap();
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.ui_font, "Inter");
+        assert_eq!(loaded.code_font, "JetBrains Mono");
+    }
+
     #[test]
     fn normalizes_legacy_theme_values_and_modes() {
         let mut config = AppConfig {

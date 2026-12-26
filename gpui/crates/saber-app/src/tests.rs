@@ -2191,6 +2191,59 @@ async fn settings_modal_edits_saves_and_clears_opencode_connection(cx: &mut Test
 }
 
 #[gpui::test]
+async fn settings_fonts_picker_applies_and_resets_ui_and_code_families(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, cx| {
+        app.open_settings_modal_test();
+        app.settings_section = SettingsSection::Fonts;
+        app.available_fonts = vec![
+            "DejaVu Sans".into(),
+            "Inter".into(),
+            "JetBrains Mono".into(),
+        ];
+        app.open_font_picker(FontTarget::Ui, cx);
+    });
+    cx.simulate_input("jet");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.config.ui_font, "JetBrains Mono");
+        assert_eq!(ui_font_family().as_ref(), "JetBrains Mono");
+        assert!(app.font_picker.is_none());
+        assert!(matches!(app.modal, Some(Modal::Settings)));
+    });
+
+    app.update(cx, |app, cx| {
+        app.open_font_picker(FontTarget::Code, cx);
+    });
+    // Escape closes the picker without dismissing Settings.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.font_picker.is_none());
+        assert!(matches!(app.modal, Some(Modal::Settings)));
+    });
+
+    app.update(cx, |app, cx| {
+        app.set_font_family(FontTarget::Code, "  Inter  ", cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.config.code_font, "Inter");
+        assert_eq!(code_font_family().as_ref(), "Inter");
+    });
+
+    app.update(cx, |app, cx| {
+        app.reset_font_families(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.config.ui_font, "");
+        assert_eq!(app.config.code_font, "");
+        assert_eq!(ui_font_family().as_ref(), ".SystemUIFont");
+        assert_eq!(code_font_family().as_ref(), "monospace");
+        assert!(app.font_picker.is_none());
+    });
+}
+
+#[gpui::test]
 async fn settings_theme_and_keybinding_editing(cx: &mut TestAppContext) {
     let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
     focus_app(&app, cx);

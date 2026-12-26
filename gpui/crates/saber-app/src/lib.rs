@@ -4,6 +4,7 @@ mod canvas_input;
 mod canvas_ui;
 mod commands;
 mod edit_actions;
+mod fonts;
 mod graph_actions;
 mod input;
 mod inspector_ui;
@@ -25,8 +26,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, FocusHandle, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
-    QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, canvas,
-    div, point, px, size,
+    QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, Window, WindowBounds,
+    WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
 use saber_core::agent_node::{
@@ -86,7 +87,9 @@ use saber_core::validation::{
 use saber_core::wiring::{
     build_wire, find_best_effort_wire_pairs, normalize_connection, validate_connection_pins,
 };
-use saber_host::config::{AppConfig, EdgeStyle, config_path, load_config, save_config};
+use saber_host::config::{
+    AppConfig, EdgeStyle, config_path, load_config, normalize_font_family, save_config,
+};
 use saber_host::opencode::OpenCodeConnection;
 use saber_host::workspace::{
     BackendStatus, TestRunResult, backend_status, create_new_text_file, delete_file,
@@ -104,6 +107,10 @@ use text_buffer::{
     line_start_offset, line_texts, move_down, move_end, move_home, move_left, move_right, move_up,
 };
 
+use fonts::{
+    FontChoice, FontTarget, code_font_family, font_choices, set_active as set_active_fonts,
+    ui_font_family,
+};
 use theme::{
     THEME_OPTIONS, ThemeMode, normalize_theme_id, normalize_theme_mode, raw_rgb, rgb, rgba,
     set_active as set_active_theme,
@@ -407,14 +414,16 @@ enum SettingsField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SettingsSection {
     Appearance,
+    Fonts,
     Shortcuts,
     OpenCode,
     General,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 4] = [
+    const ALL: [SettingsSection; 5] = [
         SettingsSection::Appearance,
+        SettingsSection::Fonts,
         SettingsSection::Shortcuts,
         SettingsSection::OpenCode,
         SettingsSection::General,
@@ -423,11 +432,19 @@ impl SettingsSection {
     fn label(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Appearance",
+            SettingsSection::Fonts => "Fonts",
             SettingsSection::Shortcuts => "Shortcuts",
             SettingsSection::OpenCode => "OpenCode",
             SettingsSection::General => "General",
         }
     }
+}
+
+#[derive(Clone, Debug)]
+struct FontPickerState {
+    target: FontTarget,
+    query: TextField,
+    highlighted: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -551,6 +568,9 @@ pub struct SaberApp {
     settings_password: TextField,
     settings_focus: SettingsField,
     settings_section: SettingsSection,
+    available_fonts: Vec<String>,
+    font_picker: Option<FontPickerState>,
+    font_picker_scroll: ScrollHandle,
     recording_binding: Option<String>,
     binding_error: Option<String>,
     settings_testing: bool,
@@ -1387,6 +1407,7 @@ impl SaberApp {
             .as_str()
             .to_string();
         set_active_theme(&config.theme, normalize_theme_mode(&config.theme_mode));
+        set_active_fonts(&config.ui_font, &config.code_font);
         if config.keybindings.is_empty() {
             config.keybindings = default_keybindings()
                 .into_iter()
@@ -1424,6 +1445,9 @@ impl SaberApp {
             settings_password: TextField::new(initial_connection.password.unwrap_or_default()),
             settings_focus: SettingsField::Executable,
             settings_section: SettingsSection::Appearance,
+            available_fonts: cx.text_system().all_font_names(),
+            font_picker: None,
+            font_picker_scroll: ScrollHandle::new(),
             recording_binding: None,
             binding_error: None,
             settings_testing: false,
@@ -1763,6 +1787,7 @@ impl Render for SaberApp {
             .flex()
             .flex_col()
             .bg(rgb(BG))
+            .font_family(ui_font_family())
             .text_color(rgb(TEXT))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))

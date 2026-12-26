@@ -181,6 +181,84 @@ impl SaberApp {
         true
     }
 
+    fn handle_font_picker_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.to_ascii_lowercase();
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        let Some(target) = self.font_picker.as_ref().map(|picker| picker.target) else {
+            return;
+        };
+        match key.as_str() {
+            "escape" => {
+                self.font_picker = None;
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                let choices = self.font_picker_choices();
+                let highlighted = self
+                    .font_picker
+                    .as_ref()
+                    .map(|picker| picker.highlighted)
+                    .unwrap_or(0);
+                if let Some(choice) = choices.get(highlighted.min(choices.len().saturating_sub(1)))
+                {
+                    let value = choice.value.clone();
+                    self.set_font_family(target, &value, cx);
+                }
+                return;
+            }
+            "arrowdown" | "down" | "arrowup" | "up" => {
+                let len = self.font_picker_choices().len();
+                if len > 0 {
+                    let current = self
+                        .font_picker
+                        .as_ref()
+                        .map(|picker| picker.highlighted)
+                        .unwrap_or(0);
+                    let next = if matches!(key.as_str(), "arrowdown" | "down") {
+                        (current + 1) % len
+                    } else {
+                        (current + len - 1) % len
+                    };
+                    if let Some(picker) = self.font_picker.as_mut() {
+                        picker.highlighted = next;
+                    }
+                    self.font_picker_scroll.scroll_to_item(next);
+                }
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                self.font_picker = None;
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        let changed = self.font_picker.as_mut().is_some_and(|picker| {
+            apply_text_field_key(
+                &mut picker.query,
+                &key,
+                keystroke.key_char.as_deref(),
+                ctrl,
+                alt,
+            )
+        });
+        if changed {
+            if let Some(picker) = self.font_picker.as_mut() {
+                picker.highlighted = 0;
+            }
+            self.font_picker_scroll.set_offset(point(px(0.0), px(0.0)));
+            let len = self.font_picker_choices().len();
+            if len > 0 {
+                self.font_picker_scroll.scroll_to_item(0);
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn on_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -193,6 +271,11 @@ impl SaberApp {
         let alt = keystroke.modifiers.alt;
 
         if self.modal.is_some() {
+            if matches!(self.modal, Some(Modal::Settings)) && self.font_picker.is_some() {
+                self.handle_font_picker_key(event, cx);
+                cx.stop_propagation();
+                return;
+            }
             if matches!(self.modal, Some(Modal::Settings)) && self.recording_binding.is_some() {
                 self.capture_keybinding(event, cx);
                 cx.stop_propagation();
@@ -513,6 +596,7 @@ impl SaberApp {
             }
             if close_modal {
                 self.modal = None;
+                self.font_picker = None;
                 self.recording_binding = None;
                 self.binding_error = None;
                 cx.notify();

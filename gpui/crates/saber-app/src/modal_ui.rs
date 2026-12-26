@@ -526,7 +526,7 @@ impl SaberApp {
                                 Some((1.0, rgb(ACCENT))),
                                 4.0,
                             ))
-                            .font_family("monospace")
+                            .font_family(code_font_family())
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
                             .child(format!("{before}▌{after}")),
@@ -601,7 +601,7 @@ impl SaberApp {
                                 )),
                                 4.0,
                             ))
-                            .font_family("monospace")
+                            .font_family(code_font_family())
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
                             .child(format!("{parent_before}▌{parent_after}")),
@@ -630,7 +630,7 @@ impl SaberApp {
                                 )),
                                 4.0,
                             ))
-                            .font_family("monospace")
+                            .font_family(code_font_family())
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
                             .child(format!("{name_before}▌{name_after}")),
@@ -1808,7 +1808,7 @@ impl SaberApp {
                                 Some((1.0, rgb(ACCENT))),
                                 4.0,
                             ))
-                            .font_family("monospace")
+                            .font_family(code_font_family())
                             .text_size(px(12.0))
                             .text_color(rgb(TEXT))
                             .child(format!("{before}▌{after}")),
@@ -1846,7 +1846,7 @@ impl SaberApp {
                     .take(24)
                     .map(|line| {
                         div()
-                            .font_family("monospace")
+                            .font_family(code_font_family())
                             .text_size(px(11.0))
                             .text_color(rgb(0xc4ccda))
                             .whitespace_nowrap()
@@ -2178,7 +2178,7 @@ impl SaberApp {
                         .child(
                             div()
                                 .text_size(px(10.0))
-                                .font_family("monospace")
+                                .font_family(code_font_family())
                                 .text_color(rgb(MUTED))
                                 .child(format!("session: {}", session.session_id)),
                         );

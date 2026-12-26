@@ -12,6 +12,8 @@ impl SaberApp {
         self.settings_password = TextField::new(connection.password.unwrap_or_default());
         self.settings_focus = SettingsField::Executable;
         self.settings_section = SettingsSection::Appearance;
+        self.font_picker = None;
+        self.font_picker_scroll = ScrollHandle::new();
         self.recording_binding = None;
         self.binding_error = None;
         self.settings_testing = false;
@@ -20,6 +22,7 @@ impl SaberApp {
 
     pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_settings_fields_from_config();
+        self.available_fonts = cx.text_system().all_font_names();
         self.modal = Some(Modal::Settings);
         self.menu_open = false;
         window.focus(&self.focus_handle, cx);
@@ -30,6 +33,97 @@ impl SaberApp {
     pub(crate) fn open_settings_modal_test(&mut self) {
         self.reset_settings_fields_from_config();
         self.modal = Some(Modal::Settings);
+    }
+
+    pub(crate) fn current_font_family(&self, target: FontTarget) -> &str {
+        match target {
+            FontTarget::Ui => self.config.ui_font.as_str(),
+            FontTarget::Code => self.config.code_font.as_str(),
+        }
+    }
+
+    pub(crate) fn font_picker_choices(&self) -> Vec<FontChoice> {
+        let Some(picker) = self.font_picker.as_ref() else {
+            return Vec::new();
+        };
+        font_choices(
+            &self.available_fonts,
+            picker.target,
+            self.current_font_family(picker.target),
+            &picker.query.value,
+        )
+    }
+
+    pub(crate) fn open_font_picker(&mut self, target: FontTarget, cx: &mut Context<Self>) {
+        let current = self.current_font_family(target).to_string();
+        let choices = font_choices(&self.available_fonts, target, &current, "");
+        let highlighted = choices
+            .iter()
+            .position(|choice| choice.value == current)
+            .unwrap_or(0);
+        self.font_picker = Some(FontPickerState {
+            target,
+            query: TextField::new(""),
+            highlighted,
+        });
+        self.font_picker_scroll = ScrollHandle::new();
+        self.font_picker_scroll.scroll_to_item(highlighted);
+        cx.notify();
+    }
+
+    pub(crate) fn close_font_picker(&mut self, cx: &mut Context<Self>) {
+        if self.font_picker.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_font_picker(&mut self, target: FontTarget, cx: &mut Context<Self>) {
+        if self
+            .font_picker
+            .as_ref()
+            .is_some_and(|picker| picker.target == target)
+        {
+            self.close_font_picker(cx);
+        } else {
+            self.open_font_picker(target, cx);
+        }
+    }
+
+    pub(crate) fn set_font_family(
+        &mut self,
+        target: FontTarget,
+        family: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let family = normalize_font_family(family);
+        match target {
+            FontTarget::Ui => self.config.ui_font = family.clone(),
+            FontTarget::Code => self.config.code_font = family.clone(),
+        }
+        set_active_fonts(&self.config.ui_font, &self.config.code_font);
+        self.font_picker = None;
+        self.save_config_best_effort();
+        let label = match target {
+            FontTarget::Ui => "UI font",
+            FontTarget::Code => "Code font",
+        };
+        self.status = if family.is_empty() {
+            format!("{label}: {}", target.default_label())
+        } else {
+            format!("{label}: {family}")
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn reset_font_families(&mut self, cx: &mut Context<Self>) {
+        self.config.ui_font.clear();
+        self.config.code_font.clear();
+        set_active_fonts(&self.config.ui_font, &self.config.code_font);
+        self.font_picker = None;
+        self.font_picker_scroll = ScrollHandle::new();
+        self.save_config_best_effort();
+        self.status = "Fonts reset to defaults".into();
+        cx.notify();
     }
 
     pub(crate) fn set_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {
