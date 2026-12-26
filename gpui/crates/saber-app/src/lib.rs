@@ -9,6 +9,8 @@ mod input;
 mod inspector_ui;
 mod modal_actions;
 mod modal_ui;
+mod new_node;
+pub(crate) use new_node::{NewNodeFocus, NewNodeLanguage, NewNodeState};
 mod settings_ui;
 mod shell_ui;
 mod terminal;
@@ -27,6 +29,10 @@ use gpui::{
     div, point, px, size,
 };
 use gpui_platform::application;
+use saber_core::agent_node::{
+    AgentNodeInput, agent_editable_paths, agent_session_title, compose_agent_prompt,
+    prepare_agent_node, validate_agent_node_input,
+};
 use saber_core::canvas::{
     CanvasComment, CanvasDiagnostic, CanvasGraph, CanvasNode, CanvasNodeKind, CanvasPin, EventMode,
     GRID_SIZE, HEADER_HEIGHT, MAX_VARIABLE_EXEC_PINS, MIN_VARIABLE_EXEC_PINS, PIN_INSET, PinKind,
@@ -68,7 +74,11 @@ use saber_core::node_edit::{
     sync_callable_reference, sync_variable_node, update_literal_value,
 };
 use saber_core::order::default_node_order;
-use saber_core::scaffold::prepare_simple_node;
+use saber_core::scaffold::{
+    CreateBaseNodeInput, PinInput, PreparedNodeScaffold, catalog_path_for_directory,
+    default_language_version, default_script_file_name, prepare_base_node, script_extension,
+    validate_base_node_input,
+};
 use saber_core::tests_file::{tests_path_for_catalog, update_tests_json};
 use saber_core::validation::{
     CanvasGraphVarsContext, SeverityMaps, severity_map_for_graph, validate_canvas_graph,
@@ -477,13 +487,7 @@ enum Modal {
         focus: u8,
         error: Option<String>,
     },
-    NewScript {
-        name: TextField,
-        directory: TextField,
-        focus: u8,
-        error: Option<String>,
-        insert_world: Option<Vec2>,
-    },
+    NewNode(NewNodeState),
     RenameFile {
         path: String,
         name: TextField,
@@ -553,6 +557,7 @@ pub struct SaberApp {
     settings_status: Option<(bool, String)>,
     agent_sessions: Vec<AgentSessionEntry>,
     agent_creating: bool,
+    new_node_submitting: bool,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
     hovered_control: Option<String>,
@@ -1425,6 +1430,7 @@ impl SaberApp {
             settings_status: None,
             agent_sessions: Vec::new(),
             agent_creating: false,
+            new_node_submitting: false,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
             hovered_control: None,

@@ -646,16 +646,7 @@ impl SaberApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.modal = Some(Modal::NewScript {
-            name: TextField::new(""),
-            directory: TextField::new(directory),
-            focus: 0,
-            error: None,
-            insert_world,
-        });
-        self.menu_open = false;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+        self.open_new_node_modal_in(directory, insert_world, window, cx);
     }
 
     pub(crate) fn open_sidebar_file_context_menu(

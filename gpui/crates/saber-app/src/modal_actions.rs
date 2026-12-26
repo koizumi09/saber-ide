@@ -2,6 +2,10 @@ use super::*;
 
 impl SaberApp {
     pub(crate) fn submit_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.modal, Some(Modal::NewNode(_))) {
+            self.submit_new_node_modal(window, cx);
+            return;
+        }
         let Some(modal) = self.modal.take() else {
             return;
         };
@@ -216,129 +220,6 @@ impl SaberApp {
                     }
                 }
             }
-            Modal::NewScript {
-                name,
-                directory,
-                focus,
-                insert_world,
-                ..
-            } => {
-                let directory_value = directory.value.trim().to_string();
-                let name_value = name.value.trim().to_string();
-                let root = match self.project_root() {
-                    Some(root) => root,
-                    None => {
-                        self.modal = Some(Modal::NewScript {
-                            name,
-                            directory,
-                            focus,
-                            error: Some("No project open".into()),
-                            insert_world,
-                        });
-                        return;
-                    }
-                };
-                let catalog_path = if directory_value.is_empty() {
-                    ".saber".to_string()
-                } else {
-                    format!("{directory_value}/.saber")
-                };
-                let tests_path = tests_path_for_catalog(&catalog_path);
-                let existing_tests = read_text_file(&root, &tests_path).ok();
-                let prepared = match self.project.as_ref() {
-                    Some(project) => prepare_simple_node(
-                        &project.model,
-                        &directory_value,
-                        &name_value,
-                        "python",
-                        existing_tests.as_deref(),
-                    ),
-                    None => return,
-                };
-                match prepared {
-                    Ok(prepared) => {
-                        let mut failure: Option<String> = None;
-                        if let Err(error) = create_new_text_file(
-                            &root,
-                            &prepared.script_path,
-                            &prepared.script_content,
-                        ) {
-                            failure = Some(error);
-                        } else if let Err(error) = create_new_text_file(
-                            &root,
-                            &prepared.fragment_path,
-                            &prepared.fragment_content,
-                        ) {
-                            let _ = delete_file(&root, &prepared.script_path);
-                            failure = Some(error);
-                        } else {
-                            let test_result = if existing_tests.is_some() {
-                                write_text_file(
-                                    &root,
-                                    &prepared.tests_path,
-                                    &prepared.tests_content,
-                                )
-                            } else {
-                                create_new_text_file(
-                                    &root,
-                                    &prepared.tests_path,
-                                    &prepared.tests_content,
-                                )
-                            };
-                            if let Err(error) = test_result {
-                                let _ = delete_file(&root, &prepared.fragment_path);
-                                let _ = delete_file(&root, &prepared.script_path);
-                                failure = Some(error);
-                            }
-                        }
-                        if let Some(error) = failure {
-                            self.modal = Some(Modal::NewScript {
-                                name,
-                                directory,
-                                focus,
-                                error: Some(error),
-                                insert_world,
-                            });
-                            return;
-                        }
-                        let _ = self.reload_project_model_only();
-                        let inserted = insert_world.is_some_and(|world| {
-                            let definition = self
-                                .project
-                                .as_ref()
-                                .and_then(|project| {
-                                    project
-                                        .model
-                                        .nodes
-                                        .iter()
-                                        .find(|node| node.name == prepared.node_name)
-                                })
-                                .cloned();
-                            if let Some(definition) = definition {
-                                self.insert_definition_at(definition, world, cx);
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        self.open_file(&prepared.script_path, cx);
-                        self.status = if inserted {
-                            format!("Created and inserted node {}", prepared.node_name)
-                        } else {
-                            format!("Created node {}", prepared.node_name)
-                        };
-                    }
-                    Err(error) => {
-                        self.modal = Some(Modal::NewScript {
-                            name,
-                            directory,
-                            focus,
-                            error: Some(error),
-                            insert_world,
-                        });
-                    }
-                }
-            }
             Modal::RenameFile { path, name, .. } => match self.rename_file_to(&path, &name.value) {
                 Ok(_) => {
                     self.modal = None;
@@ -510,7 +391,10 @@ impl SaberApp {
             Modal::Sessions => {
                 window.focus(&self.focus_handle, cx);
             }
-            Modal::Settings | Modal::Output { .. } | Modal::NodeSearch { .. } => {
+            Modal::Settings
+            | Modal::Output { .. }
+            | Modal::NodeSearch { .. }
+            | Modal::NewNode(_) => {
                 window.focus(&self.focus_handle, cx);
             }
         }
