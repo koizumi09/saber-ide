@@ -1605,7 +1605,7 @@ impl SaberApp {
                                 state.directory.clone()
                             }),
                     );
-                if state.language != NewNodeLanguage::Graph {
+                if state.language != NewNodeLanguage::Graph && !state.is_abstract {
                     body = body.child(div()
                             .id("new-node-agent-toggle")
                             .flex()
@@ -1796,8 +1796,36 @@ impl SaberApp {
                         )
                         .child(language_section),
                 );
+                body = body.child(self.new_node_checkbox(
+                    "new-node-abstract".into(),
+                    "Abstract node (under construction, runnable via mocked outputs)",
+                    state.is_abstract,
+                    !submitting,
+                    cx,
+                    |app, _cx| {
+                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
+                            state.is_abstract = !state.is_abstract;
+                            if state.is_abstract {
+                                state.agent_enabled = false;
+                                state.contract_expanded = false;
+                            }
+                            state.error = None;
+                        }
+                    },
+                ));
+                if state.is_abstract {
+                    body = body.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("Abstract nodes are tagged in .saber and can be toggled in the inspector. Output mocks are optional JSON values; missing mocks use the type default."),
+                    );
+                }
 
-                if state.language != NewNodeLanguage::Graph && state.agent_enabled {
+                if state.language != NewNodeLanguage::Graph
+                    && state.agent_enabled
+                    && !state.is_abstract
+                {
                     let status_row = if connection_configured {
                         div()
                             .flex()
@@ -1987,6 +2015,29 @@ impl SaberApp {
                         cx,
                     );
                     let mut contract = div().flex().flex_col().gap_2();
+                    if state.is_abstract {
+                        let comment_field = self.new_node_text_field(
+                            "new-node-comment".into(),
+                            &state.comment,
+                            active == NewNodeFocus::Comment,
+                            "optional comment…",
+                            NewNodeFocus::Comment,
+                            cx,
+                        );
+                        contract = contract.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Comment"),
+                                )
+                                .child(comment_field),
+                        );
+                    }
                     if state.language == NewNodeLanguage::Graph {
                         contract = contract.child(
                             div()
@@ -2215,7 +2266,27 @@ impl SaberApp {
                                 .items_center()
                                 .gap_2()
                                 .child(div().flex_1().child(name_input))
-                                .child(div().w(px(190.0)).child(type_input));
+                                .child(
+                                    div()
+                                        .w(px(if outputs && state.is_abstract {
+                                            140.0
+                                        } else {
+                                            190.0
+                                        }))
+                                        .child(type_input),
+                                );
+                            if outputs && state.is_abstract {
+                                let mock_target = NewNodeFocus::OutputMock(index);
+                                let mock_input = self.new_node_text_field(
+                                    format!("new-node-output-mock-{index}"),
+                                    &pin.mock,
+                                    active == mock_target,
+                                    "mock JSON (optional)",
+                                    mock_target,
+                                    cx,
+                                );
+                                row = row.child(div().w(px(170.0)).child(mock_input));
+                            }
                             if !submitting {
                                 row = row.child(self.small_button(
                                     format!(
@@ -2403,7 +2474,7 @@ impl SaberApp {
                 let has_validation_errors = !live_errors.is_empty();
                 let submit_disabled = submitting
                     || has_validation_errors
-                    || (state.agent_enabled && !connection_configured);
+                    || (state.agent_enabled && !state.is_abstract && !connection_configured);
                 let submit_label = if submitting {
                     if state.language != NewNodeLanguage::Graph && state.agent_enabled {
                         if state.autonomous {
@@ -2415,7 +2486,13 @@ impl SaberApp {
                         "Creating…"
                     }
                 } else if state.language == NewNodeLanguage::Graph {
-                    "Create Graph Node"
+                    if state.is_abstract {
+                        "Create Abstract Graph Node"
+                    } else {
+                        "Create Graph Node"
+                    }
+                } else if state.is_abstract {
+                    "Create Abstract Node"
                 } else if !state.agent_enabled {
                     "Create Node"
                 } else if state.autonomous {
@@ -2468,6 +2545,10 @@ impl SaberApp {
                     .child(scroll)
                     .child(footer)
                     .into_any_element()
+            }
+            Modal::EditAbstract(state) => self.render_abstract_edit_modal(state, cx),
+            Modal::ConfirmAbstractRegenerate(state) => {
+                self.render_confirm_abstract_modal(state, cx)
             }
             Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
             Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),

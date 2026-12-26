@@ -479,14 +479,18 @@ mod tests {
             inputs: vec![PinInput {
                 name: "x".into(),
                 data_type: "int".into(),
+                mock: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
+                mock: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "string".into(),
+            is_abstract: false,
+            comment: String::new(),
         };
         let input = AgentNodeInput::Expanded {
             contract,

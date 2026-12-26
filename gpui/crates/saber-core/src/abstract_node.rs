@@ -1,0 +1,640 @@
+//! Abstract-node contract handling: catalog metadata updates, validation, and
+//! stub regeneration for graph/Python/Rust nodes marked `"abstract": true`.
+
+use crate::graph_node::{GraphNodeInput, GraphNodeMode, generate_abstract_graph_stub};
+use crate::model::{NodeDefinition, NodeKind};
+use crate::scaffold::{
+    CreateBaseNodeInput, PinInput, canonical_mock_type, generate_base_script_stub,
+    is_language_keyword, is_node_identifier, parse_mock_text, resolve_abstract_mock,
+    validate_mock_value, validate_pin_type_for_language,
+};
+use serde_json::{Map, Value, json};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AbstractContract {
+    pub comment: String,
+    pub exec_in: u8,
+    pub exec_out: u8,
+    pub inputs: Vec<PinInput>,
+    pub outputs: Vec<PinInput>,
+    pub error_enabled: bool,
+    pub error_name: String,
+    pub error_type: String,
+}
+
+pub fn contract_from_definition(definition: &NodeDefinition) -> AbstractContract {
+    AbstractContract {
+        comment: definition.comment.clone().unwrap_or_default(),
+        exec_in: definition.exec.exec_in as u8,
+        exec_out: definition.exec.exec_out as u8,
+        inputs: definition
+            .inputs
+            .iter()
+            .map(|pin| PinInput {
+                name: pin.name.clone(),
+                data_type: pin.data_type.clone(),
+                mock: None,
+            })
+            .collect(),
+        outputs: definition
+            .outputs
+            .iter()
+            .map(|pin| PinInput {
+                name: pin.name.clone(),
+                data_type: pin.data_type.clone(),
+                mock: pin.mock.clone(),
+            })
+            .collect(),
+        error_enabled: definition.error.is_some(),
+        error_name: definition
+            .error
+            .as_ref()
+            .map(|pin| pin.name.clone())
+            .unwrap_or_else(|| "error".into()),
+        error_type: definition
+            .error
+            .as_ref()
+            .map(|pin| pin.data_type.clone())
+            .unwrap_or_else(|| "string".into()),
+    }
+}
+
+pub fn resolve_contract_mocks(contract: &mut AbstractContract) -> Result<(), String> {
+    for pin in &mut contract.outputs {
+        if pin.mock.is_none() {
+            pin.mock = Some(resolve_abstract_mock(&pin.data_type, None)?);
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_abstract_contract(
+    definition: &NodeDefinition,
+    contract: &AbstractContract,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if contract.exec_in > 1 {
+        errors.push("Exec input count must be 0 or 1.".into());
+    }
+    if contract.exec_out > 1 {
+        errors.push("Exec output count must be 0 or 1.".into());
+    }
+    if definition.kind == NodeKind::Graph {
+        let control = contract.exec_in == 1 && contract.exec_out == 1;
+        let pure = contract.exec_in == 0 && contract.exec_out == 0;
+        if !control && !pure {
+            errors.push("Graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control).".into());
+        }
+        if pure && contract.outputs.is_empty() {
+            errors.push("Pure graph nodes require at least one output.".into());
+        }
+        if contract.error_enabled && !control {
+            errors.push("Error pins are only available for control graph nodes.".into());
+        }
+    } else {
+        let label = if definition.language.as_deref() == Some("rust") {
+            "Rust"
+        } else {
+            "Python"
+        };
+        let language = definition.language.as_deref().unwrap_or("python");
+        let mut input_names = std::collections::HashSet::new();
+        for (index, pin) in contract.inputs.iter().enumerate() {
+            let prefix = format!("Input {}", index + 1);
+            let name = pin.name.trim();
+            if name.is_empty() {
+                errors.push(format!("{prefix} name is required."));
+            } else if !is_node_identifier(name) {
+                errors.push(format!(
+                    "{prefix} name '{name}' must be a valid {label} identifier."
+                ));
+            } else if is_language_keyword(language, name) {
+                errors.push(format!("{prefix} name '{name}' is a {label} keyword."));
+            } else if !input_names.insert(name.to_string()) {
+                errors.push(format!("{prefix} name '{name}' is duplicated."));
+            }
+            let data_type = pin.data_type.trim();
+            if data_type.is_empty() {
+                errors.push(format!("{prefix} type is required."));
+            } else if let Some(error) = validate_pin_type_for_language(language, data_type) {
+                errors.push(format!("{prefix} type: {error}"));
+            }
+        }
+    }
+    if definition.kind == NodeKind::Graph {
+        let mut input_names = std::collections::HashSet::new();
+        for (index, pin) in contract.inputs.iter().enumerate() {
+            let prefix = format!("Input {}", index + 1);
+            let name = pin.name.trim();
+            if name.is_empty() {
+                errors.push(format!("{prefix} name is required."));
+            } else if !input_names.insert(name.to_string()) {
+                errors.push(format!("{prefix} name '{name}' is duplicated."));
+            }
+            if pin.data_type.trim().is_empty() {
+                errors.push(format!("{prefix} type is required."));
+            }
+        }
+    }
+    let mut output_names = std::collections::HashSet::new();
+    for (index, pin) in contract.outputs.iter().enumerate() {
+        let prefix = format!("Output {}", index + 1);
+        let name = pin.name.trim();
+        if name.is_empty() {
+            errors.push(format!("{prefix} name is required."));
+        } else if !output_names.insert(name.to_string()) {
+            errors.push(format!("{prefix} name '{name}' is duplicated."));
+        }
+        let data_type = pin.data_type.trim();
+        if data_type.is_empty() {
+            errors.push(format!("{prefix} type is required."));
+        } else if let Some(error) = validate_pin_type_for_language(
+            definition.language.as_deref().unwrap_or("graph"),
+            data_type,
+        ) {
+            errors.push(format!("{prefix} type: {error}"));
+        }
+        if let Some(mock) = pin.mock.as_ref() {
+            if data_type.is_empty() {
+                errors.push(format!("{prefix}: mock requires a type."));
+            } else if let Err(error) = validate_mock_value(data_type, mock) {
+                errors.push(format!("{prefix}: {error}"));
+            }
+        } else if !data_type.is_empty() {
+            if let Err(error) = canonical_mock_type(data_type) {
+                errors.push(format!("{prefix} needs a mock value: {error}"));
+            } else if let Err(error) = resolve_abstract_mock(data_type, None) {
+                errors.push(format!("{prefix} needs a mock value: {error}"));
+            }
+        }
+    }
+    if contract.error_enabled {
+        if contract.error_name.trim().is_empty() {
+            errors.push("Error pin name is required.".into());
+        }
+        if contract.error_type.trim().is_empty() {
+            errors.push("Error pin type is required.".into());
+        }
+        if !contract.error_name.trim().is_empty()
+            && output_names.contains(contract.error_name.trim())
+        {
+            errors.push(format!(
+                "Error pin name '{}' conflicts with an output pin name.",
+                contract.error_name.trim()
+            ));
+        }
+        if definition.kind != NodeKind::Graph && contract.exec_in == 0 && contract.exec_out == 0 {
+            errors.push("Error pins require at least one normal exec pin.".into());
+        }
+    }
+    errors
+}
+
+fn pin_metadata(pin: &PinInput, include_mock: bool) -> Value {
+    let mut object = Map::new();
+    object.insert("name".into(), json!(pin.name.trim()));
+    object.insert("type".into(), json!(pin.data_type.trim()));
+    if include_mock && let Some(mock) = &pin.mock {
+        object.insert("mock".into(), mock.clone());
+    }
+    Value::Object(object)
+}
+
+/// Apply an abstract contract to an existing `.saber` node entry, preserving
+/// implementation-specific metadata (kind, language, script/graph paths, files).
+pub fn apply_contract_to_metadata(
+    existing_metadata: &Value,
+    definition: &NodeDefinition,
+    contract: &AbstractContract,
+) -> Result<Value, String> {
+    let Some(existing) = existing_metadata.as_object() else {
+        return Err("Existing catalog node entry must be an object.".into());
+    };
+    let mut metadata = existing.clone();
+    metadata.insert("abstract".into(), json!(true));
+    let comment = contract.comment.trim();
+    if comment.is_empty() {
+        metadata.remove("comment");
+    } else {
+        metadata.insert("comment".into(), json!(comment));
+    }
+    metadata.insert(
+        "exec".into(),
+        json!({ "in": contract.exec_in, "out": contract.exec_out }),
+    );
+    metadata.insert(
+        "inputs".into(),
+        Value::Array(
+            contract
+                .inputs
+                .iter()
+                .map(|pin| pin_metadata(pin, false))
+                .collect(),
+        ),
+    );
+    metadata.insert(
+        "outputs".into(),
+        Value::Array(
+            contract
+                .outputs
+                .iter()
+                .map(|pin| pin_metadata(pin, true))
+                .collect(),
+        ),
+    );
+    if contract.error_enabled
+        && (definition.kind != NodeKind::Graph || (contract.exec_in == 1 && contract.exec_out == 1))
+    {
+        metadata.insert(
+            "error".into(),
+            json!({
+                "name": contract.error_name.trim(),
+                "type": contract.error_type.trim(),
+            }),
+        );
+    } else {
+        metadata.remove("error");
+    }
+    Ok(Value::Object(metadata))
+}
+
+/// Replace an existing node entry in catalog JSON text.
+pub fn update_catalog_node_entry(
+    existing_text: &str,
+    node_name: &str,
+    metadata: &Value,
+) -> Result<String, String> {
+    let parsed: Value = serde_json::from_str(existing_text)
+        .map_err(|error| format!("Existing catalog is not valid JSON: {error}"))?;
+    let Some(catalog) = parsed.as_object() else {
+        return Err("Existing catalog must be a JSON object.".into());
+    };
+    let Some(nodes) = catalog.get("nodes").and_then(Value::as_object) else {
+        return Err("Existing catalog.nodes must be an object.".into());
+    };
+    if !nodes.contains_key(node_name) {
+        return Err(format!("Node '{node_name}' was not found in the catalog."));
+    }
+    let mut updated = catalog.clone();
+    let mut updated_nodes = nodes.clone();
+    updated_nodes.insert(node_name.to_string(), metadata.clone());
+    updated.insert("nodes".into(), Value::Object(updated_nodes));
+    Ok(format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(updated)).unwrap_or_default()
+    ))
+}
+
+/// Set or clear the abstract tag on an existing catalog node entry.
+pub fn set_abstract_flag_in_metadata(existing_metadata: &Value, abstract_node: bool) -> Value {
+    let mut metadata = existing_metadata.as_object().cloned().unwrap_or_default();
+    if abstract_node {
+        metadata.insert("abstract".into(), json!(true));
+    } else {
+        metadata.remove("abstract");
+    }
+    Value::Object(metadata)
+}
+
+pub fn contract_pin_input_from_text(
+    name: &str,
+    data_type: &str,
+    mock_text: &str,
+) -> Result<PinInput, String> {
+    Ok(PinInput {
+        name: name.trim().to_string(),
+        data_type: data_type.trim().to_string(),
+        mock: parse_mock_text(mock_text)?,
+    })
+}
+
+/// Build the replacement file contents for an abstract node stub.
+/// Returns `(relative_path, content)` pairs. Existing script/graph implementation
+/// files are rewritten from the contract.
+pub fn regenerate_abstract_stub_files(
+    definition: &NodeDefinition,
+    contract: &AbstractContract,
+) -> Result<Vec<(String, String)>, String> {
+    let mut contract = contract.clone();
+    resolve_contract_mocks(&mut contract)?;
+    if definition.kind == NodeKind::Graph {
+        let graph_path = definition
+            .graph
+            .clone()
+            .ok_or_else(|| format!("graph node '{}' has no graph file", definition.name))?;
+        let mode = match (contract.exec_in, contract.exec_out) {
+            (1, 1) => GraphNodeMode::Control,
+            (0, 0) => GraphNodeMode::Pure,
+            _ => {
+                return Err(
+                    "Graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control).".into(),
+                );
+            }
+        };
+        let input = GraphNodeInput {
+            name: definition.name.clone(),
+            mode,
+            inputs: contract.inputs.clone(),
+            outputs: contract.outputs.clone(),
+            error_enabled: contract.error_enabled && mode == GraphNodeMode::Control,
+            error_name: contract.error_name.clone(),
+            error_type: contract.error_type.clone(),
+            is_abstract: true,
+            comment: contract.comment.clone(),
+        };
+        let (graph_content, vars_content) = generate_abstract_graph_stub(&graph_path, &input)?;
+        let vars_path = format!(
+            "{}.vars",
+            graph_path
+                .strip_suffix(".excalidraw")
+                .unwrap_or(&graph_path)
+        );
+        return Ok(vec![(graph_path, graph_content), (vars_path, vars_content)]);
+    }
+    let script_path = definition
+        .script
+        .clone()
+        .ok_or_else(|| format!("script node '{}' has no script file", definition.name))?;
+    let language = definition
+        .language
+        .clone()
+        .unwrap_or_else(|| "python".into());
+    let input = CreateBaseNodeInput {
+        name: definition.name.clone(),
+        language: language.clone(),
+        script_file: script_path.clone(),
+        language_version: definition.language_version.clone().unwrap_or_else(|| {
+            if language == "rust" {
+                "1.85".into()
+            } else {
+                "3.14".into()
+            }
+        }),
+        exec_in: contract.exec_in,
+        exec_out: contract.exec_out,
+        inputs: contract.inputs.clone(),
+        outputs: contract.outputs.clone(),
+        error_enabled: contract.error_enabled,
+        error_name: contract.error_name.clone(),
+        error_type: contract.error_type.clone(),
+        is_abstract: true,
+        comment: contract.comment.clone(),
+    };
+    let content = generate_base_script_stub(&input);
+    Ok(vec![(script_path, content)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::load_project_model;
+    use crate::excalidraw::import_excalidraw_graph;
+    use crate::graph_node::{GraphNodeInput, GraphNodeMode, prepare_new_graph_node};
+    use crate::graph_vars::parse_graph_vars_detailed;
+    use crate::model::{FileEntry, FileKind, ProjectModel, WorkspaceFiles};
+    use crate::scaffold::{CreateBaseNodeInput, PinInput, prepare_base_node};
+
+    fn project(entries: &[(&str, FileKind)]) -> ProjectModel {
+        ProjectModel {
+            root: "/project".into(),
+            entries: entries
+                .iter()
+                .map(|(path, kind)| FileEntry {
+                    relative_path: path.to_string(),
+                    name: path.rsplit('/').next().unwrap_or(path).to_string(),
+                    kind: *kind,
+                })
+                .collect(),
+            ..ProjectModel::default()
+        }
+    }
+
+    fn script_contract(language: &str) -> CreateBaseNodeInput {
+        CreateBaseNodeInput {
+            name: "placeholder".into(),
+            language: language.into(),
+            script_file: if language == "rust" {
+                "placeholder.rs".into()
+            } else {
+                "placeholder.py".into()
+            },
+            language_version: if language == "rust" { "1.85" } else { "3.14" }.into(),
+            exec_in: 1,
+            exec_out: 1,
+            inputs: vec![PinInput {
+                name: "x".into(),
+                data_type: "int".into(),
+                mock: None,
+            }],
+            outputs: vec![PinInput {
+                name: "result".into(),
+                data_type: "int".into(),
+                mock: Some(json!(42)),
+            }],
+            error_enabled: false,
+            error_name: "error".into(),
+            error_type: "string".into(),
+            is_abstract: true,
+            comment: "TODO implement".into(),
+        }
+    }
+
+    #[test]
+    fn abstract_script_stubs_return_mocks_and_preserve_metadata() {
+        let model = project(&[("scripts", FileKind::Dir)]);
+        for language in ["python", "rust"] {
+            let contract = script_contract(language);
+            let prepared = prepare_base_node(&model, "scripts", &contract, None, None).unwrap();
+            let catalog: Value = serde_json::from_str(&prepared.catalog_content.unwrap()).unwrap();
+            let entry = &catalog["nodes"]["placeholder"];
+            assert_eq!(entry["abstract"], true);
+            assert_eq!(entry["comment"], "TODO implement");
+            assert_eq!(entry["outputs"][0]["mock"], 42);
+            if language == "python" {
+                assert!(
+                    prepared
+                        .script_content
+                        .contains("def placeholder(x: int) -> int:")
+                );
+                assert!(prepared.script_content.contains("return 42"));
+            } else {
+                assert!(
+                    prepared
+                        .script_content
+                        .contains("pub fn placeholder(x: i64) -> i64")
+                );
+                assert!(prepared.script_content.contains("42i64"));
+            }
+        }
+    }
+
+    #[test]
+    fn abstract_graph_stub_is_runnable_shape_and_uses_vars_mocks() {
+        let model = project(&[("graphs", FileKind::Dir), ("graphs/.saber", FileKind::File)]);
+        let input = GraphNodeInput {
+            name: "placeholder".into(),
+            mode: GraphNodeMode::Control,
+            inputs: vec![PinInput {
+                name: "x".into(),
+                data_type: "int".into(),
+                mock: None,
+            }],
+            outputs: vec![PinInput {
+                name: "result".into(),
+                data_type: "int".into(),
+                mock: Some(json!(7)),
+            }],
+            error_enabled: false,
+            error_name: "error".into(),
+            error_type: "string".into(),
+            is_abstract: true,
+            comment: "TODO".into(),
+        };
+        let prepared =
+            prepare_new_graph_node(&model, "graphs", "placeholder.excalidraw", &input, None)
+                .unwrap();
+        assert_eq!(
+            prepared.vars_path.as_deref(),
+            Some("graphs/placeholder.vars")
+        );
+        let vars = parse_graph_vars_detailed(prepared.vars_content.as_deref());
+        assert!(vars.issues.is_empty());
+        assert_eq!(vars.variables.len(), 1);
+        assert_eq!(vars.variables[0].name, "result");
+        assert_eq!(vars.variables[0].initial_value, Some(json!(7)));
+
+        let catalog: Value = serde_json::from_str(&prepared.catalog_content).unwrap();
+        let entry = &catalog["nodes"]["placeholder"];
+        assert_eq!(entry["abstract"], true);
+        assert_eq!(entry["outputs"][0]["mock"], 7);
+
+        // Ensure the generated Excalidraw document imports with matching pins.
+        let workspace = WorkspaceFiles {
+            root: "/project".into(),
+            entries: model.entries.clone(),
+        };
+        let catalog_text = serde_json::to_string(&catalog).unwrap();
+        let project = load_project_model(&workspace, |path| match path {
+            ".saber" => Ok(catalog_text.clone()),
+            _ => Err("missing".into()),
+        });
+        let raw: Value = serde_json::from_str(&prepared.graph_content).unwrap();
+        let imported = import_excalidraw_graph(&raw, Some(&project), &[], &vars.variables);
+        assert!(
+            imported.diagnostics.is_empty(),
+            "{:?}",
+            imported.diagnostics
+        );
+        assert_eq!(imported.graph.nodes.len(), 3);
+        assert_eq!(imported.graph.wires.len(), 2);
+    }
+
+    #[test]
+    fn catalog_preserves_abstract_comment_and_output_mock_and_rejects_invalid() {
+        let catalog_text = r#"{
+          "nodes": {
+            "placeholder": {
+              "language": "python",
+              "languageVersion": "3.14",
+              "script": "placeholder.py",
+              "abstract": true,
+              "comment": "  TODO  ",
+              "exec": {"in": 1, "out": 1},
+              "inputs": [{"name": "x", "type": "int"}],
+              "outputs": [{"name": "result", "type": "int", "mock": 42}]
+            }
+          }
+        }"#;
+        let workspace = WorkspaceFiles {
+            root: "/project".into(),
+            entries: vec![
+                FileEntry {
+                    relative_path: ".saber".into(),
+                    name: ".saber".into(),
+                    kind: FileKind::File,
+                },
+                FileEntry {
+                    relative_path: "placeholder.py".into(),
+                    name: "placeholder.py".into(),
+                    kind: FileKind::File,
+                },
+            ],
+        };
+        let model = load_project_model(&workspace, |_| Ok(catalog_text.to_string()));
+        assert!(
+            model.catalog_issues.is_empty(),
+            "{:?}",
+            model.catalog_issues
+        );
+        assert!(
+            model.nodes[0].issues.is_empty(),
+            "{:?}",
+            model.nodes[0].issues
+        );
+        let definition = &model.nodes[0];
+        assert!(definition.abstract_node);
+        assert_eq!(definition.comment.as_deref(), Some("TODO"));
+        assert_eq!(definition.outputs[0].mock, Some(json!(42)));
+
+        let bad = catalog_text.replace("\"abstract\": true,", "");
+        let model = load_project_model(&workspace, |_| Ok(bad.clone()));
+        assert!(
+            model.nodes[0].issues.iter().any(|issue| issue
+                .message
+                .contains("mocks are only allowed on abstract nodes")),
+            "{:?}",
+            model.nodes[0].issues
+        );
+    }
+
+    #[test]
+    fn metadata_contract_updates_and_regenerates_stub() {
+        let model = project(&[("scripts", FileKind::Dir)]);
+        let contract = script_contract("python");
+        let prepared = prepare_base_node(&model, "scripts", &contract, None, None).unwrap();
+        let catalog_text = prepared.catalog_content.unwrap();
+        let parsed: Value = serde_json::from_str(&catalog_text).unwrap();
+        let metadata = &parsed["nodes"]["placeholder"];
+        let definition = NodeDefinition {
+            name: "placeholder".into(),
+            kind: NodeKind::Script,
+            abstract_node: true,
+            comment: Some("TODO implement".into()),
+            language: Some("python".into()),
+            language_version: Some("3.14".into()),
+            script: Some("scripts/placeholder.py".into()),
+            files: Vec::new(),
+            graph: None,
+            exec: crate::model::ExecSpec {
+                exec_in: 1,
+                exec_out: 1,
+            },
+            inputs: vec![crate::model::PinSpec::new("x", "int")],
+            outputs: vec![crate::model::PinSpec {
+                name: "result".into(),
+                data_type: "int".into(),
+                has_default: None,
+                default: None,
+                mock: Some(json!(42)),
+            }],
+            error: None,
+            catalog_path: Some("scripts/.saber".into()),
+            fragment_path: None,
+            directory: "scripts".into(),
+            issues: Vec::new(),
+        };
+        let mut updated = contract_from_definition(&definition);
+        updated.comment = "Updated".into();
+        updated.outputs[0].mock = Some(json!(99));
+        assert!(validate_abstract_contract(&definition, &updated).is_empty());
+        let new_metadata = apply_contract_to_metadata(metadata, &definition, &updated).unwrap();
+        assert_eq!(new_metadata["comment"], "Updated");
+        assert_eq!(new_metadata["outputs"][0]["mock"], 99);
+        let text = update_catalog_node_entry(&catalog_text, "placeholder", &new_metadata).unwrap();
+        assert!(text.contains("\"mock\": 99"));
+        let files = regenerate_abstract_stub_files(&definition, &updated).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "scripts/placeholder.py");
+        assert!(files[0].1.contains("return 99"));
+    }
+}

@@ -220,12 +220,17 @@ impl SaberApp {
         let zoom = graph.viewport.zoom;
         let screen = graph.viewport.world_to_screen(Vec2::new(node.x, node.y));
         let selected = graph.selected_nodes.iter().any(|id| id == &node.id);
+        let is_abstract_node = node
+            .definition
+            .as_ref()
+            .is_some_and(|definition| definition.abstract_node);
         let border_color = if selected {
             rgb(ACCENT)
         } else {
             match severity {
                 Some(Severity::Error) => rgba(with_alpha(ERROR, 0x99)),
                 Some(Severity::Warning) => rgba(with_alpha(WARNING, 0x99)),
+                None if is_abstract_node => rgba(0x7c9cff66),
                 None => rgb(BORDER),
             }
         };
@@ -235,11 +240,19 @@ impl SaberApp {
             0xe8,
         ));
         let node_bg = rgba(with_alpha(NODE_BG, 0xe8));
-        let kind_label = match node.kind {
-            CanvasNodeKind::Script => "script",
-            CanvasNodeKind::Graph => "graph",
-            CanvasNodeKind::Builtin => "builtin",
-            CanvasNodeKind::Unresolved => "unresolved",
+        let is_abstract = node
+            .definition
+            .as_ref()
+            .is_some_and(|definition| definition.abstract_node);
+        let kind_label = if is_abstract {
+            "abstract"
+        } else {
+            match node.kind {
+                CanvasNodeKind::Script => "script",
+                CanvasNodeKind::Graph => "graph",
+                CanvasNodeKind::Builtin => "builtin",
+                CanvasNodeKind::Unresolved => "unresolved",
+            }
         };
         let layout = layout_pins(&node.pins);
         let pin_is_connected = |pin_id: &str| {

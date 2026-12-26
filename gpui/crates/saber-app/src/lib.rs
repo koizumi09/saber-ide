@@ -1,5 +1,7 @@
 //! GPUI shell for the Saber IDE port: Phase 2 app shell and file workflow.
 
+mod abstract_modal;
+pub(crate) use abstract_modal::{AbstractEditState, ConfirmAbstractState};
 mod canvas_input;
 mod canvas_ui;
 mod commands;
@@ -516,6 +518,8 @@ enum Modal {
         error: Option<String>,
     },
     NewNode(NewNodeState),
+    EditAbstract(Box<AbstractEditState>),
+    ConfirmAbstractRegenerate(Box<ConfirmAbstractState>),
     UseGraphNode(UseGraphNodeState),
     NewVariable(NewVariableState),
     RenameFile {

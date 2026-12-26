@@ -89,6 +89,8 @@ pub struct AppConfig {
     pub keybindings: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode: Option<OpenCodeConnection>,
+    #[serde(default)]
+    pub abstract_regenerate_dont_ask: bool,
 }
 
 impl Default for AppConfig {
@@ -104,6 +106,7 @@ impl Default for AppConfig {
             code_font: String::new(),
             keybindings: BTreeMap::new(),
             opencode: None,
+            abstract_regenerate_dont_ask: false,
         }
     }
 }

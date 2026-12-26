@@ -974,18 +974,29 @@ impl SaberApp {
         let mut rows: Vec<AnyElement> = Vec::new();
         for definition in definitions {
             let is_graph = definition.kind == saber_core::model::NodeKind::Graph;
-            let color = if is_graph { ACCENT } else { OK };
-            let meta = definition
-                .language
-                .clone()
-                .or_else(|| definition.catalog_path.clone())
-                .unwrap_or_else(|| {
-                    if is_graph {
-                        "graph".to_string()
-                    } else {
-                        "custom".to_string()
-                    }
-                });
+            let is_abstract = definition.abstract_node;
+            let color = if is_abstract {
+                0x667084
+            } else if is_graph {
+                ACCENT
+            } else {
+                OK
+            };
+            let meta = if is_abstract {
+                "abstract".to_string()
+            } else {
+                definition
+                    .language
+                    .clone()
+                    .or_else(|| definition.catalog_path.clone())
+                    .unwrap_or_else(|| {
+                        if is_graph {
+                            "graph".to_string()
+                        } else {
+                            "custom".to_string()
+                        }
+                    })
+            };
             let has_issues = !definition.issues.is_empty();
             let definition_for_click = definition.clone();
             rows.push(
@@ -1012,7 +1023,7 @@ impl SaberApp {
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_size(px(11.5))
-                            .text_color(rgb(0xc9d2e3))
+                            .text_color(rgb(if is_abstract { 0x6b7487 } else { 0xc9d2e3 }))
                             .child(definition.name.clone()),
                     )
                     .when(has_issues, |row| {
@@ -1143,6 +1154,7 @@ impl SaberApp {
                 .into_any_element();
         };
         let active_path = self.active_tab().map(|tab| tab.path.clone());
+        let abstract_files = self.abstract_file_paths();
         let mut combined: Vec<(String, AnyElement)> = Vec::new();
         for entry in &project.model.entries {
             let hidden = project
@@ -1226,6 +1238,7 @@ impl SaberApp {
                     } else {
                         "file"
                     };
+                    let is_abstract_file = abstract_files.contains(&entry.relative_path);
                     let menu_open = self.sidebar_file_menu.as_deref() == Some(path.as_str());
                     let actions_open = menu_open;
                     combined.push((
@@ -1264,12 +1277,16 @@ impl SaberApp {
                             .child(material_icon(
                                 file_icon_name(&entry.name),
                                 13.0,
-                                rgb(match kind {
-                                    "graph" => ACCENT,
-                                    "script" => OK,
-                                    "catalog" => WARNING,
-                                    "vars" => DATA_PIN,
-                                    _ => MUTED,
+                                rgb(if is_abstract_file {
+                                    0x566175
+                                } else {
+                                    match kind {
+                                        "graph" => ACCENT,
+                                        "script" => OK,
+                                        "catalog" => WARNING,
+                                        "vars" => DATA_PIN,
+                                        _ => MUTED,
+                                    }
                                 }),
                             ))
                             .child(
@@ -1280,7 +1297,13 @@ impl SaberApp {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .text_size(px(12.0))
-                                    .text_color(if active { rgb(TEXT) } else { rgb(0xb9c1d0) })
+                                    .text_color(if is_abstract_file {
+                                        if active { rgb(0x8c96ab) } else { rgb(0x667084) }
+                                    } else if active {
+                                        rgb(TEXT)
+                                    } else {
+                                        rgb(0xb9c1d0)
+                                    })
                                     .child(entry.name.clone()),
                             )
                             .when(!parent.is_empty(), |row| {

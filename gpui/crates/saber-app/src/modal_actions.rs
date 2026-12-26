@@ -14,6 +14,18 @@ impl SaberApp {
             self.submit_new_variable_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::EditAbstract(_))) {
+            self.submit_abstract_contract_modal(window, cx);
+            return;
+        }
+        if let Some(Modal::ConfirmAbstractRegenerate(_)) = self.modal.as_ref() {
+            if let Some(Modal::ConfirmAbstractRegenerate(state)) = self.modal.take() {
+                self.confirm_abstract_regenerate(*state, cx);
+            }
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
         let Some(modal) = self.modal.take() else {
             return;
         };
@@ -403,6 +415,8 @@ impl SaberApp {
             | Modal::Output { .. }
             | Modal::NodeSearch { .. }
             | Modal::NewNode(_)
+            | Modal::EditAbstract(_)
+            | Modal::ConfirmAbstractRegenerate(_)
             | Modal::UseGraphNode(_)
             | Modal::NewVariable(_) => {
                 window.focus(&self.focus_handle, cx);

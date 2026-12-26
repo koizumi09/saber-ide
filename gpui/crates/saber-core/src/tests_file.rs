@@ -639,6 +639,8 @@ mod tests {
         NodeDefinition {
             name: "increment".into(),
             kind: NodeKind::Script,
+            abstract_node: false,
+            comment: None,
             language: Some("python".into()),
             language_version: Some("3.14".into()),
             script: Some("scripts/math.py".into()),

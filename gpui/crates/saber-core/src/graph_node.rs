@@ -1,11 +1,21 @@
 //! Graph-node catalog entries: validation, interface extraction, creation,
 //! registration, and removal, ported from `src/lib/graphNode.ts`.
 
-use crate::canvas::CanvasGraph;
-use crate::catalog::{basename, escapes_root, normalize_relative_path, parent_directory};
+use crate::canvas::{
+    CanvasGraph, CanvasNode, CanvasNodeKind, CanvasPin, CanvasWire, PinKind, PinSide, WireStyle,
+    measure_node,
+};
+use crate::catalog::{
+    basename, builtin_nodes, escapes_root, normalize_relative_path, parent_directory,
+};
+use crate::excalidraw::serialize_canvas_graph;
 use crate::graph_file::{CreateGraphInput, prepare_new_graph, validate_new_graph_input};
-use crate::model::{FileKind, NodeKind, ProjectModel};
-use crate::scaffold::{PinInput, catalog_path_for_directory, update_catalog_json};
+use crate::graph_vars::serialize_graph_vars;
+use crate::model::{FileKind, GraphVariableDef, NodeKind, ProjectModel};
+use crate::scaffold::{
+    PinInput, canonical_mock_type, catalog_path_for_directory, resolve_abstract_mock,
+    update_catalog_json, validate_mock_value,
+};
 use serde_json::{Map, Value, json};
 
 const RESERVED_NODE_NAMES: &[&str] = &["start", "branch", "return", "literal", "fork", "join"];
@@ -48,6 +58,8 @@ pub struct GraphNodeInput {
     pub error_enabled: bool,
     pub error_name: String,
     pub error_type: String,
+    pub is_abstract: bool,
+    pub comment: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +87,8 @@ pub struct PreparedNewGraphNode {
     pub directory: String,
     pub graph_path: String,
     pub graph_content: String,
+    pub vars_path: Option<String>,
+    pub vars_content: Option<String>,
     pub catalog_path: String,
     pub metadata: Value,
     pub catalog_content: String,
@@ -85,6 +99,7 @@ fn normalize_pins(pins: &[PinInput]) -> Vec<PinInput> {
         .map(|pin| PinInput {
             name: pin.name.trim().to_string(),
             data_type: pin.data_type.trim().to_string(),
+            mock: pin.mock.clone(),
         })
         .collect()
 }
@@ -129,6 +144,7 @@ pub fn extract_graph_node_interface(graph: &CanvasGraph) -> GraphNodeInterface {
                 .map(|pin| PinInput {
                     name: pin.label.as_deref().unwrap_or("").trim().to_string(),
                     data_type: pin.data_type.as_deref().unwrap_or("").trim().to_string(),
+                    mock: None,
                 })
                 .collect()
         })
@@ -149,6 +165,7 @@ pub fn extract_graph_node_interface(graph: &CanvasGraph) -> GraphNodeInterface {
                 .map(|pin| PinInput {
                     name: pin.label.as_deref().unwrap_or("").trim().to_string(),
                     data_type: pin.data_type.as_deref().unwrap_or("").trim().to_string(),
+                    mock: None,
                 })
                 .collect()
         })
@@ -263,6 +280,18 @@ fn validate_common(
             }
         }
     }
+    if input.is_abstract {
+        for (index, pin) in input.outputs.iter().enumerate() {
+            let prefix = format!("Output {}", index + 1);
+            if let Some(mock) = &pin.mock {
+                if let Err(error) = validate_mock_value(&pin.data_type, mock) {
+                    errors.push(format!("{prefix}: {error}"));
+                }
+            } else if let Err(error) = resolve_abstract_mock(&pin.data_type, None) {
+                errors.push(format!("{prefix} needs a mock value: {error}"));
+            }
+        }
+    }
 }
 
 pub fn validate_graph_node_input(
@@ -314,6 +343,16 @@ pub fn validate_new_graph_node_input(
     errors
 }
 
+fn graph_pin_metadata(pin: &PinInput) -> Value {
+    let mut object = Map::new();
+    object.insert("name".into(), json!(pin.name));
+    object.insert("type".into(), json!(pin.data_type));
+    if let Some(mock) = &pin.mock {
+        object.insert("mock".into(), mock.clone());
+    }
+    Value::Object(object)
+}
+
 fn metadata_for_graph(graph_file: &str, input: &GraphNodeInput) -> Value {
     let (exec_in, exec_out) = input.mode.exec();
     let mut metadata = Map::new();
@@ -325,7 +364,7 @@ fn metadata_for_graph(graph_file: &str, input: &GraphNodeInput) -> Value {
         json!(
             normalize_pins(&input.inputs)
                 .iter()
-                .map(|pin| json!({"name": pin.name, "type": pin.data_type}))
+                .map(graph_pin_metadata)
                 .collect::<Vec<_>>()
         ),
     );
@@ -334,7 +373,7 @@ fn metadata_for_graph(graph_file: &str, input: &GraphNodeInput) -> Value {
         json!(
             normalize_pins(&input.outputs)
                 .iter()
-                .map(|pin| json!({"name": pin.name, "type": pin.data_type}))
+                .map(graph_pin_metadata)
                 .collect::<Vec<_>>()
         ),
     );
@@ -347,7 +386,224 @@ fn metadata_for_graph(graph_file: &str, input: &GraphNodeInput) -> Value {
             }),
         );
     }
+    if input.is_abstract {
+        metadata.insert("abstract".into(), json!(true));
+    }
+    if !input.comment.trim().is_empty() {
+        metadata.insert("comment".into(), json!(input.comment.trim()));
+    }
     Value::Object(metadata)
+}
+
+fn stub_node(
+    id: &str,
+    title: &str,
+    definition: crate::model::NodeDefinition,
+    x: f32,
+    y: f32,
+    pins: Vec<CanvasPin>,
+    variable_name: Option<String>,
+) -> CanvasNode {
+    let (width, height) = measure_node(&pins);
+    CanvasNode {
+        id: id.into(),
+        title: title.into(),
+        kind: CanvasNodeKind::Builtin,
+        definition: Some(definition),
+        pins,
+        x,
+        y,
+        width,
+        height,
+        literal_value: None,
+        event_name: None,
+        signal_id: None,
+        event_mode: None,
+        expose_reference: None,
+        callable_frozen: None,
+        variable_name,
+    }
+}
+
+fn sanitized_variable_name(
+    name: &str,
+    index: usize,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let mut base: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if base.is_empty() {
+        base = format!("out_{index}");
+    }
+    if base.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+        base = format!("_{base}");
+    }
+    let mut candidate = base.clone();
+    let mut suffix = 2usize;
+    while !used.insert(candidate.clone()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+/// Build a runnable abstract graph stub: start -> return with output mocks
+/// wired from `.vars` variable nodes.
+pub fn generate_abstract_graph_stub(
+    graph_path: &str,
+    input: &GraphNodeInput,
+) -> Result<(String, String), String> {
+    let builtins = builtin_nodes();
+    let builtin = |name: &str| {
+        builtins
+            .iter()
+            .find(|definition| definition.name == name)
+            .cloned()
+            .expect("builtin definition")
+    };
+    let start_def = builtin("start");
+    let return_def = builtin("return");
+    let var_def = builtin("var");
+    let normalized = normalize_pins(&input.outputs);
+    let mut used = std::collections::HashSet::new();
+
+    let mut start_pins = vec![CanvasPin {
+        id: "start-exec".into(),
+        kind: PinKind::Exec,
+        side: PinSide::Output,
+        label: None,
+        data_type: None,
+        is_error: false,
+        ordinal: 0,
+    }];
+    for (index, pin) in normalize_pins(&input.inputs).iter().enumerate() {
+        start_pins.push(CanvasPin {
+            id: format!("start-in-{index}"),
+            kind: PinKind::Data,
+            side: PinSide::Output,
+            label: Some(pin.name.clone()),
+            data_type: Some(pin.data_type.clone()),
+            is_error: false,
+            ordinal: index,
+        });
+    }
+    let mut return_pins = vec![CanvasPin {
+        id: "return-exec".into(),
+        kind: PinKind::Exec,
+        side: PinSide::Input,
+        label: None,
+        data_type: None,
+        is_error: false,
+        ordinal: 0,
+    }];
+    for (index, pin) in normalized.iter().enumerate() {
+        return_pins.push(CanvasPin {
+            id: format!("return-out-{index}"),
+            kind: PinKind::Data,
+            side: PinSide::Input,
+            label: Some(pin.name.clone()),
+            data_type: Some(pin.data_type.clone()),
+            is_error: false,
+            ordinal: index,
+        });
+    }
+
+    let start = stub_node("start", "start", start_def, 0.0, 0.0, start_pins, None);
+    let ret = stub_node(
+        "return",
+        "return",
+        return_def,
+        760.0,
+        0.0,
+        return_pins,
+        None,
+    );
+    let mut nodes = vec![start, ret];
+    let mut wires = vec![CanvasWire {
+        id: "wire-exec".into(),
+        source_node_id: "start".into(),
+        source_pin_id: "start-exec".into(),
+        target_node_id: "return".into(),
+        target_pin_id: "return-exec".into(),
+        kind: PinKind::Exec,
+        is_error: false,
+        data_type: None,
+        waypoints: Vec::new(),
+        style: WireStyle::Curved,
+    }];
+    let mut variables: Vec<GraphVariableDef> = Vec::new();
+    for (index, pin) in normalized.iter().enumerate() {
+        let canonical = canonical_mock_type(&pin.data_type)?;
+        let mock = resolve_abstract_mock(&pin.data_type, pin.mock.as_ref())?;
+        let var_name = sanitized_variable_name(&pin.name, index, &mut used);
+        let node_id = format!("var-{index}");
+        let output_pin_id = format!("var-out-{index}");
+        let var_pins = vec![CanvasPin {
+            id: output_pin_id.clone(),
+            kind: PinKind::Data,
+            side: PinSide::Output,
+            label: Some(var_name.clone()),
+            data_type: Some(canonical.clone()),
+            is_error: false,
+            ordinal: 0,
+        }];
+        nodes.push(stub_node(
+            &node_id,
+            "var",
+            var_def.clone(),
+            360.0,
+            170.0 + index as f32 * 150.0,
+            var_pins,
+            Some(var_name.clone()),
+        ));
+        variables.push(GraphVariableDef {
+            id: Some(format!("var-stub-{index}")),
+            name: var_name,
+            data_type: canonical.clone(),
+            scope: Some("agnostic".into()),
+            language: None,
+            declared_type: None,
+            kind: Some("value".into()),
+            capacity: Some(64),
+            on_full: Some("error".into()),
+            initial_value: Some(mock),
+        });
+        wires.push(CanvasWire {
+            id: format!("wire-out-{index}"),
+            source_node_id: node_id,
+            source_pin_id: output_pin_id,
+            target_node_id: "return".into(),
+            target_pin_id: format!("return-out-{index}"),
+            kind: PinKind::Data,
+            is_error: false,
+            data_type: Some(canonical),
+            waypoints: Vec::new(),
+            style: WireStyle::Curved,
+        });
+    }
+    let graph = CanvasGraph {
+        nodes,
+        wires,
+        comments: Vec::new(),
+    };
+    let graph_value = serialize_canvas_graph(&graph);
+    let graph_content = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&graph_value)
+            .map_err(|error| format!("cannot serialize abstract graph stub: {error}"))?
+    );
+    let vars_content = serialize_graph_vars(&variables);
+    let _ = graph_path;
+    Ok((graph_content, vars_content))
 }
 
 pub fn prepare_graph_node(
@@ -404,14 +660,39 @@ pub fn prepare_new_graph_node(
         },
     )?;
     let node_name = input.name.trim().to_string();
-    let metadata = metadata_for_graph(graph_file, input);
+    let mut normalized_input = input.clone();
+    if normalized_input.is_abstract {
+        for pin in &mut normalized_input.outputs {
+            if pin.mock.is_none() {
+                pin.mock = Some(resolve_abstract_mock(&pin.data_type, None)?);
+            }
+        }
+    }
+    let metadata = metadata_for_graph(graph_file, &normalized_input);
     let catalog_path = catalog_path_for_directory(directory);
     let catalog_content = update_catalog_json(existing_catalog_text, &node_name, &metadata)?;
+    let (graph_content, vars_path, vars_content) = if normalized_input.is_abstract {
+        let (graph_content, vars_content) =
+            generate_abstract_graph_stub(&prepared_graph.created.relative_path, &normalized_input)?;
+        let vars_path = format!(
+            "{}.vars",
+            prepared_graph
+                .created
+                .relative_path
+                .strip_suffix(".excalidraw")
+                .unwrap_or(&prepared_graph.created.relative_path)
+        );
+        (graph_content, Some(vars_path), Some(vars_content))
+    } else {
+        (prepared_graph.content, None, None)
+    };
     Ok(PreparedNewGraphNode {
         node_name,
         directory: directory.to_string(),
         graph_path: prepared_graph.created.relative_path,
-        graph_content: prepared_graph.content,
+        graph_content,
+        vars_path,
+        vars_content,
         catalog_path,
         metadata,
         catalog_content,
@@ -475,14 +756,18 @@ mod tests {
             inputs: vec![PinInput {
                 name: "x".into(),
                 data_type: "int".into(),
+                mock: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
+                mock: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "string".into(),
+            is_abstract: false,
+            comment: String::new(),
         }
     }
 
@@ -551,14 +836,16 @@ mod tests {
             interface.inputs,
             vec![PinInput {
                 name: "x".into(),
-                data_type: "int".into()
+                data_type: "int".into(),
+                mock: None
             }]
         );
         assert_eq!(
             interface.outputs,
             vec![PinInput {
                 name: "result".into(),
-                data_type: "int".into()
+                data_type: "int".into(),
+                mock: None
             }]
         );
         assert!(interface.warnings.is_empty());
@@ -594,6 +881,7 @@ mod tests {
         broken.inputs.push(PinInput {
             name: "x".into(),
             data_type: "int".into(),
+            mock: None,
         });
         broken.error_enabled = true;
         broken.error_name = "result".into();
@@ -626,6 +914,8 @@ mod tests {
         project.nodes.push(NodeDefinition {
             name: "flow".into(),
             kind: NodeKind::Graph,
+            abstract_node: false,
+            comment: None,
             language: None,
             language_version: None,
             script: None,

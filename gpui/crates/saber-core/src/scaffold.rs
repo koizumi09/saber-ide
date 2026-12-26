@@ -1,6 +1,9 @@
 //! New node scaffolding and validation, ported from `src/lib/scaffold.ts`.
 
 use crate::catalog::{escapes_root, normalize_relative_path, parent_directory, resolve_relative};
+use crate::graph_vars::{
+    coerce_value_for_type, default_value_for_type, parse_canonical_value_type,
+};
 use crate::model::{FileKind, ProjectModel};
 use crate::tests_file::{ensure_tests_node_entry, tests_path_for_catalog};
 use serde_json::{Map, Value, json};
@@ -11,6 +14,7 @@ const RESERVED_NODE_NAMES: &[&str] = &["start", "branch", "return", "literal", "
 pub struct PinInput {
     pub name: String,
     pub data_type: String,
+    pub mock: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +30,8 @@ pub struct CreateBaseNodeInput {
     pub error_enabled: bool,
     pub error_name: String,
     pub error_type: String,
+    pub is_abstract: bool,
+    pub comment: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +63,44 @@ pub struct PreparedSimpleNode {
     pub tests_path: String,
     pub script_content: String,
     pub tests_content: String,
+}
+
+pub fn canonical_mock_type(type_name: &str) -> Result<String, String> {
+    let trimmed = type_name.trim();
+    let mapped = match trimmed.to_ascii_lowercase().as_str() {
+        "str" => "string",
+        "boolean" => "bool",
+        "int64" => "int",
+        "float64" | "double" => "float",
+        "object" | "none" | "nonetype" => "any",
+        _ => trimmed,
+    };
+    parse_canonical_value_type(mapped)
+}
+
+pub fn validate_mock_value(type_name: &str, value: &Value) -> Result<(), String> {
+    let canonical = canonical_mock_type(type_name)?;
+    coerce_value_for_type(value, &canonical)
+        .map(|_| ())
+        .map_err(|error| format!("mock value is invalid for type '{type_name}': {error}"))
+}
+
+pub fn parse_mock_text(text: &str) -> Result<Option<Value>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_str(trimmed)
+        .map_err(|error| format!("Mock value must be valid JSON: {error}"))?;
+    Ok(Some(value))
+}
+
+pub fn resolve_abstract_mock(type_name: &str, mock: Option<&Value>) -> Result<Value, String> {
+    let canonical = canonical_mock_type(type_name)?;
+    match mock {
+        Some(value) => coerce_value_for_type(value, &canonical),
+        None => default_value_for_type(&canonical),
+    }
 }
 
 pub fn default_script_file_name(name: &str, language: &str) -> String {
@@ -464,8 +508,271 @@ fn generate_rust_script_stub(input: &CreateBaseNodeInput) -> String {
     lines.join("\n")
 }
 
+fn python_literal(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(value) => {
+            if *value {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => format!("{:?}", text),
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(python_literal)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(entries) => format!(
+            "{{{}}}",
+            entries
+                .iter()
+                .map(|(key, value)| format!(
+                    "{}: {}",
+                    python_literal(&Value::String(key.clone())),
+                    python_literal(value)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn rust_any_literal(value: &Value) -> String {
+    match value {
+        Value::Null => "SaberValue::Null".into(),
+        Value::Bool(value) => format!("SaberValue::Bool({value})"),
+        Value::Number(number) => {
+            if let Some(value) = number.as_i64() {
+                format!("SaberValue::Int({value})")
+            } else {
+                let value = number.as_f64().unwrap_or(0.0);
+                format!("SaberValue::Float({value:?})")
+            }
+        }
+        Value::String(text) => format!("SaberValue::String({text:?}.to_string())"),
+        Value::Array(items) => format!(
+            "SaberValue::List(vec![{}])",
+            items
+                .iter()
+                .map(rust_any_literal)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(entries) => format!(
+            "SaberValue::Map(HashMap::from([{}]))",
+            entries
+                .iter()
+                .map(|(key, value)| format!("({key:?}.to_string(), {})", rust_any_literal(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn rust_literal(type_name: &str, value: &Value) -> String {
+    let canonical = canonical_mock_type(type_name).unwrap_or_else(|_| "any".into());
+    if canonical.starts_with("list<")
+        && let Value::Array(items) = value
+    {
+        let inner = canonical
+            .strip_prefix("list<")
+            .and_then(|text| text.strip_suffix('>'))
+            .unwrap_or("any");
+        return format!(
+            "vec![{}]",
+            items
+                .iter()
+                .map(|item| rust_literal(inner, item))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if canonical.starts_with("map<")
+        && let Value::Object(entries) = value
+    {
+        let inner = canonical
+            .strip_prefix("map<")
+            .and_then(|text| text.strip_suffix('>'))
+            .and_then(|text| text.split_once(',').map(|(_, value)| value.trim()))
+            .unwrap_or("any");
+        return format!(
+            "HashMap::from([{}])",
+            entries
+                .iter()
+                .map(|(key, item)| format!("({key:?}.to_string(), {})", rust_literal(inner, item)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    match canonical.as_str() {
+        "bool" => match value {
+            Value::Bool(value) => value.to_string(),
+            _ => "false".into(),
+        },
+        "int" => match value {
+            Value::Number(number) => number
+                .as_i64()
+                .map(|value| format!("{value}i64"))
+                .unwrap_or_else(|| "0i64".into()),
+            _ => "0i64".into(),
+        },
+        "float" => match value {
+            Value::Number(number) => {
+                let value = number.as_f64().unwrap_or(0.0);
+                format!("{value:?}f64")
+            }
+            _ => "0.0f64".into(),
+        },
+        "string" => match value {
+            Value::String(text) => format!("{text:?}.to_string()"),
+            _ => "String::new()".into(),
+        },
+        "bytes" => match value {
+            Value::String(text) => format!("{text:?}.as_bytes().to_vec()"),
+            Value::Array(items) => format!(
+                "vec![{}]",
+                items
+                    .iter()
+                    .map(|item| item.as_u64().unwrap_or(0).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            _ => "Vec::new()".into(),
+        },
+        _ => rust_any_literal(value),
+    }
+}
+
+fn generate_python_abstract_stub(input: &CreateBaseNodeInput) -> String {
+    let name = input.name.trim();
+    let params = input
+        .inputs
+        .iter()
+        .map(|pin| {
+            let name = pin.name.trim();
+            match python_type_annotation(&pin.data_type) {
+                Some(annotation) => format!("{name}: {annotation}"),
+                None => name.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let return_annotation = if input.outputs.is_empty() {
+        " -> None".to_string()
+    } else if input.outputs.len() == 1 {
+        match python_type_annotation(&input.outputs[0].data_type) {
+            Some(annotation) => format!(" -> {annotation}"),
+            None => String::new(),
+        }
+    } else {
+        let annotations = input
+            .outputs
+            .iter()
+            .map(|pin| python_type_annotation(&pin.data_type))
+            .collect::<Vec<_>>();
+        if annotations.iter().all(Option::is_some) {
+            let joined = annotations
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" -> tuple[{joined}]")
+        } else {
+            String::new()
+        }
+    };
+    let returns = input
+        .outputs
+        .iter()
+        .map(|pin| {
+            let value =
+                resolve_abstract_mock(&pin.data_type, pin.mock.as_ref()).unwrap_or(Value::Null);
+            python_literal(&value)
+        })
+        .collect::<Vec<_>>();
+    let body = match returns.len() {
+        0 => "return None".to_string(),
+        1 => format!("return {}", returns[0]),
+        _ => format!("return {}", returns.join(", ")),
+    };
+    format!(
+        "def {name}({params}){return_annotation}:\n    \"\"\"Abstract node stub: replace with implementation.\"\"\"\n    {body}\n"
+    )
+}
+
+fn generate_rust_abstract_stub(input: &CreateBaseNodeInput) -> String {
+    let name = input.name.trim();
+    let params = input
+        .inputs
+        .iter()
+        .map(|pin| {
+            let rust = rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into());
+            format!("{}: {rust}", pin.name.trim())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let return_type = if input.outputs.len() == 1 {
+        rust_type_for_pin_type(&input.outputs[0].data_type).unwrap_or_else(|| "()".into())
+    } else if input.outputs.len() > 1 {
+        let types = input
+            .outputs
+            .iter()
+            .map(|pin| rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into()))
+            .collect::<Vec<_>>();
+        format!("({})", types.join(", "))
+    } else {
+        "()".to_string()
+    };
+    let uses_map = input
+        .inputs
+        .iter()
+        .chain(input.outputs.iter())
+        .any(|pin| pin_type_contains_map(&pin.data_type))
+        || input
+            .outputs
+            .iter()
+            .any(|pin| pin.mock.as_ref().is_some_and(|value| value.is_object()));
+    let mut lines = Vec::new();
+    if uses_map {
+        lines.push("use std::collections::HashMap;".to_string());
+        lines.push(String::new());
+    }
+    lines.push("/// Abstract node stub: replace with implementation.".into());
+    lines.push(format!("pub fn {name}({params}) -> {return_type} {{"));
+    let values = input
+        .outputs
+        .iter()
+        .map(|pin| {
+            let value =
+                resolve_abstract_mock(&pin.data_type, pin.mock.as_ref()).unwrap_or(Value::Null);
+            rust_literal(&pin.data_type, &value)
+        })
+        .collect::<Vec<_>>();
+    let body = match values.len() {
+        0 => "()".to_string(),
+        1 => values[0].clone(),
+        _ => format!("({})", values.join(", ")),
+    };
+    lines.push(format!("    {body}"));
+    lines.push("}".to_string());
+    lines.push(String::new());
+    lines.join("\n")
+}
+
 pub fn generate_base_script_stub(input: &CreateBaseNodeInput) -> String {
-    if input.language == "rust" {
+    if input.is_abstract {
+        if input.language == "rust" {
+            generate_rust_abstract_stub(input)
+        } else {
+            generate_python_abstract_stub(input)
+        }
+    } else if input.language == "rust" {
         generate_rust_script_stub(input)
     } else {
         generate_python_script_stub(input)
@@ -481,10 +788,13 @@ fn build_pin_metadata(pins: &[PinInput]) -> Value {
     Value::Array(
         pins.iter()
             .map(|pin| {
-                json!({
-                    "name": pin.name.trim(),
-                    "type": pin.data_type.trim(),
-                })
+                let mut object = Map::new();
+                object.insert("name".into(), json!(pin.name.trim()));
+                object.insert("type".into(), json!(pin.data_type.trim()));
+                if let Some(mock) = &pin.mock {
+                    object.insert("mock".into(), mock.clone());
+                }
+                Value::Object(object)
             })
             .collect(),
     )
@@ -520,6 +830,12 @@ pub fn build_node_metadata(input: &CreateBaseNodeInput) -> Value {
                 "type": input.error_type.trim(),
             }),
         );
+    }
+    if input.is_abstract {
+        metadata.insert("abstract".into(), json!(true));
+    }
+    if !input.comment.trim().is_empty() {
+        metadata.insert("comment".into(), json!(input.comment.trim()));
     }
     Value::Object(metadata)
 }
@@ -706,6 +1022,18 @@ pub fn validate_base_node_input(
             errors.push("Error pins require at least one normal exec pin.".into());
         }
     }
+    if input.is_abstract {
+        for (index, pin) in input.outputs.iter().enumerate() {
+            let prefix = format!("Output {}", index + 1);
+            if let Some(mock) = &pin.mock {
+                if let Err(error) = validate_mock_value(&pin.data_type, mock) {
+                    errors.push(format!("{prefix}: {error}"));
+                }
+            } else if let Err(error) = resolve_abstract_mock(&pin.data_type, None) {
+                errors.push(format!("{prefix} needs a mock value: {error}"));
+            }
+        }
+    }
     errors
 }
 
@@ -726,6 +1054,8 @@ pub fn simple_contract_input(
         error_enabled: false,
         error_name: "error".into(),
         error_type: "string".into(),
+        is_abstract: false,
+        comment: String::new(),
     }
 }
 
@@ -786,6 +1116,7 @@ pub fn prepare_base_node(
             .map(|pin| PinInput {
                 name: pin.name.trim().to_string(),
                 data_type: pin.data_type.trim().to_string(),
+                mock: pin.mock.clone(),
             })
             .collect(),
         outputs: input
@@ -794,12 +1125,23 @@ pub fn prepare_base_node(
             .map(|pin| PinInput {
                 name: pin.name.trim().to_string(),
                 data_type: pin.data_type.trim().to_string(),
+                mock: pin.mock.clone(),
             })
             .collect(),
         error_enabled: input.error_enabled,
         error_name: input.error_name.trim().to_string(),
         error_type: input.error_type.trim().to_string(),
+        is_abstract: input.is_abstract,
+        comment: input.comment.trim().to_string(),
     };
+    let mut normalized = normalized;
+    if normalized.is_abstract {
+        for pin in &mut normalized.outputs {
+            if pin.mock.is_none() {
+                pin.mock = Some(resolve_abstract_mock(&pin.data_type, None)?);
+            }
+        }
+    }
     let metadata = build_node_metadata(&normalized);
     let catalog_path = catalog_path_for_directory(directory);
     let catalog_content = update_catalog_json(existing_catalog_text, &node_name, &metadata)?;
@@ -957,14 +1299,18 @@ mod tests {
             inputs: vec![PinInput {
                 name: "x".into(),
                 data_type: "int".into(),
+                mock: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
+                mock: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "string".into(),
+            is_abstract: false,
+            comment: String::new(),
         }
     }
 
@@ -1055,6 +1401,7 @@ mod tests {
         input.inputs = vec![PinInput {
             name: "items".into(),
             data_type: "map<string, int>".into(),
+            mock: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &input, None, None).unwrap();
         assert!(
@@ -1079,6 +1426,7 @@ mod tests {
         input.outputs.push(PinInput {
             name: "error".into(),
             data_type: "string".into(),
+            mock: None,
         });
         let errors = validate_base_node_input(&model, "nodes", &input).join("\n");
         assert!(errors.contains("at least one normal exec pin"));
@@ -1088,10 +1436,12 @@ mod tests {
         input.inputs.push(PinInput {
             name: "x".into(),
             data_type: "int".into(),
+            mock: None,
         });
         input.inputs.push(PinInput {
             name: "1bad".into(),
             data_type: "int".into(),
+            mock: None,
         });
         let errors = validate_base_node_input(&model, "nodes", &input).join("\n");
         assert!(errors.contains("duplicated"));

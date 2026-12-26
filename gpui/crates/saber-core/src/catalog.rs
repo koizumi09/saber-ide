@@ -33,9 +33,13 @@ const SCRIPT_ALLOWED: &[&str] = &[
     "error",
     "kind",
     "files",
+    "abstract",
+    "comment",
 ];
 const GRAPH_REQUIRED: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
-const GRAPH_ALLOWED: &[&str] = &["kind", "graph", "exec", "inputs", "outputs", "error"];
+const GRAPH_ALLOWED: &[&str] = &[
+    "kind", "graph", "exec", "inputs", "outputs", "error", "abstract", "comment",
+];
 const RESERVED_NAMES: &[&str] = &[
     "start",
     "branch",
@@ -262,6 +266,7 @@ fn parse_pins(
     field: &str,
     issues: &mut Vec<NodeIssue>,
     allow_defaults: bool,
+    allow_mocks: bool,
 ) -> Vec<PinSpec> {
     let Some(items) = raw.and_then(Value::as_array) else {
         add_issue(
@@ -286,7 +291,7 @@ fn parse_pins(
             continue;
         };
         for key in obj.keys() {
-            if key != "name" && key != "type" && key != "default" {
+            if key != "name" && key != "type" && key != "default" && key != "mock" {
                 add_issue(
                     issues,
                     IssueSeverity::Error,
@@ -338,6 +343,46 @@ fn parse_pins(
                 // module; preserve the literal for now.
                 pin.has_default = Some(true);
                 pin.default = Some(default.clone());
+            }
+        }
+        if let Some(mock) = obj.get("mock") {
+            if allow_defaults {
+                add_issue(
+                    issues,
+                    IssueSeverity::Error,
+                    "mock-not-allowed",
+                    format!("{context}.mock: mocks are only allowed on output pins"),
+                );
+            } else if !allow_mocks {
+                add_issue(
+                    issues,
+                    IssueSeverity::Error,
+                    "mock-not-allowed",
+                    format!("{context}.mock: mocks are only allowed on abstract nodes"),
+                );
+            } else {
+                match crate::graph_vars::parse_canonical_value_type(&data_type) {
+                    Ok(canonical) => {
+                        if let Err(error) =
+                            crate::graph_vars::coerce_value_for_type(mock, &canonical)
+                        {
+                            add_issue(
+                                issues,
+                                IssueSeverity::Error,
+                                "invalid-mock",
+                                format!("{context}.mock: {error}"),
+                            );
+                        } else {
+                            pin.mock = Some(mock.clone());
+                        }
+                    }
+                    Err(error) => add_issue(
+                        issues,
+                        IssueSeverity::Error,
+                        "invalid-mock-type",
+                        format!("{context}.mock: output type cannot be mocked: {error}"),
+                    ),
+                }
             }
         }
         pins.push(pin);
@@ -540,6 +585,8 @@ fn parse_node_definition(
     let mut definition = NodeDefinition {
         name: name.into(),
         kind: NodeKind::Script,
+        abstract_node: false,
+        comment: None,
         language: None,
         language_version: None,
         script: None,
@@ -603,13 +650,45 @@ fn parse_node_definition(
         _ => (SCRIPT_REQUIRED, SCRIPT_ALLOWED),
     };
     check_keys(entry, required, allowed, &mut definition.issues);
+    match entry.get("abstract") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(value)) => definition.abstract_node = *value,
+        Some(_) => add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-abstract",
+            "abstract must be a boolean".into(),
+        ),
+    }
+    match entry.get("comment") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                definition.comment = Some(trimmed.to_string());
+            }
+        }
+        Some(_) => add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-comment",
+            "comment must be a string".into(),
+        ),
+    }
     definition.exec = parse_exec(entry.get("exec"), &mut definition.issues);
-    definition.inputs = parse_pins(entry.get("inputs"), "inputs", &mut definition.issues, true);
+    definition.inputs = parse_pins(
+        entry.get("inputs"),
+        "inputs",
+        &mut definition.issues,
+        true,
+        false,
+    );
     definition.outputs = parse_pins(
         entry.get("outputs"),
         "outputs",
         &mut definition.issues,
         false,
+        definition.abstract_node,
     );
     definition.error = parse_error_spec(
         entry.get("error"),

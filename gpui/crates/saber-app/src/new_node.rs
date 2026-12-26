@@ -53,6 +53,8 @@ pub(crate) enum NewNodeFocus {
     InputType(usize),
     OutputName(usize),
     OutputType(usize),
+    OutputMock(usize),
+    Comment,
     ErrorName,
     ErrorType,
 }
@@ -61,6 +63,7 @@ pub(crate) enum NewNodeFocus {
 pub(crate) struct NewNodePinField {
     pub(crate) name: TextField,
     pub(crate) data_type: TextField,
+    pub(crate) mock: TextField,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +72,8 @@ pub(crate) struct NewNodeState {
     pub(crate) insert_world: Option<Vec2>,
     pub(crate) agent_enabled: bool,
     pub(crate) contract_expanded: bool,
+    pub(crate) is_abstract: bool,
+    pub(crate) comment: TextField,
     pub(crate) name: TextField,
     pub(crate) script_file: TextField,
     pub(crate) script_touched: bool,
@@ -96,6 +101,8 @@ impl NewNodeState {
             insert_world,
             agent_enabled: true,
             contract_expanded: false,
+            is_abstract: false,
+            comment: TextField::new(""),
             name: TextField::new(""),
             script_file: TextField::new(""),
             script_touched: false,
@@ -108,10 +115,12 @@ impl NewNodeState {
             inputs: vec![NewNodePinField {
                 name: TextField::new("x"),
                 data_type: TextField::new("int"),
+                mock: TextField::new(""),
             }],
             outputs: vec![NewNodePinField {
                 name: TextField::new("result"),
                 data_type: TextField::new("int"),
+                mock: TextField::new(""),
             }],
             error_enabled: false,
             error_name: TextField::new("error"),
@@ -124,7 +133,10 @@ impl NewNodeState {
     }
 
     pub(crate) fn contract_visible(&self) -> bool {
-        self.language == NewNodeLanguage::Graph || !self.agent_enabled || self.contract_expanded
+        self.is_abstract
+            || self.language == NewNodeLanguage::Graph
+            || !self.agent_enabled
+            || self.contract_expanded
     }
 
     pub(crate) fn error_pins_available(&self) -> bool {
@@ -145,6 +157,7 @@ impl NewNodeState {
                 .map(|pin| PinInput {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
+                    mock: None,
                 })
                 .collect(),
             outputs: self
@@ -153,11 +166,20 @@ impl NewNodeState {
                 .map(|pin| PinInput {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
+                    mock: if self.is_abstract {
+                        saber_core::scaffold::parse_mock_text(&pin.mock.value)
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    },
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.error_pins_available(),
             error_name: self.error_name.value.clone(),
             error_type: self.error_type.value.clone(),
+            is_abstract: self.is_abstract,
+            comment: self.comment.value.clone(),
         }
     }
 
@@ -175,6 +197,7 @@ impl NewNodeState {
                 .map(|pin| PinInput {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
+                    mock: None,
                 })
                 .collect(),
             outputs: self
@@ -183,11 +206,20 @@ impl NewNodeState {
                 .map(|pin| PinInput {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
+                    mock: if self.is_abstract {
+                        saber_core::scaffold::parse_mock_text(&pin.mock.value)
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    },
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.error_pins_available(),
             error_name: self.error_name.value.clone(),
             error_type: self.error_type.value.clone(),
+            is_abstract: self.is_abstract,
+            comment: self.comment.value.clone(),
         }
     }
 
@@ -209,19 +241,53 @@ impl NewNodeState {
         }
     }
 
+    fn raw_mock_errors(&self) -> Vec<String> {
+        if !self.is_abstract {
+            return Vec::new();
+        }
+        let mut errors = Vec::new();
+        for (index, pin) in self.outputs.iter().enumerate() {
+            let prefix = format!("Output {}", index + 1);
+            match saber_core::scaffold::parse_mock_text(&pin.mock.value) {
+                Err(error) => errors.push(format!("{prefix}: {error}")),
+                Ok(Some(value)) => {
+                    if let Err(error) =
+                        saber_core::scaffold::validate_mock_value(&pin.data_type.value, &value)
+                    {
+                        errors.push(format!("{prefix}: {error}"));
+                    }
+                }
+                Ok(None) => {
+                    if let Err(error) =
+                        saber_core::scaffold::resolve_abstract_mock(&pin.data_type.value, None)
+                    {
+                        errors.push(format!("{prefix} needs a mock value: {error}"));
+                    }
+                }
+            }
+        }
+        errors
+    }
+
     pub(crate) fn validation_errors(&self, project: &ProjectModel) -> Vec<String> {
-        if self.language == NewNodeLanguage::Graph {
+        let mut errors = if self.language == NewNodeLanguage::Graph {
             validate_new_graph_node_input(
                 project,
                 &self.directory,
                 &self.script_file.value,
                 &self.graph_node_input(),
             )
-        } else if self.agent_enabled {
+        } else if self.agent_enabled && !self.is_abstract {
             validate_agent_node_input(project, &self.directory, &self.agent_input())
         } else {
             validate_base_node_input(project, &self.directory, &self.contract())
+        };
+        for error in self.raw_mock_errors() {
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
         }
+        errors
     }
 
     pub(crate) fn sync_script_from_name(&mut self) {
@@ -276,6 +342,7 @@ impl NewNodeState {
         let pin = NewNodePinField {
             name: TextField::new(""),
             data_type: TextField::new("int"),
+            mock: TextField::new(""),
         };
         if outputs {
             self.outputs.push(pin);
@@ -322,6 +389,7 @@ impl NewNodeState {
             if self.language != NewNodeLanguage::Graph {
                 fields.push(NewNodeFocus::LanguageVersion);
             }
+            fields.push(NewNodeFocus::Comment);
             for index in 0..self.inputs.len() {
                 fields.push(NewNodeFocus::InputName(index));
                 fields.push(NewNodeFocus::InputType(index));
@@ -329,6 +397,9 @@ impl NewNodeState {
             for index in 0..self.outputs.len() {
                 fields.push(NewNodeFocus::OutputName(index));
                 fields.push(NewNodeFocus::OutputType(index));
+                if self.is_abstract {
+                    fields.push(NewNodeFocus::OutputMock(index));
+                }
             }
             if self.error_enabled && self.error_pins_available() {
                 fields.push(NewNodeFocus::ErrorName);
@@ -397,6 +468,13 @@ impl NewNodeState {
             NewNodeFocus::OutputType(index) => self.outputs.get_mut(*index).is_some_and(|pin| {
                 apply_text_field_key(&mut pin.data_type, key, key_char, ctrl, alt)
             }),
+            NewNodeFocus::OutputMock(index) => self
+                .outputs
+                .get_mut(*index)
+                .is_some_and(|pin| apply_text_field_key(&mut pin.mock, key, key_char, ctrl, alt)),
+            NewNodeFocus::Comment => {
+                apply_text_field_key(&mut self.comment, key, key_char, ctrl, alt)
+            }
             NewNodeFocus::ErrorName => {
                 apply_text_field_key(&mut self.error_name, key, key_char, ctrl, alt)
             }
@@ -635,7 +713,7 @@ impl SaberApp {
             return;
         }
 
-        let agent_enabled = state.agent_enabled;
+        let agent_enabled = state.agent_enabled && !state.is_abstract;
         if !agent_enabled {
             let contract = state.contract();
             let catalog_path = catalog_path_for_directory(&directory);

@@ -1491,6 +1491,235 @@ async fn new_node_graph_language_creates_graph_file_and_catalog_node(cx: &mut Te
 }
 
 #[gpui::test]
+async fn abstract_node_creation_contract_editing_toggle_and_stub_regeneration(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("abstract-node");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    // Create an abstract Python node with a mocked return value.
+    app.update(cx, |app, _cx| {
+        let mut state = NewNodeState::new(String::new(), None);
+        state.is_abstract = true;
+        state.agent_enabled = false;
+        state.name = TextField::new("placeholder");
+        state.sync_script_from_name();
+        state.comment = TextField::new("TODO implement");
+        state.outputs[0].mock = TextField::new("\"not an int\"");
+        assert!(
+            state
+                .validation_errors(&app.project.as_ref().unwrap().model)
+                .join(" ")
+                .contains("mock")
+        );
+        state.outputs[0].mock = TextField::new("42");
+        assert!(
+            state
+                .validation_errors(&app.project.as_ref().unwrap().model)
+                .is_empty()
+        );
+        app.modal = Some(Modal::NewNode(state));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("placeholder.py")
+        );
+        let root_path = std::path::Path::new(&root);
+        let script = std::fs::read_to_string(root_path.join("placeholder.py")).unwrap();
+        assert!(script.contains("def placeholder(x: int) -> int:"));
+        assert!(script.contains("return 42"));
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert_eq!(parsed["nodes"]["placeholder"]["abstract"], true);
+        assert_eq!(parsed["nodes"]["placeholder"]["comment"], "TODO implement");
+        assert_eq!(parsed["nodes"]["placeholder"]["outputs"][0]["mock"], 42);
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "placeholder")
+            .unwrap();
+        assert!(definition.abstract_node);
+        assert!(app.abstract_file_paths().contains("placeholder.py"));
+    });
+
+    // Create an abstract graph node with a mocked output stored in .vars.
+    app.update(cx, |app, _cx| {
+        let mut state = NewNodeState::new(String::new(), None);
+        state.set_language(NewNodeLanguage::Graph);
+        state.is_abstract = true;
+        state.name = TextField::new("flow_placeholder");
+        state.sync_script_from_name();
+        state.outputs[0].name = TextField::new("result");
+        state.outputs[0].data_type = TextField::new("int");
+        state.outputs[0].mock = TextField::new("7");
+        assert!(
+            state
+                .validation_errors(&app.project.as_ref().unwrap().model)
+                .is_empty()
+        );
+        app.modal = Some(Modal::NewNode(state));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let root_path = std::path::Path::new(&root);
+        assert!(root_path.join("flow_placeholder.excalidraw").is_file());
+        let vars = std::fs::read_to_string(root_path.join("flow_placeholder.vars")).unwrap();
+        assert!(vars.contains("\"name\": \"result\""));
+        assert!(vars.contains("\"value\": 7"));
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "flow_placeholder")
+            .unwrap();
+        assert!(definition.abstract_node);
+        assert!(
+            app.abstract_file_paths()
+                .contains("flow_placeholder.excalidraw")
+        );
+        assert!(app.abstract_file_paths().contains("flow_placeholder.vars"));
+    });
+
+    // Edit the contract through the modal; confirmation is required before
+    // regeneration unless "Don't ask again" is checked.
+    app.update(cx, |app, cx| {
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "placeholder")
+            .unwrap()
+            .clone();
+        let mut edit = AbstractEditState::from_definition(&definition);
+        edit.comment = TextField::new("Updated comment");
+        edit.outputs[0].mock = TextField::new("99");
+        app.modal = Some(Modal::EditAbstract(Box::new(edit)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(matches!(
+            app.modal,
+            Some(Modal::ConfirmAbstractRegenerate(_))
+        ));
+        // Stub not rewritten before confirmation.
+        let script =
+            std::fs::read_to_string(std::path::Path::new(&root).join("placeholder.py")).unwrap();
+        assert!(script.contains("return 42"));
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let root_path = std::path::Path::new(&root);
+        let script = std::fs::read_to_string(root_path.join("placeholder.py")).unwrap();
+        assert!(script.contains("return 99"));
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        assert!(catalog.contains("Updated comment"));
+        assert!(catalog.contains("\"mock\": 99"));
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "placeholder")
+            .unwrap();
+        assert!(definition.abstract_node);
+        assert_eq!(definition.comment.as_deref(), Some("Updated comment"));
+        assert_eq!(definition.outputs[0].mock, Some(serde_json::json!(99)));
+    });
+
+    // Toggle the abstract tag off and back on from a graph canvas.
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    app.update(cx, |app, cx| {
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "placeholder")
+            .unwrap()
+            .clone();
+        app.insert_definition_at(definition, Vec2::new(420.0, 260.0), cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.active_graph().unwrap().selected_node.is_some());
+    });
+    let selected_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    cx.update(|_window, cx| {
+        app.update(cx, |app, cx| app.toggle_node_abstract(&selected_id, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert!(parsed["nodes"]["placeholder"].get("abstract").is_none());
+        let node_def = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "placeholder")
+            .unwrap();
+        assert!(!node_def.abstract_node);
+        let canvas_node = app
+            .active_graph()
+            .unwrap()
+            .graph
+            .node(&selected_id)
+            .unwrap();
+        assert!(!canvas_node.definition.as_ref().unwrap().abstract_node);
+        assert!(!app.abstract_file_paths().contains("placeholder.py"));
+    });
+    cx.update(|_window, cx| {
+        app.update(cx, |app, cx| app.toggle_node_abstract(&selected_id, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert_eq!(parsed["nodes"]["placeholder"]["abstract"], true);
+        assert!(app.abstract_file_paths().contains("placeholder.py"));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
 async fn use_as_node_and_remove_as_node_context_actions(cx: &mut TestAppContext) {
     let temp_root = temp_fixture("use-graph-node");
     let root = temp_root.to_string_lossy().to_string();

@@ -688,6 +688,65 @@ impl SaberApp {
                         }
                     }
 
+                    if let Some(definition) = node.definition.as_ref().filter(|definition| {
+                        definition.kind != saber_core::model::NodeKind::Builtin
+                    }) {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("ABSTRACT")
+                                .into_any_element(),
+                        );
+                        if let Some(comment) = definition.comment.as_deref() {
+                            rows.push(
+                                div()
+                                    .mt_0p5()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(0xc4ccda))
+                                    .child(comment.to_string())
+                                    .into_any_element(),
+                            );
+                        }
+                        let is_abstract = definition.abstract_node;
+                        let node_id_for_toggle = node_id.clone();
+                        rows.push(
+                            div()
+                                .mt_1()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(self.small_button(
+                                    format!("abstract-toggle-{node_id}"),
+                                    format!("Abstract: {}", if is_abstract { "on" } else { "off" }),
+                                    is_abstract,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.toggle_node_abstract(&node_id_for_toggle, cx);
+                                    },
+                                ))
+                                .when(is_abstract, |column| {
+                                    let node_id_for_edit = node_id.clone();
+                                    column.child(self.small_button(
+                                        format!("abstract-edit-contract-{node_id}"),
+                                        "Edit Contract & Mocks".into(),
+                                        false,
+                                        cx,
+                                        move |app, window, cx| {
+                                            app.open_abstract_contract_modal(
+                                                &node_id_for_edit,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ))
+                                })
+                                .into_any_element(),
+                        );
+                    }
+
                     if node.kind == CanvasNodeKind::Script {
                         rows.push(
                             div()
@@ -1351,6 +1410,23 @@ impl SaberApp {
                             .as_ref()
                             .map(|ty| format!(" : {ty}"))
                             .unwrap_or_default();
+                        let mock = if pin.kind == PinKind::Data && pin.side == PinSide::Output {
+                            node.definition
+                                .as_ref()
+                                .and_then(|definition| {
+                                    definition.outputs.get(pin.ordinal).and_then(|spec| {
+                                        spec.mock.as_ref().map(|mock| {
+                                            format!(
+                                                " = {}",
+                                                serde_json::to_string(mock).unwrap_or_default()
+                                            )
+                                        })
+                                    })
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                         rows.push(
                             div()
                                 .flex()
@@ -1358,7 +1434,7 @@ impl SaberApp {
                                 .py_0p5()
                                 .text_size(px(11.0))
                                 .text_color(rgb(0xc4ccda))
-                                .child(format!("{side}  {label}{data_type}"))
+                                .child(format!("{side}  {label}{data_type}{mock}"))
                                 .child(div().text_size(px(9.0)).text_color(rgb(MUTED)).child(kind))
                                 .into_any_element(),
                         );

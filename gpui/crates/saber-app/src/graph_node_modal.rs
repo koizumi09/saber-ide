@@ -50,6 +50,7 @@ impl UseGraphNodeState {
                 .map(|pin| PinInput {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
+                    mock: None,
                 })
                 .collect(),
             outputs: self
@@ -58,11 +59,14 @@ impl UseGraphNodeState {
                 .map(|pin| PinInput {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
+                    mock: None,
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.mode == GraphNodeMode::Control,
             error_name: self.error_name.value.clone(),
             error_type: self.error_type.value.clone(),
+            is_abstract: false,
+            comment: String::new(),
         }
     }
 
@@ -196,6 +200,12 @@ pub(crate) fn write_new_graph_node_files(
     existing_catalog: Option<&str>,
 ) -> Result<(), String> {
     create_new_text_file(root, &prepared.graph_path, &prepared.graph_content)?;
+    if let (Some(vars_path), Some(vars_content)) = (&prepared.vars_path, &prepared.vars_content)
+        && let Err(error) = create_new_text_file(root, vars_path, vars_content)
+    {
+        let _ = delete_file(root, &prepared.graph_path);
+        return Err(error);
+    }
     let catalog_result = if existing_catalog.is_some() {
         write_text_file(root, &prepared.catalog_path, &prepared.catalog_content)
     } else {
@@ -203,6 +213,9 @@ pub(crate) fn write_new_graph_node_files(
     };
     if let Err(error) = catalog_result {
         let _ = delete_file(root, &prepared.graph_path);
+        if let Some(vars_path) = &prepared.vars_path {
+            let _ = delete_file(root, vars_path);
+        }
         if let Some(original) = existing_catalog {
             let _ = write_text_file(root, &prepared.catalog_path, original);
         } else {

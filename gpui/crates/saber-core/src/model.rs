@@ -26,6 +26,8 @@ pub struct PinSpec {
     pub has_default: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mock: Option<serde_json::Value>,
 }
 
 impl PinSpec {
@@ -35,6 +37,7 @@ impl PinSpec {
             data_type: data_type.into(),
             has_default: None,
             default: None,
+            mock: None,
         }
     }
 }
@@ -75,6 +78,10 @@ pub struct CatalogIssue {
 pub struct NodeDefinition {
     pub name: String,
     pub kind: NodeKind,
+    #[serde(default, rename = "abstract")]
+    pub abstract_node: bool,
+    #[serde(default)]
+    pub comment: Option<String>,
     pub language: Option<String>,
     pub language_version: Option<String>,
     pub script: Option<String>,
@@ -99,6 +106,8 @@ impl NodeDefinition {
         Self {
             name: name.into(),
             kind: NodeKind::Builtin,
+            abstract_node: false,
+            comment: None,
             language: None,
             language_version: None,
             script: None,
