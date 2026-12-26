@@ -2158,7 +2158,7 @@ impl SaberApp {
                     .id("inspector-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .p_3()
                     .child(content),
             )

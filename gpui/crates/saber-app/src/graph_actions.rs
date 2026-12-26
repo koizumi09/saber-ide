@@ -921,13 +921,25 @@ impl SaberApp {
         let viewport = window.viewport_size();
         let popup_width = 380.0f32;
         let popup_height = 360.0f32;
-        let x = screen
-            .x
-            .clamp(8.0, (viewport.width.as_f32() - popup_width - 8.0).max(8.0));
-        let y = screen.y.clamp(
-            48.0,
-            (viewport.height.as_f32() - popup_height - 8.0).max(48.0),
-        );
+        let origin = self.canvas_origin.get();
+        let canvas_size = self.canvas_size.get();
+        let (left, top, right, bottom) = if canvas_size.x > 0.0 && canvas_size.y > 0.0 {
+            (
+                origin.x + 8.0,
+                origin.y + 8.0,
+                origin.x + canvas_size.x - 8.0,
+                origin.y + canvas_size.y - 8.0,
+            )
+        } else {
+            (
+                8.0,
+                48.0,
+                viewport.width.as_f32() - 8.0,
+                viewport.height.as_f32() - 8.0,
+            )
+        };
+        let x = screen.x.clamp(left, (right - popup_width).max(left));
+        let y = screen.y.clamp(top, (bottom - popup_height).max(top));
         self.modal = Some(Modal::NodeSearch {
             mode,
             query: TextField::new(""),

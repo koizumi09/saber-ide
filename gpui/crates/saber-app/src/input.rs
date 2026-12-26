@@ -792,12 +792,19 @@ impl SaberApp {
         if key == "escape"
             && (self.context_menu.is_some()
                 || self.canvas_context_menu.is_some()
-                || self.sidebar_context_menu.is_some())
+                || self.sidebar_context_menu.is_some()
+                || self.menu_open)
         {
+            let had_menu = self.menu_open;
             self.context_menu = None;
             self.canvas_context_menu = None;
             self.sidebar_context_menu = None;
-            self.status = "Closed context menu".into();
+            self.menu_open = false;
+            self.status = if had_menu {
+                "Closed menu".into()
+            } else {
+                "Closed context menu".into()
+            };
             cx.notify();
             cx.stop_propagation();
             return;

@@ -1535,6 +1535,155 @@ impl SaberApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_project_landing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(project) = self.project.as_ref() else {
+            return self.render_welcome(cx);
+        };
+        let root = project.model.root.clone();
+        let files: Vec<(String, String)> = project
+            .model
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == FileKind::File
+                    && !entry.name.starts_with('.')
+                    && !entry.name.ends_with(".vars")
+                    && !entry.name.ends_with(".signals")
+                    && !entry.name.ends_with(".tests")
+            })
+            .take(8)
+            .map(|entry| (entry.relative_path.clone(), entry.name.clone()))
+            .collect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (path, name) in files {
+            let id = format!("landing-file-{path}");
+            let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+            let color = if name.ends_with(".excalidraw") {
+                ACCENT
+            } else if name.ends_with(".py") || name.ends_with(".rs") {
+                OK
+            } else {
+                MUTED
+            };
+            let path_for_open = path.clone();
+            rows.push(
+                div()
+                    .id(id.clone())
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                        Some((1.0, rgb(BORDER))),
+                        5.0,
+                    ))
+                    .on_hover(hover_listener(cx, id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        app.open_file(&path_for_open, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(material_icon(
+                                crate::shell_ui::file_icon_name(&name),
+                                14.0,
+                                rgb(color),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div().text_size(px(12.0)).text_color(rgb(TEXT)).child(name),
+                                    )
+                                    .child(
+                                        div().text_size(px(9.5)).text_color(rgb(MUTED)).child(path),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut card = div()
+            .w(px(520.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(ACCENT))
+                    .child("PROJECT OPEN"),
+            )
+            .child(
+                div()
+                    .text_size(px(24.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(TEXT))
+                    .child(project_display_name(&root)),
+            )
+            .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child(root))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(0xc4ccda))
+                    .child("No file open yet. Pick a file below or start something new."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(self.primary_button("New Graph…", cx, |app, window, cx| {
+                        app.open_new_graph_modal(window, cx);
+                    }))
+                    .child(self.secondary_button("New Node…", cx, |app, window, cx| {
+                        app.open_new_script_modal(window, cx);
+                    }))
+                    .child(
+                        self.secondary_button("New Text File…", cx, |app, window, cx| {
+                            app.open_new_text_file_modal(window, cx);
+                        }),
+                    ),
+            );
+        if !rows.is_empty() {
+            card = card
+                .child(
+                    div()
+                        .mt_2()
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child("FILES IN THIS PROJECT"),
+                )
+                .child(div().flex().flex_col().gap_1().children(rows));
+        }
+        div()
+            .id("project-landing-scroll")
+            .flex_1()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .overflow_y_scroll()
+            .bg(rgb(CANVAS))
+            .child(
+                div()
+                    .w_full()
+                    .min_h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(card),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut recent: Vec<AnyElement> = Vec::new();
         for root in &self.config.recent_projects {
@@ -1574,64 +1723,73 @@ impl SaberApp {
             );
         }
         div()
+            .id("welcome-scroll")
             .flex_1()
             .min_w(px(0.0))
             .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
+            .overflow_y_scroll()
             .bg(rgb(CANVAS))
             .child(
                 div()
-                    .w(px(460.0))
+                    .w_full()
+                    .min_h_full()
                     .flex()
-                    .flex_col()
-                    .gap_3()
+                    .items_center()
+                    .justify_center()
+                    .py_6()
                     .child(
                         div()
-                            .text_size(px(24.0))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(ACCENT))
-                            .child("Saber IDE"),
-                    )
-                    .child(
-                        div().text_size(px(12.0)).text_color(rgb(MUTED)).child(
-                            "Open or create a project to browse graphs, catalogs, and scripts.",
-                        ),
-                    )
-                    .child(
-                        div()
+                            .w(px(460.0))
                             .flex()
-                            .gap_2()
-                            .child(self.primary_button("Open Project…", cx, |app, window, cx| {
-                                app.open_open_project_modal(window, cx);
-                            }))
-                            .child(self.secondary_button(
-                                "New Project…",
-                                cx,
-                                |app, window, cx| {
-                                    app.open_new_project_modal(window, cx);
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .text_size(px(10.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
-                            .child("RECENT PROJECTS"),
-                    )
-                    .when(recent.is_empty(), |column| {
-                        column.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(MUTED))
-                                .child("No recent projects yet."),
-                        )
-                    })
-                    .children(recent),
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(24.0))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(ACCENT))
+                                    .child("Saber IDE"),
+                            )
+                            .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child(
+                                "Open or create a project to browse graphs, catalogs, and scripts.",
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(self.primary_button(
+                                        "Open Project…",
+                                        cx,
+                                        |app, window, cx| {
+                                            app.open_open_project_modal(window, cx);
+                                        },
+                                    ))
+                                    .child(self.secondary_button(
+                                        "New Project…",
+                                        cx,
+                                        |app, window, cx| {
+                                            app.open_new_project_modal(window, cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child("RECENT PROJECTS"),
+                            )
+                            .when(recent.is_empty(), |column| {
+                                column.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("No recent projects yet."),
+                                )
+                            })
+                            .children(recent),
+                    ),
             )
             .into_any_element()
     }

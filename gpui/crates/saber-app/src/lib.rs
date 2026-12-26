@@ -1830,7 +1830,7 @@ impl Render for SaberApp {
                     div().flex_1().bg(rgb(CANVAS)).into_any_element()
                 }
             } else {
-                self.render_welcome(cx)
+                self.render_project_landing(cx)
             }
         } else {
             self.render_welcome(cx)
@@ -1846,7 +1846,9 @@ impl Render for SaberApp {
 
         let workspace = div()
             .flex_1()
+            .min_w(px(0.0))
             .min_h(px(0.0))
+            .overflow_hidden()
             .flex()
             .flex_row()
             .child(self.render_sidebar(cx))
@@ -1922,10 +1924,12 @@ impl Render for SaberApp {
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()
+                        || app.menu_open
                     {
                         app.context_menu = None;
                         app.canvas_context_menu = None;
                         app.sidebar_context_menu = None;
+                        app.menu_open = false;
                         cx.notify();
                     }
                 }),
@@ -1937,10 +1941,12 @@ impl Render for SaberApp {
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()
+                        || app.menu_open
                     {
                         app.context_menu = None;
                         app.canvas_context_menu = None;
                         app.sidebar_context_menu = None;
+                        app.menu_open = false;
                         cx.notify();
                     }
                 }),

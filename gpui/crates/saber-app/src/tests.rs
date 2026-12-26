@@ -3843,3 +3843,55 @@ async fn abstract_node_inspector_language_switch_warns_converts_and_deletes(
 
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[gpui::test]
+async fn file_menu_closes_on_escape_and_outside_click(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+
+    app.update(cx, |app, cx| {
+        app.menu_open = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(!app.menu_open);
+    });
+
+    app.update(cx, |app, cx| {
+        app.menu_open = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_down(
+        point(px(24.0), px(24.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(!app.menu_open);
+    });
+}
+
+#[gpui::test]
+async fn insert_search_popover_stays_inside_canvas_bounds(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+    let (origin, size) = app.read_with(cx, |app, _| {
+        (app.canvas_origin.get(), app.canvas_size.get())
+    });
+    let pointer = point(px(origin.x + size.x - 6.0), px(origin.y + size.y - 6.0));
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    cx.simulate_keystrokes("a");
+    app.read_with(cx, |app, _| {
+        let Some(Modal::NodeSearch { screen, .. }) = app.modal.as_ref() else {
+            panic!("expected insert search popover");
+        };
+        assert!(screen.x + 380.0 <= origin.x + size.x + 0.5);
+        assert!(screen.y + 360.0 <= origin.y + size.y + 0.5);
+    });
+}

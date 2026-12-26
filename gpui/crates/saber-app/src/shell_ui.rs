@@ -327,6 +327,7 @@ impl SaberApp {
             )
             .child(
                 self.top_button("File", self.menu_open, cx, |app, window, cx| {
+                    app.terminal.focused = false;
                     app.menu_open = !app.menu_open;
                     window.focus(&app.focus_handle, cx);
                     cx.notify();
@@ -406,6 +407,12 @@ impl SaberApp {
             .text_size(px(11.0))
             .text_color(rgb(TEXT))
             .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))
@@ -446,6 +453,7 @@ impl SaberApp {
             .child(material_icon(icon, 13.0, rgb(TEXT)))
             .when_some(label, |button, label| button.child(label))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                this.terminal.focused = false;
                 f(this, window, cx);
             }))
             .into_any_element()
@@ -479,6 +487,7 @@ impl SaberApp {
             .child(material_icon("play_arrow", 13.0, rgb(0x0c0f15)))
             .child("Run")
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                this.terminal.focused = false;
                 f(this, window, cx);
             }))
             .into_any_element()
@@ -537,7 +546,7 @@ impl SaberApp {
                     .into_any_element(),
             );
         } else {
-            for root in &self.config.recent_projects {
+            for root in self.config.recent_projects.iter().take(5) {
                 let root_copy = root.clone();
                 items.push(
                     div()
@@ -596,6 +605,18 @@ impl SaberApp {
             .left(px(8.0))
             .w(px(320.0))
             .py_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
             .child(chamfer_surface(
                 Some(rgb(PANEL)),
                 Some((1.0, rgb(BORDER))),
@@ -1721,9 +1742,10 @@ impl SaberApp {
             )
             .child(
                 div()
+                    .id("sidebar-explorer-list")
                     .flex_1()
                     .min_h(px(100.0))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .children(combined.into_iter().map(|(_, row)| row)),
