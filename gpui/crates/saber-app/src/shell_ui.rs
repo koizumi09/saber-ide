@@ -1248,6 +1248,7 @@ impl SaberApp {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_1()
                             .h(px(26.0))
                             .pl(px(20.0 + depth as f32 * 12.0))
                             .pr_2()
