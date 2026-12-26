@@ -631,20 +631,7 @@ impl SaberApp {
     }
 
     pub(crate) fn open_new_script_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let directory = self
-            .project
-            .as_ref()
-            .map(|project| project.selected_directory.clone())
-            .unwrap_or_default();
-        self.modal = Some(Modal::NewScript {
-            name: TextField::new(""),
-            directory: TextField::new(directory),
-            focus: 0,
-            error: None,
-        });
-        self.menu_open = false;
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
+        self.open_new_node_modal_with_language(window, cx);
     }
 
     pub(crate) fn open_rename_file_modal(

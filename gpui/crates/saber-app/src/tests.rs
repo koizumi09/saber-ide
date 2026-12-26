@@ -1,6 +1,14 @@
 use super::*;
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
+fn manual_new_node_state(name: &str) -> NewNodeState {
+    let mut state = NewNodeState::new(String::new());
+    state.agent_enabled = false;
+    state.name = TextField::new(name);
+    state.sync_script_from_name();
+    state
+}
+
 fn focus_app(app: &gpui::Entity<SaberApp>, cx: &mut gpui::VisualTestContext) {
     cx.update(|window, cx| {
         let focus = app.read(cx).focus_handle.clone();
@@ -855,12 +863,7 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
     });
 
     app.update(cx, |app, _cx| {
-        app.modal = Some(Modal::NewScript {
-            name: TextField::new("fresh_node"),
-            directory: TextField::new(""),
-            focus: 0,
-            error: None,
-        });
+        app.modal = Some(Modal::NewNode(manual_new_node_state("fresh_node")));
     });
     cx.update(|window, cx| {
         app.update(cx, |app, cx| app.submit_modal(window, cx));
@@ -869,10 +872,13 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
         assert!(app.modal.is_none());
         assert!(std::path::Path::new(&root).join("fresh_node.py").is_file());
         assert!(
-            std::path::Path::new(&root)
+            !std::path::Path::new(&root)
                 .join("fresh_node.saber")
-                .is_file()
+                .exists()
         );
+        let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+        assert!(catalog.contains("fresh_node"));
+        assert!(catalog.contains("\"exec\""));
         let tests = std::fs::read_to_string(std::path::Path::new(&root).join(".tests")).unwrap();
         assert!(tests.contains("fresh_node"));
         let project = app.project.as_ref().unwrap();
@@ -887,7 +893,7 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
         assert_eq!(tab.path, "fresh_node.py");
         match &tab.body {
             TabBody::Text(text) => {
-                assert!(text.content.contains("def fresh_node() -> None:"));
+                assert!(text.content.contains("def fresh_node(x: int) -> int:"));
                 assert!(text.content.contains("NotImplementedError"));
             }
             _ => panic!("expected script text tab"),
@@ -896,23 +902,78 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
 
     // Invalid node names reset the modal with an error.
     app.update(cx, |app, _cx| {
-        app.modal = Some(Modal::NewScript {
-            name: TextField::new("start"),
-            directory: TextField::new(""),
-            focus: 0,
-            error: None,
-        });
+        app.modal = Some(Modal::NewNode(manual_new_node_state("start")));
     });
     cx.update(|window, cx| {
         app.update(cx, |app, cx| app.submit_modal(window, cx));
     });
     app.read_with(cx, |app, _| match &app.modal {
-        Some(Modal::NewScript {
-            error: Some(error), ..
-        }) => assert!(error.contains("reserved"), "{error}"),
+        Some(Modal::NewNode(state)) => {
+            assert!(
+                state
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("reserved")),
+                "{:?}",
+                state.error
+            )
+        }
         _ => panic!("expected scaffold validation error"),
     });
     let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn new_node_modal_state_tracks_contract_defaults_and_validation() {
+    let mut state = NewNodeState::new(String::new());
+    assert!(state.agent_enabled);
+    assert!(!state.contract_expanded);
+    for ch in "add_one".chars() {
+        let text = ch.to_string();
+        state.apply_text_key("a", Some(&text), false, false);
+    }
+    assert_eq!(state.name.value, "add_one");
+    assert_eq!(state.script_file.value, "add_one.py");
+    assert_eq!(state.language_version.value, "3.14");
+
+    state.set_language(NewNodeLanguage::Rust);
+    assert_eq!(state.script_file.value, "add_one.rs");
+    assert_eq!(state.language_version.value, "1.85");
+
+    state.focus = NewNodeFocus::ScriptFile;
+    state.script_file = TextField::new("custom.rs");
+    state.apply_text_key("a", Some("x"), false, false);
+    assert!(state.script_touched);
+    state.set_language(NewNodeLanguage::Python);
+    assert_eq!(state.script_file.value, "custom.rsx.py");
+
+    let project = ProjectModel::default();
+    let errors = state.validation_errors(&project);
+    assert!(
+        errors.join("\n").contains("Prompt is required"),
+        "{errors:?}"
+    );
+
+    state.agent_enabled = false;
+    state.script_file = TextField::new("add_one.py");
+    state.script_touched = true;
+    assert!(state.validation_errors(&project).is_empty());
+
+    state.set_exec_in(false);
+    state.set_exec_out(false);
+    state.error_enabled = true;
+    state.set_exec_in(false);
+    assert!(!state.error_enabled);
+
+    state.add_pin(false);
+    assert_eq!(state.inputs.len(), 2);
+    assert_eq!(state.focus, NewNodeFocus::InputName(1));
+    state.remove_pin(false, 1);
+    assert_eq!(state.inputs.len(), 1);
+    assert_ne!(state.focus, NewNodeFocus::InputName(1));
+
+    state.cycle_focus(false);
+    assert_ne!(state.focus, NewNodeFocus::Name);
 }
 
 #[gpui::test]

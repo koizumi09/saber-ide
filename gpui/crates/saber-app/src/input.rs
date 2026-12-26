@@ -201,6 +201,7 @@ impl SaberApp {
             let mut close_modal = false;
             let mut submit_modal = false;
             let mut save_settings = false;
+            let new_node_submitting = self.new_node_submitting;
             let node_search_count = match &self.modal {
                 Some(Modal::NodeSearch { mode, query, .. }) => match mode {
                     SearchMode::Insert => self.palette_definitions(&query.value).len(),
@@ -439,20 +440,29 @@ impl SaberApp {
                         apply_text_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
                     }
                 },
-                Modal::NewScript {
-                    name,
-                    directory,
-                    focus,
-                    ..
-                } => match key.as_str() {
-                    "escape" => close_modal = true,
-                    "enter" => submit_modal = true,
+                Modal::NewNode(state) => match key.as_str() {
+                    "escape" => {
+                        if !new_node_submitting {
+                            close_modal = true;
+                        }
+                    }
+                    "enter" if state.focus == NewNodeFocus::Prompt && !ctrl => {
+                        state.apply_text_key("enter", None, false, false);
+                    }
+                    "enter" => {
+                        if !new_node_submitting {
+                            submit_modal = true;
+                        }
+                    }
                     "tab" => {
-                        *focus = (*focus + 1) % 2;
+                        if !new_node_submitting {
+                            state.cycle_focus(keystroke.modifiers.shift);
+                        }
                     }
                     _ => {
-                        let field = if *focus == 0 { name } else { directory };
-                        apply_text_field_key(field, &key, keystroke.key_char.as_deref(), ctrl, alt);
+                        if !new_node_submitting {
+                            state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                        }
                     }
                 },
                 Modal::RenameFile { name, .. } => match key.as_str() {
@@ -831,7 +841,7 @@ impl SaberApp {
     }
 }
 
-fn apply_text_field_key(
+pub(crate) fn apply_text_field_key(
     field: &mut TextField,
     key: &str,
     key_char: Option<&str>,
