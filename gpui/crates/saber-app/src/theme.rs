@@ -272,6 +272,8 @@ struct ThemeBase {
     danger: u32,
     warning: u32,
     success: u32,
+    pin_connected: u32,
+    pin_disconnected: u32,
 }
 
 const PALETTES: [ThemeBase; 20] = [
@@ -293,6 +295,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xff5c5c,
         warning: 0xffc95c,
         success: 0x8ee6a8,
+        pin_connected: 0x63e6be,
+        pin_disconnected: 0x6b7a90,
     },
     ThemeBase {
         light: true,
@@ -312,6 +316,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xd63939,
         warning: 0xb7791f,
         success: 0x2b8a3e,
+        pin_connected: 0x0ca678,
+        pin_disconnected: 0x7c8a9e,
     },
     ThemeBase {
         light: false,
@@ -331,6 +337,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xf7768e,
         warning: 0xe0af68,
         success: 0x9ece6a,
+        pin_connected: 0x73daca,
+        pin_disconnected: 0x565f89,
     },
     ThemeBase {
         light: true,
@@ -350,6 +358,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0x8c4351,
         warning: 0x8f5e15,
         success: 0x485e30,
+        pin_connected: 0x0f8a7e,
+        pin_disconnected: 0x8992b3,
     },
     ThemeBase {
         light: false,
@@ -369,6 +379,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xff5555,
         warning: 0xf1fa8c,
         success: 0x50fa7b,
+        pin_connected: 0x50fa7b,
+        pin_disconnected: 0x6272a4,
     },
     ThemeBase {
         light: true,
@@ -388,6 +400,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xcb3a56,
         warning: 0x9a6b14,
         success: 0x14710a,
+        pin_connected: 0x1a8a5a,
+        pin_disconnected: 0x9a97b8,
     },
     ThemeBase {
         light: false,
@@ -407,6 +421,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xbf616a,
         warning: 0xebcb8b,
         success: 0xa3be8c,
+        pin_connected: 0x8fbcbb,
+        pin_disconnected: 0x5e6b80,
     },
     ThemeBase {
         light: true,
@@ -426,6 +442,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xa64d57,
         warning: 0x8f7120,
         success: 0x5f7d4a,
+        pin_connected: 0x2f7d6e,
+        pin_disconnected: 0x7d8a9e,
     },
     ThemeBase {
         light: false,
@@ -445,6 +463,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xf38ba8,
         warning: 0xf9e2af,
         success: 0xa6e3a1,
+        pin_connected: 0x94e2d5,
+        pin_disconnected: 0x6c7086,
     },
     ThemeBase {
         light: true,
@@ -464,6 +484,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xd20f39,
         warning: 0xb06a00,
         success: 0x40a02b,
+        pin_connected: 0x179299,
+        pin_disconnected: 0x8c8fa1,
     },
     ThemeBase {
         light: false,
@@ -483,6 +505,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xfb4934,
         warning: 0xfabd2f,
         success: 0xb8bb26,
+        pin_connected: 0x8ec07c,
+        pin_disconnected: 0x928374,
     },
     ThemeBase {
         light: true,
@@ -502,6 +526,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xcc241d,
         warning: 0xa56b10,
         success: 0x79740e,
+        pin_connected: 0x427b58,
+        pin_disconnected: 0x928374,
     },
     ThemeBase {
         light: false,
@@ -521,6 +547,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xe06c75,
         warning: 0xe5c07b,
         success: 0x98c379,
+        pin_connected: 0x56b6c2,
+        pin_disconnected: 0x5c6370,
     },
     ThemeBase {
         light: true,
@@ -540,6 +568,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xca1243,
         warning: 0x8a5a00,
         success: 0x3f8f3e,
+        pin_connected: 0x0184bc,
+        pin_disconnected: 0x8a8f98,
     },
     ThemeBase {
         light: false,
@@ -559,6 +589,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xeb6f92,
         warning: 0xf6c177,
         success: 0xa9d4a0,
+        pin_connected: 0x9ccfd8,
+        pin_disconnected: 0x6e6a86,
     },
     ThemeBase {
         light: true,
@@ -578,6 +610,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xb4637a,
         warning: 0xb5761e,
         success: 0x4f8a6b,
+        pin_connected: 0x286983,
+        pin_disconnected: 0x9893a5,
     },
     ThemeBase {
         light: false,
@@ -597,6 +631,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xdc322f,
         warning: 0xb58900,
         success: 0x859900,
+        pin_connected: 0x2aa198,
+        pin_disconnected: 0x586e75,
     },
     ThemeBase {
         light: true,
@@ -616,6 +652,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xdc322f,
         warning: 0x9c7600,
         success: 0x727a00,
+        pin_connected: 0x2aa198,
+        pin_disconnected: 0x839496,
     },
     ThemeBase {
         light: false,
@@ -635,6 +673,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xf85149,
         warning: 0xd29922,
         success: 0x3fb950,
+        pin_connected: 0x39c5cf,
+        pin_disconnected: 0x6e7681,
     },
     ThemeBase {
         light: true,
@@ -654,6 +694,8 @@ const PALETTES: [ThemeBase; 20] = [
         danger: 0xcf222e,
         warning: 0x8a5d00,
         success: 0x1a7f37,
+        pin_connected: 0x1b7c83,
+        pin_disconnected: 0x8c959f,
     },
 ];
 
@@ -753,9 +795,49 @@ pub fn raw_rgb(hex: u32) -> Rgba {
     raw_gpui_rgb(hex)
 }
 
+/// Theme-aware color for connected pins.
+pub fn pin_connected_color() -> Rgba {
+    rgba_from_hex(active_base().pin_connected, 1.0)
+}
+
+/// Theme-aware color for disconnected pins.
+pub fn pin_disconnected_color() -> Rgba {
+    rgba_from_hex(active_base().pin_disconnected, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_state_colors_follow_active_theme() {
+        set_active("saber", ThemeMode::Dark);
+        let connected = pin_connected_color();
+        let disconnected = pin_disconnected_color();
+        assert_ne!(
+            (connected.r, connected.g, connected.b),
+            (disconnected.r, disconnected.g, disconnected.b)
+        );
+        set_active("dracula", ThemeMode::Dark);
+        let dracula_connected = pin_connected_color();
+        let dracula_disconnected = pin_disconnected_color();
+        assert_ne!(
+            (connected.r, connected.g, connected.b),
+            (
+                dracula_connected.r,
+                dracula_connected.g,
+                dracula_connected.b
+            )
+        );
+        assert_ne!(
+            (disconnected.r, disconnected.g, disconnected.b),
+            (
+                dracula_disconnected.r,
+                dracula_disconnected.g,
+                dracula_disconnected.b
+            )
+        );
+    }
 
     #[test]
     fn normalizes_theme_ids_and_modes() {

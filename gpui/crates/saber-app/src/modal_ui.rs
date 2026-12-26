@@ -169,7 +169,7 @@ impl SaberApp {
                     .gap_1()
                     .relative()
                     .child(chamfer_surface(
-                        Some(rgb(PANEL_ALT)),
+                        Some(rgba(with_alpha(PANEL_ALT, 0xe6))),
                         Some((1.0, rgb(BORDER))),
                         6.0,
                     ))

@@ -112,8 +112,8 @@ use fonts::{
     ui_font_family,
 };
 use theme::{
-    THEME_OPTIONS, ThemeMode, normalize_theme_id, normalize_theme_mode, raw_rgb, rgb, rgba,
-    set_active as set_active_theme,
+    THEME_OPTIONS, ThemeMode, normalize_theme_id, normalize_theme_mode, pin_connected_color,
+    pin_disconnected_color, raw_rgb, rgb, rgba, set_active as set_active_theme,
 };
 use widgets::*;
 
@@ -128,8 +128,6 @@ const ACCENT: u32 = 0x7c9cff;
 const NODE_BG: u32 = 0x1a202c;
 const NODE_HEADER: u32 = 0x24304a;
 const NODE_SELECTED: u32 = 0x3a4d78;
-const EXEC_PIN: u32 = 0xaeb8cb;
-const DATA_PIN: u32 = 0x6ea8fe;
 const GRID: u32 = 0x161c28;
 const WARNING: u32 = 0xf2c14e;
 const ERROR: u32 = 0xe06c75;
@@ -581,6 +579,7 @@ pub struct SaberApp {
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
     hovered_control: Option<String>,
+    hovered_comment: Option<String>,
 }
 
 fn fixture_root() -> String {
@@ -1458,6 +1457,7 @@ impl SaberApp {
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
             hovered_control: None,
+            hovered_comment: None,
         }
     }
 
