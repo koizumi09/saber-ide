@@ -207,32 +207,14 @@ impl SaberApp {
                     app.start_check(cx);
                 }),
             )
-            .child(
-                self.top_action_button("Run", "Run graph", cx, |app, _window, cx| {
-                    app.start_run(cx);
-                }),
-            )
+            .child(self.top_run_button(cx, |app, _window, cx| {
+                app.start_run(cx);
+            }))
             .child(
                 self.top_action_button("Terminal", "Terminal dock", cx, |app, _window, cx| {
                     app.show_terminal_dock(cx);
                 }),
             )
-            .child(
-                self.top_action_button("Agent", "Start agent session", cx, |app, window, cx| {
-                    app.open_agent_modal(window, cx);
-                }),
-            )
-            .child(self.top_action_button(
-                "Sessions",
-                "OpenCode agent sessions",
-                cx,
-                |app, window, cx| {
-                    app.modal = Some(Modal::Sessions);
-                    app.menu_open = false;
-                    window.focus(&app.focus_handle, cx);
-                    cx.notify();
-                },
-            ))
             .child(
                 self.top_action_button("Settings", "Settings", cx, |app, window, cx| {
                     app.open_settings_modal(window, cx);
@@ -316,6 +298,38 @@ impl SaberApp {
             .text_size(px(11.0))
             .text_color(rgb(TEXT))
             .child(label)
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn top_run_button<F>(&self, cx: &mut Context<Self>, f: F) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let id = "action-Run";
+        let hovered = self.hovered_control.as_deref() == Some(id);
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(OK)),
+                Some((1.0, rgb(if hovered { 0x0c0f15 } else { OK }))),
+                5.0,
+            ))
+            .on_hover(hover_listener(cx, id))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(0x0c0f15))
+            .child(material_icon("play_arrow", 13.0, rgb(0x0c0f15)))
+            .child("Run")
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))

@@ -63,6 +63,7 @@ pub(crate) fn icon_svg(name: &str) -> Option<&'static [u8]> {
         "open_in_full" => Some(include_bytes!("../assets/icons/open_in_full.svg").as_slice()),
         "open_in_new" => Some(include_bytes!("../assets/icons/open_in_new.svg").as_slice()),
         "palette" => Some(include_bytes!("../assets/icons/palette.svg").as_slice()),
+        "play_arrow" => Some(include_bytes!("../assets/icons/play_arrow.svg").as_slice()),
         "redo" => Some(include_bytes!("../assets/icons/redo.svg").as_slice()),
         "refresh" => Some(include_bytes!("../assets/icons/refresh.svg").as_slice()),
         "restart_alt" => Some(include_bytes!("../assets/icons/restart_alt.svg").as_slice()),
