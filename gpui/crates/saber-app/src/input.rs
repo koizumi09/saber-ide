@@ -203,7 +203,7 @@ impl SaberApp {
             let mut save_settings = false;
             let node_search_count = match &self.modal {
                 Some(Modal::NodeSearch { mode, query, .. }) => match mode {
-                    SearchMode::Insert => self.palette_definitions(&query.value).len(),
+                    SearchMode::Insert => self.palette_definitions(&query.value).len() + 1,
                     SearchMode::Select => self.palette_select_nodes(&query.value).len(),
                 },
                 _ => 0,
@@ -526,6 +526,20 @@ impl SaberApp {
             return;
         }
 
+        if key == "escape"
+            && (self.context_menu.is_some()
+                || self.canvas_context_menu.is_some()
+                || self.sidebar_context_menu.is_some())
+        {
+            self.context_menu = None;
+            self.canvas_context_menu = None;
+            self.sidebar_context_menu = None;
+            self.status = "Closed context menu".into();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         if ctrl && key == "s" {
             self.save_active_tab(cx);
             cx.stop_propagation();
@@ -568,13 +582,6 @@ impl SaberApp {
             }
         }
         if !editing_text && self.active_graph().is_some() {
-            if key == "escape" && self.context_menu.is_some() {
-                self.context_menu = None;
-                self.status = "Closed context menu".into();
-                cx.notify();
-                cx.stop_propagation();
-                return;
-            }
             if self.active_graph().is_some_and(|graph| {
                 graph.editing_comment.is_some() || graph.property_edit.is_some()
             }) {
@@ -650,12 +657,12 @@ impl SaberApp {
                 return;
             }
             if self.binding_matches("insertNode", event, false) {
-                self.open_node_search(SearchMode::Insert, cx);
+                self.open_node_search(SearchMode::Insert, window, cx);
                 cx.stop_propagation();
                 return;
             }
             if self.binding_matches("selectNodes", event, false) {
-                self.open_node_search(SearchMode::Select, cx);
+                self.open_node_search(SearchMode::Select, window, cx);
                 cx.stop_propagation();
                 return;
             }

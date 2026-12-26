@@ -67,7 +67,7 @@ impl SaberApp {
         cx.notify();
     }
 
-    fn insert_definition_at(
+    pub(crate) fn insert_definition_at(
         &mut self,
         definition: NodeDefinition,
         world: Vec2,
@@ -535,8 +535,50 @@ impl SaberApp {
         let menu_height = 196.0f32;
         let x = local.x.clamp(4.0, (size.x - menu_width - 4.0).max(4.0));
         let y = local.y.clamp(4.0, (size.y - menu_height - 4.0).max(4.0));
+        self.canvas_context_menu = None;
+        self.sidebar_context_menu = None;
         self.context_menu = Some(NodeContextMenu { node_id, x, y });
         cx.notify();
+    }
+
+    pub(crate) fn open_canvas_context_menu(
+        &mut self,
+        local: Vec2,
+        world: Vec2,
+        cx: &mut Context<Self>,
+    ) {
+        let size = self.canvas_size.get();
+        let menu_width = 200.0f32;
+        let menu_height = 72.0f32;
+        let x = local.x.clamp(4.0, (size.x - menu_width - 4.0).max(4.0));
+        let y = local.y.clamp(4.0, (size.y - menu_height - 4.0).max(4.0));
+        self.context_menu = None;
+        self.sidebar_context_menu = None;
+        self.canvas_context_menu = Some(CanvasContextMenu { world, x, y });
+        if let Some(graph) = self.active_graph_mut() {
+            graph.pointer_world = world;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn context_menu_add_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.canvas_context_menu.take() else {
+            return;
+        };
+        let origin = self.canvas_origin.get();
+        let screen = Vec2::new(origin.x + menu.x, origin.y + menu.y);
+        self.open_node_search_at(SearchMode::Insert, screen, Some(menu.world), window, cx);
+    }
+
+    pub(crate) fn context_menu_create_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.canvas_context_menu.take() else {
+            return;
+        };
+        let directory = self
+            .active_graph()
+            .map(|graph| parent_directory(&graph.path))
+            .unwrap_or_default();
+        self.open_new_script_modal_in(directory, Some(menu.world), window, cx);
     }
 
     pub(crate) fn on_node_right_click(
@@ -827,16 +869,69 @@ impl SaberApp {
         nodes
     }
 
-    pub(crate) fn open_node_search(&mut self, mode: SearchMode, cx: &mut Context<Self>) {
-        let world = self
-            .active_graph()
-            .map(|graph| graph.pointer_world)
-            .unwrap_or_else(|| Vec2::new(420.0, 260.0));
+    pub(crate) fn open_node_search(
+        &mut self,
+        mode: SearchMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = self.canvas_origin.get();
+        let size = self.canvas_size.get();
+        let pointer = window.mouse_position();
+        let pointer = Vec2::new(pointer.x.as_f32(), pointer.y.as_f32());
+        let inside_canvas = size.x > 0.0
+            && size.y > 0.0
+            && pointer.x >= origin.x
+            && pointer.x <= origin.x + size.x
+            && pointer.y >= origin.y
+            && pointer.y <= origin.y + size.y;
+        let screen = if inside_canvas {
+            pointer
+        } else {
+            Vec2::new(origin.x + size.x * 0.5, origin.y + size.y * 0.5)
+        };
+        let world = self.active_graph().and_then(|graph| {
+            (size.x > 0.0 && size.y > 0.0).then(|| {
+                graph
+                    .viewport
+                    .screen_to_world(Vec2::new(screen.x - origin.x, screen.y - origin.y))
+            })
+        });
+        self.open_node_search_at(mode, screen, world, window, cx);
+    }
+
+    pub(crate) fn open_node_search_at(
+        &mut self,
+        mode: SearchMode,
+        screen: Vec2,
+        world: Option<Vec2>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let world = world.unwrap_or_else(|| {
+            self.active_graph()
+                .map(|graph| graph.pointer_world)
+                .unwrap_or_else(|| Vec2::new(420.0, 260.0))
+        });
+        if let Some(graph) = self.active_graph_mut() {
+            graph.pointer_world = world;
+        }
+        let viewport = window.viewport_size();
+        let popup_width = 380.0f32;
+        let popup_height = 360.0f32;
+        let x = screen
+            .x
+            .clamp(8.0, (viewport.width.as_f32() - popup_width - 8.0).max(8.0));
+        let y = screen.y.clamp(
+            48.0,
+            (viewport.height.as_f32() - popup_height - 8.0).max(48.0),
+        );
         self.modal = Some(Modal::NodeSearch {
             mode,
             query: TextField::new(""),
             selected: 0,
             world,
+            screen: Vec2::new(x, y),
         });
         self.status = match mode {
             SearchMode::Insert => "Add node…".into(),
@@ -851,6 +946,7 @@ impl SaberApp {
             query,
             selected,
             world,
+            screen,
         }) = self.modal.take()
         else {
             return;
@@ -858,7 +954,13 @@ impl SaberApp {
         match mode {
             SearchMode::Insert => {
                 let definitions = self.palette_definitions(&query.value);
-                if let Some(definition) = definitions.get(selected).cloned() {
+                if selected >= definitions.len() {
+                    let directory = self
+                        .active_graph()
+                        .map(|graph| parent_directory(&graph.path))
+                        .unwrap_or_default();
+                    self.open_new_script_modal_in(directory, Some(world), window, cx);
+                } else if let Some(definition) = definitions.get(selected).cloned() {
                     self.insert_definition_at(definition, world, cx);
                 } else {
                     self.modal = Some(Modal::NodeSearch {
@@ -866,6 +968,7 @@ impl SaberApp {
                         query,
                         selected,
                         world,
+                        screen,
                     });
                     self.status = "No matching node definition".into();
                     window.focus(&self.focus_handle, cx);
@@ -886,6 +989,7 @@ impl SaberApp {
                         query,
                         selected,
                         world,
+                        screen,
                     });
                     self.status = "No matching graph node".into();
                     window.focus(&self.focus_handle, cx);
@@ -895,13 +999,19 @@ impl SaberApp {
         }
     }
 
-    pub(crate) fn choose_node_search_result(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn choose_node_search_result(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (mode, world, query, ix) = match &mut self.modal {
             Some(Modal::NodeSearch {
                 mode,
                 query,
                 selected,
                 world,
+                ..
             }) => {
                 *selected = index;
                 (*mode, *world, query.value.clone(), *selected)
@@ -910,7 +1020,14 @@ impl SaberApp {
         };
         match mode {
             SearchMode::Insert => {
-                if let Some(definition) = self.palette_definitions(&query).get(ix).cloned() {
+                let definitions = self.palette_definitions(&query);
+                if ix >= definitions.len() {
+                    let directory = self
+                        .active_graph()
+                        .map(|graph| parent_directory(&graph.path))
+                        .unwrap_or_default();
+                    self.open_new_script_modal_in(directory, Some(world), window, cx);
+                } else if let Some(definition) = definitions.get(ix).cloned() {
                     self.insert_definition_at(definition, world, cx);
                 }
             }

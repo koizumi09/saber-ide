@@ -636,15 +636,82 @@ impl SaberApp {
             .as_ref()
             .map(|project| project.selected_directory.clone())
             .unwrap_or_default();
+        self.open_new_script_modal_in(directory, None, window, cx);
+    }
+
+    pub(crate) fn open_new_script_modal_in(
+        &mut self,
+        directory: String,
+        insert_world: Option<Vec2>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.modal = Some(Modal::NewScript {
             name: TextField::new(""),
             directory: TextField::new(directory),
             focus: 0,
             error: None,
+            insert_world,
         });
         self.menu_open = false;
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    pub(crate) fn open_sidebar_file_context_menu(
+        &mut self,
+        path: String,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        self.open_sidebar_context_menu_at(
+            path,
+            event.position.x.as_f32(),
+            event.position.y.as_f32(),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_sidebar_context_menu_at(
+        &mut self,
+        path: String,
+        screen_x: f32,
+        screen_y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = window.viewport_size();
+        let menu_width = 180.0f32;
+        let menu_height = 68.0f32;
+        let x = screen_x.clamp(4.0, (viewport.width.as_f32() - menu_width - 4.0).max(4.0));
+        let y = screen_y.clamp(4.0, (viewport.height.as_f32() - menu_height - 4.0).max(4.0));
+        self.context_menu = None;
+        self.canvas_context_menu = None;
+        self.sidebar_file_menu = None;
+        self.sidebar_context_menu = Some(SidebarContextMenu { path, x, y });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn sidebar_context_menu_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.sidebar_context_menu.take() else {
+            return;
+        };
+        self.open_rename_file_modal(&menu.path, window, cx);
+    }
+
+    pub(crate) fn sidebar_context_menu_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.sidebar_context_menu.take() else {
+            return;
+        };
+        self.request_delete_file(&menu.path, cx);
     }
 
     pub(crate) fn open_rename_file_modal(
@@ -659,6 +726,7 @@ impl SaberApp {
             error: None,
         });
         self.sidebar_file_menu = None;
+        self.sidebar_context_menu = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -676,6 +744,7 @@ impl SaberApp {
             return;
         }
         self.sidebar_file_menu = None;
+        self.sidebar_context_menu = None;
         self.modal = Some(Modal::Confirm {
             message: format!("Delete '{path}'? This cannot be undone."),
             action: PendingAction::DeleteFile(path.to_string()),

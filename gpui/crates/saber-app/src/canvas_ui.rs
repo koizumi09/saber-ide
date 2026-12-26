@@ -880,6 +880,51 @@ impl SaberApp {
             );
         }
 
+        if let Some(menu) = &self.canvas_context_menu {
+            let menu_items = vec![
+                self.context_menu_item("canvas-ctx-add-node", "Add node", cx, |app, window, cx| {
+                    app.context_menu_add_node(window, cx)
+                }),
+                self.context_menu_item(
+                    "canvas-ctx-create-node",
+                    "Create Node",
+                    cx,
+                    |app, window, cx| app.context_menu_create_node(window, cx),
+                ),
+            ];
+            canvas_div = canvas_div.child(
+                div()
+                    .id("canvas-context-menu")
+                    .occlude()
+                    .absolute()
+                    .left(px(menu.x))
+                    .top(px(menu.y))
+                    .w(px(200.0))
+                    .py_1()
+                    .child(chamfer_surface(
+                        Some(rgb(PANEL)),
+                        Some((1.0, rgb(BORDER))),
+                        6.0,
+                    ))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .children(menu_items),
+            );
+        }
+
         canvas_div
             .child(
                 div()

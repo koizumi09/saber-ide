@@ -1,10 +1,242 @@
 use super::*;
 
 impl SaberApp {
+    fn render_insert_search_popover(
+        &self,
+        query: &TextField,
+        selected: usize,
+        screen: Vec2,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette_defs = self.palette_definitions(&query.value);
+        let item_count = palette_defs.len() + 1;
+        let window_size = 9usize;
+        let start = if item_count <= window_size {
+            0
+        } else {
+            selected
+                .saturating_sub(window_size / 2)
+                .min(item_count - window_size)
+        };
+        let end = (start + window_size).min(item_count);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if palette_defs.is_empty() {
+            rows.push(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child("No nodes or variables match the search")
+                    .into_any_element(),
+            );
+        }
+        for index in start..end {
+            let active = index == selected;
+            let Some(definition) = palette_defs.get(index) else {
+                rows.push(
+                    div()
+                        .id(format!("palette-item-{index}"))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(26.0))
+                        .px_2()
+                        .relative()
+                        .child(chamfer_surface(active.then(|| rgb(0x263452)), None, 4.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                            app.choose_node_search_result(index, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .w(px(54.0))
+                                .text_size(px(9.5))
+                                .text_color(rgb(ACCENT))
+                                .child("new"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.0))
+                                .text_color(rgb(TEXT))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child("Create new node…"),
+                        )
+                        .into_any_element(),
+                );
+                continue;
+            };
+            let kind = format!("{:?}", definition.kind).to_lowercase();
+            let meta = definition
+                .language
+                .clone()
+                .or_else(|| definition.catalog_path.clone())
+                .unwrap_or_else(|| "built-in".into());
+            let has_issues = !definition.issues.is_empty();
+            rows.push(
+                div()
+                    .id(format!("palette-item-{index}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(26.0))
+                    .px_2()
+                    .relative()
+                    .child(chamfer_surface(active.then(|| rgb(0x263452)), None, 4.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                        app.choose_node_search_result(index, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(54.0))
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child(kind),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(definition.name.clone()),
+                    )
+                    .when(has_issues, |row| {
+                        row.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(WARNING))
+                                .child("!"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .max_w(px(150.0))
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(meta),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let (before, after) = render_field_parts(&query.value, query.cursor);
+        let empty_query = query.value.is_empty();
+        let input_text = if empty_query {
+            "▌Add node…".to_string()
+        } else {
+            format!("{before}▌{after}")
+        };
+        let input_color = if empty_query { MUTED } else { TEXT };
+        div()
+            .id("node-search-overlay")
+            .occlude()
+            .absolute()
+            .left_0()
+            .top_0()
+            .right_0()
+            .bottom_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                    app.modal = None;
+                    window.focus(&app.focus_handle, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("node-search-popover")
+                    .occlude()
+                    .absolute()
+                    .left(px(screen.x))
+                    .top(px(screen.y))
+                    .w(px(380.0))
+                    .px(px(6.0))
+                    .py(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(PANEL_ALT)),
+                        Some((1.0, rgb(BORDER))),
+                        6.0,
+                    ))
+                    .shadow_lg()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, rgb(ACCENT))),
+                                4.0,
+                            ))
+                            .font_family("monospace")
+                            .text_size(px(12.0))
+                            .text_color(rgb(input_color))
+                            .child(input_text),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_h(px(300.0))
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("↑↓ navigate · Enter add/create · Esc cancel"),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(modal) = self.modal.as_ref() else {
             return div().into_any_element();
         };
+        if let Modal::NodeSearch {
+            mode: SearchMode::Insert,
+            query,
+            selected,
+            screen,
+            ..
+        } = modal
+        {
+            return self.render_insert_search_popover(query, *selected, *screen, cx);
+        }
         let palette_defs = match modal {
             Modal::NodeSearch {
                 mode: SearchMode::Insert,
@@ -353,6 +585,7 @@ impl SaberApp {
                 directory,
                 focus,
                 error,
+                ..
             } => div()
                 .flex()
                 .flex_col()
@@ -448,9 +681,10 @@ impl SaberApp {
             } => {
                 let (before, after) = render_field_parts(&query.value, query.cursor);
                 let item_count = match mode {
-                    SearchMode::Insert => palette_defs.len(),
+                    SearchMode::Insert => palette_defs.len() + 1,
                     SearchMode::Select => select_nodes.len(),
                 };
+                let insert_create_index = palette_defs.len();
                 let window_size = 12usize;
                 let start = if item_count <= window_size {
                     0
@@ -461,9 +695,68 @@ impl SaberApp {
                 };
                 let end = (start + window_size).min(item_count);
                 let mut rows: Vec<AnyElement> = Vec::new();
+                if matches!(mode, SearchMode::Insert) && palette_defs.is_empty() {
+                    rows.push(
+                        div()
+                            .px_2()
+                            .py_2()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child("No matching nodes, built-ins, or catalogs")
+                            .into_any_element(),
+                    );
+                }
                 for index in start..end {
                     let active = index == *selected;
                     match mode {
+                        SearchMode::Insert if index == insert_create_index => {
+                            rows.push(
+                                div()
+                                    .id(format!("palette-item-{index}"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        active.then(|| rgb(0x263452)),
+                                        None,
+                                        4.0,
+                                    ))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(
+                                        move |app, _: &gpui::ClickEvent, window, cx| {
+                                            app.choose_node_search_result(index, window, cx);
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .w(px(54.0))
+                                            .text_size(px(9.5))
+                                            .text_color(rgb(ACCENT))
+                                            .child("new"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(TEXT))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child("Create new node…"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(9.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("scaffold"),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
                         SearchMode::Insert => {
                             let definition = &palette_defs[index];
                             let kind = format!("{:?}", definition.kind).to_lowercase();
@@ -489,8 +782,8 @@ impl SaberApp {
                                     ))
                                     .cursor_pointer()
                                     .on_click(cx.listener(
-                                        move |app, _: &gpui::ClickEvent, _window, cx| {
-                                            app.choose_node_search_result(index, cx);
+                                        move |app, _: &gpui::ClickEvent, window, cx| {
+                                            app.choose_node_search_result(index, window, cx);
                                         },
                                     ))
                                     .child(
@@ -559,8 +852,8 @@ impl SaberApp {
                                     ))
                                     .cursor_pointer()
                                     .on_click(cx.listener(
-                                        move |app, _: &gpui::ClickEvent, _window, cx| {
-                                            app.choose_node_search_result(index, cx);
+                                        move |app, _: &gpui::ClickEvent, window, cx| {
+                                            app.choose_node_search_result(index, window, cx);
                                         },
                                     ))
                                     .child(

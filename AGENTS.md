@@ -98,7 +98,7 @@ There is no DOM or browser DevTools in GPUI. Use these layers:
    cargo test -p saber-app --test visual -- --nocapture
    ```
    The image is written to `gpui/target/tmp/visual/reference_graph.png` (GPUI's test platform renders at 2x scale, so 1180x680 logical is 2360x1360 pixels). Enable GPUI's `test-support` feature in dev-dependencies when extending this harness. Keep pure canvas transform, hit-testing, routing, and interaction state machines in `saber-core` so most behavior is testable without rendering; `saber-app` unit tests use `#[gpui::test]` with `VisualTestContext` to drive keyboard/mouse interactions (palette insertion, wiring, comments, property editing, sidecars, marquee/clipboard/context menu, waypoint/style editing, nested overlays, terminal key/state helpers, OpenCode settings/agent modal, check diagnostics/docstrings/tests UI, file operations) via `cargo test -p saber-app --lib`. Pure core tests run without GPUI rendering: `cd gpui && cargo test -p saber-core`.
-2. **Live app on the development desktop (Wayland).** GPUI opens natively on the COSMIC Wayland session. Run either the launcher at the repo root (`./gpui/run.sh [--build] [project-path]`, which builds on demand and auto-detects the sibling Rust `saber` CLI) or Cargo directly:
+2. **Live app on the development desktop (Wayland).** GPUI opens natively on the COSMIC Wayland session. Run either the launcher at the repo root (`./gpui/run.sh [project-path]`, which runs an incremental `cargo build` before launch and auto-detects the sibling Rust `saber` CLI) or Cargo directly:
    ```bash
    cd gpui
    cargo run -p saber-app --bin saber-ide-gpui -- [project-path]

@@ -390,6 +390,50 @@ impl SaberApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_sidebar_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.sidebar_context_menu.as_ref() else {
+            return div().into_any_element();
+        };
+        let items = vec![
+            self.context_menu_item("sidebar-ctx-rename", "Rename", cx, |app, window, cx| {
+                app.sidebar_context_menu_rename(window, cx)
+            }),
+            self.context_menu_item("sidebar-ctx-delete", "Delete", cx, |app, _window, cx| {
+                app.sidebar_context_menu_delete(cx)
+            }),
+        ];
+        div()
+            .id("sidebar-context-menu")
+            .occlude()
+            .absolute()
+            .left(px(menu.x))
+            .top(px(menu.y))
+            .w(px(180.0))
+            .py_1()
+            .child(chamfer_surface(
+                Some(rgb(PANEL)),
+                Some((1.0, rgb(BORDER))),
+                6.0,
+            ))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .children(items)
+            .into_any_element()
+    }
+
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = self.project.as_ref() else {
             return div()
@@ -480,6 +524,7 @@ impl SaberApp {
                     let path = entry.relative_path.clone();
                     let path_for_open = entry.relative_path.clone();
                     let path_for_menu = entry.relative_path.clone();
+                    let path_for_right_click = entry.relative_path.clone();
                     let parent = parent_directory(&entry.relative_path);
                     let depth = entry.relative_path.matches('/').count();
                     let kind = if entry.name.ends_with(".excalidraw") {
@@ -521,6 +566,17 @@ impl SaberApp {
                             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                                 app.open_file(&path_for_open, cx);
                             }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                                    app.open_sidebar_file_context_menu(
+                                        path_for_right_click.clone(),
+                                        event,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .child(
                                 div()
                                     .min_w_0()

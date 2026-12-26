@@ -194,6 +194,20 @@ struct NodeContextMenu {
     y: f32,
 }
 
+#[derive(Clone, Debug)]
+struct CanvasContextMenu {
+    world: Vec2,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Debug)]
+struct SidebarContextMenu {
+    path: String,
+    x: f32,
+    y: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DocstringState {
     Loading,
@@ -468,6 +482,7 @@ enum Modal {
         directory: TextField,
         focus: u8,
         error: Option<String>,
+        insert_world: Option<Vec2>,
     },
     RenameFile {
         path: String,
@@ -496,6 +511,7 @@ enum Modal {
         query: TextField,
         selected: usize,
         world: Vec2,
+        screen: Vec2,
     },
 }
 
@@ -523,6 +539,8 @@ pub struct SaberApp {
     job_running: bool,
     clipboard: GraphClipboard,
     context_menu: Option<NodeContextMenu>,
+    canvas_context_menu: Option<CanvasContextMenu>,
+    sidebar_context_menu: Option<SidebarContextMenu>,
     terminal: TerminalDock,
     settings_executable: TextField,
     settings_server_url: TextField,
@@ -1389,6 +1407,8 @@ impl SaberApp {
             job_running: false,
             clipboard: GraphClipboard::default(),
             context_menu: None,
+            canvas_context_menu: None,
+            sidebar_context_menu: None,
             terminal: TerminalDock::new(),
             settings_executable: TextField::new(
                 initial_connection
@@ -1744,6 +1764,30 @@ impl Render for SaberApp {
                 MouseButton::Left,
                 cx.listener(|app, _: &MouseDownEvent, window, cx| {
                     window.focus(&app.focus_handle, cx);
+                    if app.context_menu.is_some()
+                        || app.canvas_context_menu.is_some()
+                        || app.sidebar_context_menu.is_some()
+                    {
+                        app.context_menu = None;
+                        app.canvas_context_menu = None;
+                        app.sidebar_context_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                    window.focus(&app.focus_handle, cx);
+                    if app.context_menu.is_some()
+                        || app.canvas_context_menu.is_some()
+                        || app.sidebar_context_menu.is_some()
+                    {
+                        app.context_menu = None;
+                        app.canvas_context_menu = None;
+                        app.sidebar_context_menu = None;
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
@@ -1751,6 +1795,7 @@ impl Render for SaberApp {
             .child(self.render_top_bar(cx))
             .child(body)
             .child(self.render_terminal_dock(window, cx))
+            .child(self.render_sidebar_context_menu(cx))
             .when(self.menu_open, |root| root.child(self.render_file_menu(cx)))
             .child(self.render_modal(cx))
             .into_any_element()

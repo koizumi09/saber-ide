@@ -277,6 +277,7 @@ impl SaberApp {
             return;
         }
         self.context_menu = None;
+        self.canvas_context_menu = None;
         self.finish_inline_edits(cx);
         if event.modifiers.alt {
             self.drag = DragState::Pan {
@@ -351,12 +352,25 @@ impl SaberApp {
 
     pub(crate) fn on_canvas_right_mouse_down(
         &mut self,
-        _event: &MouseDownEvent,
+        event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        self.context_menu = None;
+        self.finish_inline_edits(cx);
+        let local = self.canvas_local(event.position);
+        let Some(world) = self
+            .active_graph()
+            .map(|graph| graph.viewport.screen_to_world(local))
+        else {
+            self.context_menu = None;
+            self.canvas_context_menu = None;
+            self.sidebar_context_menu = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        };
+        self.open_canvas_context_menu(local, world, cx);
         cx.stop_propagation();
         cx.notify();
     }
@@ -865,7 +879,7 @@ impl SaberApp {
             ScrollDelta::Lines(delta) => delta.y * 14.0,
         };
         let anchor = self.canvas_local(event.position);
-        let factor = (-scroll_y * 0.002).exp();
+        let factor = (scroll_y * 0.002).exp();
         if let Some(graph) = self.active_graph_mut() {
             graph.viewport.zoom_at(anchor, factor);
             graph.pointer_world = graph.viewport.screen_to_world(anchor);

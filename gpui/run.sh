@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Launch the GPUI Saber IDE.
 # Usage:
-#   ./gpui/run.sh [--build] [project-path] [-- app-args...]
+#   ./gpui/run.sh [project-path] [-- app-args...]
 
 GPUI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$GPUI_DIR/.." && pwd)"
@@ -19,10 +19,12 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
-if [[ $build -eq 1 || ! -x "$BIN" ]]; then
+if [[ $build -eq 1 ]]; then
   echo "Building saber-ide-gpui..." >&2
-  (cd "$GPUI_DIR" && cargo build -p saber-app --bin saber-ide-gpui)
 fi
+# Cargo does an incremental no-op when sources are unchanged, so always ensure
+# the binary matches the checkout before launching.
+(cd "$GPUI_DIR" && cargo build -p saber-app --bin saber-ide-gpui)
 
 # The GPUI app speaks to the Rust Saber CLI when available.
 unset SABER_FOUNDRY_PYTHONPATH

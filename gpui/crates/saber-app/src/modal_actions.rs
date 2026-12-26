@@ -220,6 +220,7 @@ impl SaberApp {
                 name,
                 directory,
                 focus,
+                insert_world,
                 ..
             } => {
                 let directory_value = directory.value.trim().to_string();
@@ -232,6 +233,7 @@ impl SaberApp {
                             directory,
                             focus,
                             error: Some("No project open".into()),
+                            insert_world,
                         });
                         return;
                     }
@@ -295,12 +297,36 @@ impl SaberApp {
                                 directory,
                                 focus,
                                 error: Some(error),
+                                insert_world,
                             });
                             return;
                         }
                         let _ = self.reload_project_model_only();
+                        let inserted = insert_world.is_some_and(|world| {
+                            let definition = self
+                                .project
+                                .as_ref()
+                                .and_then(|project| {
+                                    project
+                                        .model
+                                        .nodes
+                                        .iter()
+                                        .find(|node| node.name == prepared.node_name)
+                                })
+                                .cloned();
+                            if let Some(definition) = definition {
+                                self.insert_definition_at(definition, world, cx);
+                                true
+                            } else {
+                                false
+                            }
+                        });
                         self.open_file(&prepared.script_path, cx);
-                        self.status = format!("Created node {}", prepared.node_name);
+                        self.status = if inserted {
+                            format!("Created and inserted node {}", prepared.node_name)
+                        } else {
+                            format!("Created node {}", prepared.node_name)
+                        };
                     }
                     Err(error) => {
                         self.modal = Some(Modal::NewScript {
@@ -308,6 +334,7 @@ impl SaberApp {
                             directory,
                             focus,
                             error: Some(error),
+                            insert_world,
                         });
                     }
                 }

@@ -64,6 +64,124 @@ async fn canvas_palette_inserts_nodes_and_supports_undo_redo_delete(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn palette_create_new_node_scaffolds_and_inserts_at_cursor(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("palette-create-node");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    let initial_nodes = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+
+    // A query with no matching definitions leaves only the create option.
+    cx.simulate_keystrokes("a");
+    let world = app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NodeSearch {
+            mode: SearchMode::Insert,
+            world,
+            ..
+        }) => *world,
+        _ => panic!("expected node search"),
+    });
+    cx.simulate_input("zzzz");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewScript {
+            directory,
+            insert_world,
+            ..
+        }) => {
+            assert_eq!(directory.value, "");
+            assert_eq!(*insert_world, Some(world));
+        }
+        _ => panic!("expected create node modal"),
+    });
+
+    cx.simulate_input("palette_node");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(
+            std::path::Path::new(&root)
+                .join("palette_node.py")
+                .is_file()
+        );
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("palette_node.py")
+        );
+        let graph_tab = app
+            .tabs
+            .iter()
+            .find(|tab| tab.path == "reference.excalidraw")
+            .expect("graph tab");
+        let TabBody::Graph(graph) = &graph_tab.body else {
+            panic!("expected graph tab");
+        };
+        assert_eq!(graph.graph.nodes.len(), initial_nodes + 1);
+        let inserted = graph
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.title == "palette_node")
+            .expect("inserted node");
+        assert_eq!(
+            inserted.x,
+            snap_to_grid(world.x - inserted.width / 2.0, GRID_SIZE)
+        );
+        assert_eq!(
+            inserted.y,
+            snap_to_grid(world.y - inserted.height / 2.0, GRID_SIZE)
+        );
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn insert_search_popover_anchors_at_pointer_and_inserts_there(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+    let (pointer, expected_local) = app.read_with(cx, |app, _| {
+        let origin = app.canvas_origin.get();
+        let local = Vec2::new(260.0, 160.0);
+        (point(px(origin.x + local.x), px(origin.y + local.y)), local)
+    });
+    cx.simulate_mouse_move(pointer, None, Modifiers::default());
+    cx.simulate_keystrokes("a");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let expected_world = graph.viewport.screen_to_world(expected_local);
+        match &app.modal {
+            Some(Modal::NodeSearch {
+                mode: SearchMode::Insert,
+                screen,
+                world,
+                ..
+            }) => {
+                assert!((screen.x - pointer.x.as_f32()).abs() < 0.5);
+                assert!((screen.y - pointer.y.as_f32()).abs() < 0.5);
+                assert!((world.x - expected_world.x).abs() < 0.5);
+                assert!((world.y - expected_world.y).abs() < 0.5);
+            }
+            _ => panic!("expected insert search popover"),
+        }
+    });
+    // Clicking outside cancels the search popover.
+    cx.simulate_mouse_down(
+        point(px(20.0), px(20.0)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| assert!(app.modal.is_none()));
+}
+
+#[gpui::test]
 async fn canvas_drag_connects_pins_and_undo_removes_wire(cx: &mut TestAppContext) {
     let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
     focus_app(&app, cx);
@@ -860,6 +978,7 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
             directory: TextField::new(""),
             focus: 0,
             error: None,
+            insert_world: None,
         });
     });
     cx.update(|window, cx| {
@@ -901,6 +1020,7 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
             directory: TextField::new(""),
             focus: 0,
             error: None,
+            insert_world: None,
         });
     });
     cx.update(|window, cx| {
@@ -1617,6 +1737,159 @@ async fn canvas_node_context_menu_duplicate_and_delete(cx: &mut TestAppContext) 
         assert!(graph.graph.node(&duplicate_id).is_none());
         assert!(app.context_menu.is_none());
     });
+}
+
+#[gpui::test]
+async fn canvas_background_context_menu_adds_and_creates_nodes(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+    let (point, expected_world) = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        let origin = app.canvas_origin.get();
+        let size = app.canvas_size.get();
+        let mut found = None;
+        for step_x in [0.85f32, 0.7, 0.55, 0.4, 0.25] {
+            for step_y in [0.85f32, 0.7, 0.55, 0.4, 0.25] {
+                let local = Vec2::new(size.x * step_x, size.y * step_y);
+                let world = graph.viewport.screen_to_world(local);
+                let hits_node = graph.graph.nodes.iter().any(|node| {
+                    world.x >= node.x
+                        && world.x <= node.x + node.width
+                        && world.y >= node.y
+                        && world.y <= node.y + node.height
+                });
+                if !hits_node {
+                    found = Some((local, world));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let (local, world) = found.expect("empty canvas point");
+        (point(px(origin.x + local.x), px(origin.y + local.y)), world)
+    });
+
+    cx.simulate_mouse_move(point, None, Modifiers::default());
+    cx.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let menu = app
+            .canvas_context_menu
+            .as_ref()
+            .expect("canvas context menu open");
+        assert!(app.context_menu.is_none());
+        assert!((menu.world.x - expected_world.x).abs() < 0.5);
+        assert!((menu.world.y - expected_world.y).abs() < 0.5);
+    });
+
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.canvas_context_menu.is_none());
+    });
+
+    cx.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.context_menu_add_node(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NodeSearch {
+            mode: SearchMode::Insert,
+            world,
+            ..
+        }) => {
+            assert_eq!(*world, app.active_graph().unwrap().pointer_world);
+            assert!(app.canvas_context_menu.is_none());
+        }
+        _ => panic!("expected add node search modal"),
+    });
+    app.update(cx, |app, _| app.modal = None);
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_canvas_context_menu(Vec2::new(40.0, 40.0), Vec2::new(320.0, 240.0), cx);
+            app.context_menu_create_node(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| match &app.modal {
+        Some(Modal::NewScript {
+            directory,
+            insert_world,
+            ..
+        }) => {
+            assert_eq!(directory.value, "");
+            assert_eq!(*insert_world, Some(Vec2::new(320.0, 240.0)));
+            assert!(app.canvas_context_menu.is_none());
+        }
+        _ => panic!("expected create node modal"),
+    });
+}
+
+#[gpui::test]
+async fn sidebar_file_context_menu_renames_and_deletes(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("sidebar-context");
+    std::fs::write(temp_root.join("notes.txt"), "hello").unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_sidebar_context_menu_at("notes.txt".into(), 40.0, 90.0, window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        let menu = app
+            .sidebar_context_menu
+            .as_ref()
+            .expect("sidebar context menu open");
+        assert_eq!(menu.path, "notes.txt");
+        assert_eq!(menu.x, 40.0);
+        assert_eq!(menu.y, 90.0);
+        assert!(app.context_menu.is_none());
+        assert!(app.canvas_context_menu.is_none());
+    });
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.sidebar_context_menu_rename(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.sidebar_context_menu.is_none());
+        match &app.modal {
+            Some(Modal::RenameFile { path, name, .. }) => {
+                assert_eq!(path, "notes.txt");
+                assert_eq!(name.value, "notes.txt");
+            }
+            _ => panic!("expected rename modal"),
+        }
+    });
+    app.update(cx, |app, _| app.modal = None);
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_sidebar_context_menu_at("notes.txt".into(), 40.0, 90.0, window, cx);
+        });
+    });
+    app.update(cx, |app, cx| app.sidebar_context_menu_delete(cx));
+    app.read_with(cx, |app, _| {
+        assert!(app.sidebar_context_menu.is_none());
+        match &app.modal {
+            Some(Modal::Confirm {
+                message,
+                action: PendingAction::DeleteFile(path),
+            }) => {
+                assert_eq!(path, "notes.txt");
+                assert!(message.contains("notes.txt"));
+            }
+            _ => panic!("expected delete confirmation"),
+        }
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
 }
 
 #[gpui::test]

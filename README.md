@@ -40,7 +40,7 @@ Environment overrides:
 This branch also contains a native GPUI desktop port under `gpui/`; the Svelte/Tauri app remains on `main`.
 
 - Requires Rust 1.101+ (for `gpui = 0.3.0`).
-- Launch with `./gpui/run.sh [--build] [project-path]`. The script builds when needed, clears `SABER_FOUNDRY_PYTHONPATH`, and auto-detects a sibling Rust `saber` CLI under `../saber-foundry/target/{debug,release}/saber` (or set `SABER_CLI`).
+- Launch with `./gpui/run.sh [project-path]`. The script incrementally rebuilds the app before launching, clears `SABER_FOUNDRY_PYTHONPATH`, and auto-detects a sibling Rust `saber` CLI under `../saber-foundry/target/{debug,release}/saber` (or set `SABER_CLI`).
 - The GPUI host uses the same out-of-process compiler boundary and preserves `.excalidraw` plus `.saber`/`.tests`/`.vars`/`.signals` sidecars.
 - Config is stored under `$SABER_IDE_CONFIG_DIR/config.json`, else `$XDG_CONFIG_HOME/saber-ide/config.json`.
 
