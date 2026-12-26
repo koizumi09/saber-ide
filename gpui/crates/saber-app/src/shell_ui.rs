@@ -34,6 +34,71 @@ pub(crate) fn graph_languages_in_graph(graph: &CanvasGraph) -> Vec<&'static str>
     languages
 }
 
+pub(crate) fn file_icon_name(name: &str) -> &'static str {
+    if name.ends_with(".excalidraw") {
+        "account_tree"
+    } else if name.ends_with(".saber") {
+        "menu_book"
+    } else if name.ends_with(".vars") {
+        "data_object"
+    } else if name.ends_with(".signals") {
+        "sensors"
+    } else if name.ends_with(".tests") {
+        "checklist"
+    } else if name.ends_with(".py")
+        || name.ends_with(".rs")
+        || name.ends_with(".ts")
+        || name.ends_with(".js")
+    {
+        "code"
+    } else if name.ends_with(".md") {
+        "article"
+    } else if name.ends_with(".json")
+        || name.ends_with(".toml")
+        || name.ends_with(".yaml")
+        || name.ends_with(".yml")
+    {
+        "data_object"
+    } else if name.ends_with(".proto") {
+        "schema"
+    } else {
+        "description"
+    }
+}
+
+pub(crate) fn custom_nodes_for_panel(nodes: &[NodeDefinition], query: &str) -> Vec<NodeDefinition> {
+    let needle = query.trim().to_lowercase();
+    let mut definitions: Vec<NodeDefinition> = nodes
+        .iter()
+        .filter(|definition| definition.kind != saber_core::model::NodeKind::Builtin)
+        .filter(|definition| {
+            if needle.is_empty() {
+                return true;
+            }
+            definition.name.to_lowercase().contains(&needle)
+                || format!("{:?}", definition.kind)
+                    .to_lowercase()
+                    .contains(&needle)
+                || definition
+                    .language
+                    .as_deref()
+                    .is_some_and(|language| language.to_lowercase().contains(&needle))
+                || definition
+                    .catalog_path
+                    .as_deref()
+                    .is_some_and(|path| path.to_lowercase().contains(&needle))
+        })
+        .cloned()
+        .collect();
+    definitions.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.catalog_path.cmp(&b.catalog_path))
+    });
+    definitions
+}
+
 impl SaberApp {
     pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let project_label = self
@@ -565,7 +630,7 @@ impl SaberApp {
         let mut panel = div()
             .id("sidebar-graph-variables")
             .flex_none()
-            .max_h(px(320.0))
+            .max_h(px(240.0))
             .overflow_y_scroll()
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -738,6 +803,167 @@ impl SaberApp {
         panel.into_any_element()
     }
 
+    fn render_nodes_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(project) = self.project.as_ref() else {
+            return div().into_any_element();
+        };
+        let definitions =
+            custom_nodes_for_panel(&project.model.nodes, &self.node_panel_query.value);
+        let total_custom = project
+            .model
+            .nodes
+            .iter()
+            .filter(|definition| definition.kind != saber_core::model::NodeKind::Builtin)
+            .count();
+        let search_field = input_box(
+            "sidebar-node-search".into(),
+            &self.node_panel_query.value,
+            self.node_panel_query.cursor,
+            self.node_panel_search_focused,
+            "Search custom nodes…",
+        )
+        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+            app.node_panel_search_focused = true;
+            cx.notify();
+        }));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for definition in definitions {
+            let is_graph = definition.kind == saber_core::model::NodeKind::Graph;
+            let color = if is_graph { ACCENT } else { OK };
+            let meta = definition
+                .language
+                .clone()
+                .or_else(|| definition.catalog_path.clone())
+                .unwrap_or_else(|| {
+                    if is_graph {
+                        "graph".to_string()
+                    } else {
+                        "custom".to_string()
+                    }
+                });
+            let has_issues = !definition.issues.is_empty();
+            let definition_for_click = definition.clone();
+            rows.push(
+                div()
+                    .id(format!("sidebar-node-{}", definition.name))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(24.0))
+                    .px_1()
+                    .rounded(px(2.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x1d2331)))
+                    .child(material_icon(
+                        if is_graph { "account_tree" } else { "code" },
+                        13.0,
+                        rgb(color),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(px(11.5))
+                            .text_color(rgb(0xc9d2e3))
+                            .child(definition.name.clone()),
+                    )
+                    .when(has_issues, |row| {
+                        row.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(WARNING))
+                                .child("!"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .max_w(px(95.0))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(px(9.0))
+                            .text_color(rgb(MUTED))
+                            .child(meta),
+                    )
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        let Some(world) = app.active_graph().map(|graph| graph.pointer_world)
+                        else {
+                            app.status = "Open a graph to insert nodes".into();
+                            cx.notify();
+                            return;
+                        };
+                        app.insert_definition_at(definition_for_click.clone(), world, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let results = if rows.is_empty() {
+            div()
+                .px_1()
+                .py_2()
+                .text_size(px(10.0))
+                .text_color(rgb(MUTED))
+                .child(if total_custom == 0 {
+                    "No custom nodes in this project"
+                } else {
+                    "No custom nodes match your search"
+                })
+                .into_any_element()
+        } else {
+            div()
+                .id("sidebar-nodes-results")
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .max_h(px(120.0))
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element()
+        };
+        div()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .px_2()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("NODES"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.0))
+                            .text_color(rgb(0x6f788b))
+                            .child(format!("{} custom", total_custom)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(material_icon("search", 13.0, rgb(MUTED)))
+                    .child(search_field),
+            )
+            .child(results)
+            .into_any_element()
+    }
+
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = self.project.as_ref() else {
             return div()
@@ -814,6 +1040,15 @@ impl SaberApp {
                                     .text_color(rgb(MUTED))
                                     .child(if is_collapsed { "▶" } else { "▼" }),
                             )
+                            .child(material_icon(
+                                if is_collapsed {
+                                    "folder"
+                                } else {
+                                    "folder_open"
+                                },
+                                14.0,
+                                rgb(0xb7a26d),
+                            ))
                             .child(
                                 div()
                                     .text_size(px(12.0))
@@ -881,6 +1116,17 @@ impl SaberApp {
                                     );
                                 }),
                             )
+                            .child(material_icon(
+                                file_icon_name(&entry.name),
+                                13.0,
+                                rgb(match kind {
+                                    "graph" => ACCENT,
+                                    "script" => OK,
+                                    "catalog" => WARNING,
+                                    "vars" => DATA_PIN,
+                                    _ => MUTED,
+                                }),
+                            ))
                             .child(
                                 div()
                                     .min_w_0()
@@ -1045,12 +1291,13 @@ impl SaberApp {
             .child(
                 div()
                     .flex_1()
-                    .min_h(px(120.0))
+                    .min_h(px(100.0))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
                     .children(combined.into_iter().map(|(_, row)| row)),
             )
+            .child(self.render_nodes_panel(cx))
             .child(self.render_graph_variables_panel(cx))
             .into_any_element()
     }

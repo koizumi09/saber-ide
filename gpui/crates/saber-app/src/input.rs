@@ -271,6 +271,7 @@ impl SaberApp {
         let alt = keystroke.modifiers.alt;
 
         if self.modal.is_some() {
+            self.node_panel_search_focused = false;
             if matches!(self.modal, Some(Modal::Settings)) && self.font_picker.is_some() {
                 self.handle_font_picker_key(event, cx);
                 cx.stop_propagation();
@@ -643,6 +644,26 @@ impl SaberApp {
             } else {
                 cx.notify();
             }
+            cx.stop_propagation();
+            return;
+        }
+
+        if self.node_panel_search_focused {
+            match key.as_str() {
+                "escape" => {
+                    self.node_panel_search_focused = false;
+                }
+                _ => {
+                    apply_text_field_key(
+                        &mut self.node_panel_query,
+                        &key,
+                        keystroke.key_char.as_deref(),
+                        ctrl,
+                        alt,
+                    );
+                }
+            }
+            cx.notify();
             cx.stop_propagation();
             return;
         }

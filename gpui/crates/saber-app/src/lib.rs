@@ -6,6 +6,7 @@ mod commands;
 mod edit_actions;
 mod fonts;
 mod graph_actions;
+mod icons;
 mod input;
 mod inspector_ui;
 mod modal_actions;
@@ -34,6 +35,7 @@ use gpui::{
     WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
+use icons::material_icon;
 use saber_core::agent_node::{
     AgentNodeInput, agent_editable_paths, agent_session_title, compose_agent_prompt,
     prepare_agent_node, validate_agent_node_input,
@@ -585,6 +587,8 @@ pub struct SaberApp {
     new_node_submitting: bool,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
+    node_panel_query: TextField,
+    node_panel_search_focused: bool,
     hovered_control: Option<String>,
 }
 
@@ -1462,6 +1466,8 @@ impl SaberApp {
             new_node_submitting: false,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
+            node_panel_query: TextField::new(""),
+            node_panel_search_focused: false,
             hovered_control: None,
         }
     }
@@ -1800,6 +1806,10 @@ impl Render for SaberApp {
                 MouseButton::Left,
                 cx.listener(|app, _: &MouseDownEvent, window, cx| {
                     window.focus(&app.focus_handle, cx);
+                    if app.node_panel_search_focused {
+                        app.node_panel_search_focused = false;
+                        cx.notify();
+                    }
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()
