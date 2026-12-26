@@ -1,5 +1,39 @@
 use super::*;
 
+struct TooltipView {
+    label: gpui::SharedString,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .px_2()
+            .py_1()
+            .child(chamfer_surface(
+                Some(rgb(PANEL_ALT)),
+                Some((1.0, rgb(BORDER))),
+                4.0,
+            ))
+            .font_family(ui_font_family())
+            .text_size(px(10.0))
+            .text_color(rgb(TEXT))
+            .child(self.label.clone())
+    }
+}
+
+pub(crate) fn tooltip_builder(
+    text: impl Into<gpui::SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let label = text.into();
+    move |_window, cx| {
+        cx.new(|_| TooltipView {
+            label: label.clone(),
+        })
+        .into()
+    }
+}
+
 pub(crate) fn render_field_parts(value: &str, cursor: usize) -> (String, String) {
     let cursor = clamp_cursor(value, cursor);
     (value[..cursor].to_string(), value[cursor..].to_string())
