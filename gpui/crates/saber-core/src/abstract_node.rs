@@ -285,6 +285,46 @@ pub fn update_catalog_node_entry(
     ))
 }
 
+/// Rename a node entry key in catalog JSON text, preserving its metadata.
+pub fn rename_catalog_node_entry(
+    existing_text: &str,
+    old_name: &str,
+    new_name: &str,
+) -> Result<String, String> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err("Node name is required.".into());
+    }
+    if old_name == new_name {
+        return Ok(existing_text.to_string());
+    }
+    let parsed: Value = serde_json::from_str(existing_text)
+        .map_err(|error| format!("Existing catalog is not valid JSON: {error}"))?;
+    let Some(catalog) = parsed.as_object() else {
+        return Err("Existing catalog must be a JSON object.".into());
+    };
+    let Some(nodes) = catalog.get("nodes").and_then(Value::as_object) else {
+        return Err("Existing catalog.nodes must be an object.".into());
+    };
+    let Some(metadata) = nodes.get(old_name) else {
+        return Err(format!("Node '{old_name}' was not found in the catalog."));
+    };
+    if nodes.contains_key(new_name) {
+        return Err(format!(
+            "A node named '{new_name}' already exists in the catalog."
+        ));
+    }
+    let mut updated = catalog.clone();
+    let mut updated_nodes = nodes.clone();
+    updated_nodes.remove(old_name);
+    updated_nodes.insert(new_name.to_string(), metadata.clone());
+    updated.insert("nodes".into(), Value::Object(updated_nodes));
+    Ok(format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(updated)).unwrap_or_default()
+    ))
+}
+
 /// Set or clear the abstract tag on an existing catalog node entry.
 pub fn set_abstract_flag_in_metadata(existing_metadata: &Value, abstract_node: bool) -> Value {
     let mut metadata = existing_metadata.as_object().cloned().unwrap_or_default();
@@ -636,5 +676,24 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "scripts/placeholder.py");
         assert!(files[0].1.contains("return 99"));
+    }
+
+    #[test]
+    fn renames_catalog_node_entry_preserving_metadata_and_order() {
+        let original = r#"{
+  "nodes": {
+    "alpha": { "kind": "graph", "graph": "alpha.excalidraw" },
+    "beta": { "kind": "script", "language": "python" }
+  }
+}"#;
+        let renamed = rename_catalog_node_entry(original, "alpha", "gamma").unwrap();
+        let parsed: Value = serde_json::from_str(&renamed).unwrap();
+        let nodes = parsed["nodes"].as_object().unwrap();
+        assert!(!nodes.contains_key("alpha"));
+        assert_eq!(nodes["gamma"]["graph"], "alpha.excalidraw");
+        assert_eq!(nodes["beta"]["language"], "python");
+        assert!(rename_catalog_node_entry(original, "alpha", "beta").is_err());
+        assert!(rename_catalog_node_entry(original, "missing", "gamma").is_err());
+        assert!(rename_catalog_node_entry(original, "alpha", "  ").is_err());
     }
 }

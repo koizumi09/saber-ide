@@ -61,6 +61,12 @@ impl SaberApp {
     }
 
     pub(crate) fn finish_inline_edits(&mut self, cx: &mut Context<Self>) {
+        let had_title = self
+            .active_graph()
+            .is_some_and(|graph| graph.node_title_edit.is_some());
+        if had_title {
+            self.finish_node_title_edit(true, cx);
+        }
         let had_comment = self
             .active_graph()
             .is_some_and(|graph| graph.editing_comment.is_some());
@@ -68,6 +74,168 @@ impl SaberApp {
             self.finish_comment_edit(cx);
         }
         self.finish_property_edit();
+    }
+
+    pub(crate) fn begin_node_title_edit(
+        &mut self,
+        node_id: &str,
+        select_all: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self
+            .active_graph()
+            .and_then(|graph| graph.graph.node(node_id))
+            .map(|node| node.title.clone())
+        else {
+            return;
+        };
+        if let Some(graph) = self.active_graph_mut() {
+            graph.select_only_node(node_id);
+            graph.node_title_edit = Some(NodeTitleEdit {
+                node_id: node_id.to_string(),
+                field: TextField::new(title.clone()),
+                original_name: title,
+                replace_on_type: select_all,
+            });
+        }
+        self.status = "Renaming node · Enter to finish, Esc to cancel".into();
+        cx.notify();
+    }
+
+    pub(crate) fn finish_node_title_edit(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let Some(edit) = self
+            .active_graph_mut()
+            .and_then(|graph| graph.node_title_edit.take())
+        else {
+            return;
+        };
+        if !commit {
+            self.status = "Cancelled node rename".into();
+            cx.notify();
+            return;
+        }
+        let new_name = edit.field.value.trim().to_string();
+        if new_name == edit.original_name {
+            self.status = "Finished editing node name".into();
+            cx.notify();
+            return;
+        }
+        match self.rename_graph_node_definition(&edit.node_id, &new_name) {
+            Ok(()) => {
+                self.status = format!("Renamed node '{}' to '{new_name}'", edit.original_name);
+            }
+            Err(error) => {
+                if let Some(graph) = self.active_graph_mut() {
+                    graph.node_title_edit = Some(edit);
+                }
+                self.status = format!("Rename failed: {error}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn rename_graph_node_definition(
+        &mut self,
+        node_id: &str,
+        new_name: &str,
+    ) -> Result<(), String> {
+        if new_name.is_empty() {
+            return Err("Node name is required".into());
+        }
+        let root = self
+            .project_root()
+            .ok_or_else(|| "No project open".to_string())?;
+        let project_model = self
+            .project
+            .as_ref()
+            .ok_or_else(|| "No project open".to_string())?
+            .model
+            .clone();
+        let node = self
+            .active_graph()
+            .and_then(|graph| graph.graph.node(node_id))
+            .cloned()
+            .ok_or_else(|| "Node no longer exists".to_string())?;
+        let definition = node
+            .definition
+            .ok_or_else(|| "Only project-defined nodes can be renamed".to_string())?;
+        if definition.kind != NodeKind::Graph {
+            return Err("Only graph nodes can be renamed inline".into());
+        }
+        if project_model
+            .builtins
+            .iter()
+            .any(|builtin| builtin.name == new_name)
+            || project_model
+                .nodes
+                .iter()
+                .any(|candidate| candidate.name == new_name && candidate.name != definition.name)
+        {
+            return Err(format!("A node named '{new_name}' already exists"));
+        }
+        let catalog_path = definition
+            .catalog_path
+            .clone()
+            .unwrap_or_else(|| catalog_path_for_directory(&definition.directory));
+        let catalog_text = read_text_file(&root, &catalog_path)?;
+        let updated = saber_core::abstract_node::rename_catalog_node_entry(
+            &catalog_text,
+            &definition.name,
+            new_name,
+        )?;
+        write_text_file(&root, &catalog_path, &updated)?;
+        if let Err(error) = self.reload_project_model_only() {
+            let _ = write_text_file(&root, &catalog_path, &catalog_text);
+            let _ = self.reload_project_model_only();
+            return Err(format!("Could not rescan project after rename: {error}"));
+        }
+        let old_definition_name = definition.name.clone();
+        for tab in &mut self.tabs {
+            if let TabBody::Graph(root_state) = &mut tab.body {
+                Self::rename_graph_nodes_in_state(
+                    root_state,
+                    &old_definition_name,
+                    &catalog_path,
+                    new_name,
+                );
+            }
+        }
+        self.refresh_open_graph_definitions();
+        Ok(())
+    }
+
+    fn rename_graph_nodes_in_state(
+        state: &mut GraphState,
+        old_name: &str,
+        catalog_path: &str,
+        new_name: &str,
+    ) -> bool {
+        let mut changed = false;
+        for node in &mut state.graph.nodes {
+            if node.title != old_name {
+                continue;
+            }
+            let matches_definition = node.definition.as_ref().is_some_and(|definition| {
+                definition.kind == NodeKind::Graph
+                    && definition.name == old_name
+                    && definition
+                        .catalog_path
+                        .as_deref()
+                        .is_some_and(|path| path == catalog_path)
+            });
+            if matches_definition {
+                node.title = new_name.to_string();
+                changed = true;
+            }
+        }
+        for overlay in &mut state.overlays {
+            changed |= Self::rename_graph_nodes_in_state(overlay, old_name, catalog_path, new_name);
+        }
+        if changed {
+            state.history.checkpoint(state.graph.clone(), None);
+            state.dirty = state.history.is_dirty();
+        }
+        changed
     }
 
     pub(crate) fn begin_comment_edit(&mut self, comment_id: &str, cx: &mut Context<Self>) {

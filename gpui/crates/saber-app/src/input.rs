@@ -7,6 +7,51 @@ impl SaberApp {
         let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
         let alt = keystroke.modifiers.alt;
 
+        let editing_title = self
+            .active_graph()
+            .is_some_and(|graph| graph.node_title_edit.is_some());
+        if editing_title {
+            if key == "escape" {
+                self.finish_node_title_edit(false, cx);
+                return true;
+            }
+            if key == "enter" || key == "tab" {
+                self.finish_node_title_edit(true, cx);
+                return true;
+            }
+            let printable = keystroke
+                .key_char
+                .as_deref()
+                .is_some_and(|text| !text.is_empty())
+                && !ctrl
+                && !alt;
+            let navigation = matches!(
+                key.as_str(),
+                "backspace" | "delete" | "left" | "right" | "home" | "end"
+            );
+            if let Some(graph) = self.active_graph_mut()
+                && let Some(edit) = graph.node_title_edit.as_mut()
+            {
+                if edit.replace_on_type && (printable || navigation) {
+                    edit.field = TextField::new("");
+                    edit.replace_on_type = false;
+                    if printable && let Some(text) = keystroke.key_char.as_deref() {
+                        edit.field.insert(text);
+                    }
+                } else if printable || navigation {
+                    apply_text_field_key(
+                        &mut edit.field,
+                        &key,
+                        keystroke.key_char.as_deref(),
+                        ctrl,
+                        alt,
+                    );
+                }
+            }
+            cx.notify();
+            return true;
+        }
+
         let editing_comment = self
             .active_graph()
             .is_some_and(|graph| graph.editing_comment.is_some());
@@ -734,9 +779,11 @@ impl SaberApp {
         let editing_text = self
             .active_tab()
             .is_some_and(|tab| matches!(tab.body, TabBody::Text(_)));
-        let editing_inline = self
-            .active_graph()
-            .is_some_and(|graph| graph.editing_comment.is_some() || graph.property_edit.is_some());
+        let editing_inline = self.active_graph().is_some_and(|graph| {
+            graph.editing_comment.is_some()
+                || graph.node_title_edit.is_some()
+                || graph.property_edit.is_some()
+        });
         if !editing_text && !editing_inline && self.project.is_some() {
             if self.binding_matches("newGraph", event, false) {
                 self.open_new_graph_modal(window, cx);
@@ -751,7 +798,9 @@ impl SaberApp {
         }
         if !editing_text && self.active_graph().is_some() {
             if self.active_graph().is_some_and(|graph| {
-                graph.editing_comment.is_some() || graph.property_edit.is_some()
+                graph.editing_comment.is_some()
+                    || graph.node_title_edit.is_some()
+                    || graph.property_edit.is_some()
             }) {
                 self.handle_inline_edit_key(event, cx);
                 cx.stop_propagation();

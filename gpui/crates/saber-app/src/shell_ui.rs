@@ -1051,7 +1051,7 @@ impl SaberApp {
                             cx.notify();
                             return;
                         };
-                        app.insert_definition_at(definition_for_click.clone(), world, cx);
+                        let _ = app.insert_definition_at(definition_for_click.clone(), world, cx);
                     }))
                     .into_any_element(),
             );

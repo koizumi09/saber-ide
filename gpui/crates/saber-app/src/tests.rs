@@ -74,7 +74,7 @@ async fn canvas_palette_inserts_nodes_and_supports_undo_redo_delete(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn palette_create_new_node_scaffolds_and_inserts_at_cursor(cx: &mut TestAppContext) {
+async fn palette_create_new_node_quick_adds_abstract_graph_at_cursor(cx: &mut TestAppContext) {
     let temp_root = temp_fixture("palette-create-node");
     let root = temp_root.to_string_lossy().to_string();
     let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
@@ -87,7 +87,8 @@ async fn palette_create_new_node_scaffolds_and_inserts_at_cursor(cx: &mut TestAp
 
     let initial_nodes = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
 
-    // A query with no matching definitions leaves only the create option.
+    // A query with no matching definitions leaves only the create option, and
+    // selecting it immediately scaffolds and inserts an abstract graph node.
     cx.simulate_keystrokes("a");
     let world = app.read_with(cx, |app, _| match &app.modal {
         Some(Modal::NodeSearch {
@@ -99,55 +100,82 @@ async fn palette_create_new_node_scaffolds_and_inserts_at_cursor(cx: &mut TestAp
     });
     cx.simulate_input("zzzz");
     cx.simulate_keystrokes("enter");
-    app.read_with(cx, |app, _| match &app.modal {
-        Some(Modal::NewNode(state)) => {
-            assert_eq!(state.directory, "");
-            assert_eq!(state.insert_world, Some(world));
-        }
-        _ => panic!("expected create node modal"),
-    });
-    app.update(cx, |app, _cx| {
-        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-            state.agent_enabled = false;
-        }
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("reference.excalidraw")
+        );
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), initial_nodes + 1);
+        let selected = graph.selected_node.clone().expect("inserted node selected");
+        let node = graph.graph.node(&selected).unwrap();
+        assert_eq!(node.title, "node_1");
+        assert_eq!(node.x, snap_to_grid(world.x - node.width / 2.0, GRID_SIZE));
+        assert_eq!(node.y, snap_to_grid(world.y - node.height / 2.0, GRID_SIZE));
+        let definition = node.definition.as_ref().expect("definition");
+        assert!(definition.abstract_node);
+        assert_eq!(definition.kind, NodeKind::Graph);
+        assert_eq!(definition.graph.as_deref(), Some("node_1.excalidraw"));
+        let edit = graph
+            .node_title_edit
+            .as_ref()
+            .expect("inline node rename active");
+        assert_eq!(edit.node_id, selected);
+        assert_eq!(edit.field.value, "node_1");
+        assert!(edit.replace_on_type);
+
+        let root_path = std::path::Path::new(&root);
+        assert!(root_path.join("node_1.excalidraw").is_file());
+        assert!(root_path.join("node_1.vars").is_file());
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert_eq!(parsed["nodes"]["node_1"]["abstract"], true);
+        assert_eq!(parsed["nodes"]["node_1"]["kind"], "graph");
+        assert_eq!(parsed["nodes"]["node_1"]["graph"], "node_1.excalidraw");
     });
 
-    cx.simulate_input("palette_node");
+    // Typing replaces the generated placeholder name, and Enter commits the
+    // rename in the catalog while keeping the existing graph files.
+    cx.simulate_input("fetch_data");
     cx.simulate_keystrokes("enter");
     app.read_with(cx, |app, _| {
         assert!(app.modal.is_none());
+        let graph = app.active_graph().unwrap();
+        assert!(graph.node_title_edit.is_none());
+        let selected = graph.selected_node.clone().expect("renamed node selected");
+        let node = graph.graph.node(&selected).unwrap();
+        assert_eq!(node.title, "fetch_data");
+        let definition = node.definition.as_ref().expect("definition");
+        assert_eq!(definition.name, "fetch_data");
+        assert_eq!(definition.graph.as_deref(), Some("node_1.excalidraw"));
+        let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert!(parsed["nodes"].get("node_1").is_none());
+        assert_eq!(parsed["nodes"]["fetch_data"]["abstract"], true);
+        assert_eq!(parsed["nodes"]["fetch_data"]["graph"], "node_1.excalidraw");
         assert!(
             std::path::Path::new(&root)
-                .join("palette_node.py")
+                .join("node_1.excalidraw")
                 .is_file()
         );
-        assert_eq!(
-            app.active_tab().map(|tab| tab.path.as_str()),
-            Some("palette_node.py")
-        );
-        let graph_tab = app
-            .tabs
-            .iter()
-            .find(|tab| tab.path == "reference.excalidraw")
-            .expect("graph tab");
-        let TabBody::Graph(graph) = &graph_tab.body else {
-            panic!("expected graph tab");
-        };
-        assert_eq!(graph.graph.nodes.len(), initial_nodes + 1);
-        let inserted = graph
-            .graph
-            .nodes
-            .iter()
-            .find(|node| node.title == "palette_node")
-            .expect("inserted node");
-        assert_eq!(
-            inserted.x,
-            snap_to_grid(world.x - inserted.width / 2.0, GRID_SIZE)
-        );
-        assert_eq!(
-            inserted.y,
-            snap_to_grid(world.y - inserted.height / 2.0, GRID_SIZE)
-        );
+    });
+
+    // Escape cancels an inline rename without touching the catalog.
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("zzzz");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("cancelled");
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.active_graph().unwrap().node_title_edit.is_none());
+        let graph = app.active_graph().unwrap();
+        let selected = graph.selected_node.clone().expect("selected");
+        assert_eq!(graph.graph.node(&selected).unwrap().title, "node_2");
+        let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert!(parsed["nodes"].get("cancelled").is_none());
+        assert_eq!(parsed["nodes"]["node_2"]["abstract"], true);
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }
@@ -1208,7 +1236,7 @@ async fn nodes_panel_search_filters_custom_nodes_and_inserts(cx: &mut TestAppCon
             .unwrap()
     });
     app.update(cx, |app, cx| {
-        app.insert_definition_at(definition, Vec2::new(300.0, 200.0), cx);
+        let _ = app.insert_definition_at(definition, Vec2::new(300.0, 200.0), cx);
     });
     app.read_with(cx, |app, _| {
         assert_eq!(app.active_graph().unwrap().graph.nodes.len(), before + 1);
@@ -1673,7 +1701,7 @@ async fn abstract_node_creation_contract_editing_toggle_and_stub_regeneration(
             .find(|node| node.name == "placeholder")
             .unwrap()
             .clone();
-        app.insert_definition_at(definition, Vec2::new(420.0, 260.0), cx);
+        let _ = app.insert_definition_at(definition, Vec2::new(420.0, 260.0), cx);
     });
     app.read_with(cx, |app, _| {
         assert!(app.active_graph().unwrap().selected_node.is_some());

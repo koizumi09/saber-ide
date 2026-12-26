@@ -326,15 +326,46 @@ impl SaberApp {
 
         let node_id = node.id.clone();
         let node_id_right = node.id.clone();
-        let header = div()
-            .flex_1()
-            .min_w_0()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_size(px(title_size))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(TEXT))
-            .child(node.title.clone());
+        let title_edit = graph
+            .node_title_edit
+            .as_ref()
+            .filter(|edit| edit.node_id == node.id);
+        let header = if let Some(edit) = title_edit {
+            let (before, after) = render_field_parts(&edit.field.value, edit.field.cursor);
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .relative()
+                .flex()
+                .items_center()
+                .px_1()
+                .child(chamfer_surface(
+                    Some(rgb(CANVAS)),
+                    Some((1.0, rgb(ACCENT))),
+                    3.0,
+                ))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_size(px(title_size))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(if edit.replace_on_type { ACCENT } else { TEXT }))
+                        .child(format!("{before}▌{after}")),
+                )
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(title_size))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child(node.title.clone())
+        };
 
         div()
             .absolute()

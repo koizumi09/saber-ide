@@ -29,6 +29,7 @@ impl SaberApp {
             if let Some(graph) = self.active_graph_mut() {
                 graph.graph = snapshot;
                 graph.editing_comment = None;
+                graph.node_title_edit = None;
                 graph.property_edit = None;
                 graph.sync_selection();
                 graph.dirty = graph.history.is_dirty();
@@ -52,6 +53,7 @@ impl SaberApp {
             if let Some(graph) = self.active_graph_mut() {
                 graph.graph = snapshot;
                 graph.editing_comment = None;
+                graph.node_title_edit = None;
                 graph.property_edit = None;
                 graph.sync_selection();
                 graph.dirty = graph.history.is_dirty();
@@ -72,12 +74,10 @@ impl SaberApp {
         definition: NodeDefinition,
         world: Vec2,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<String> {
         let snap = self.config.snap_to_grid;
         let inserted_id = {
-            let Some(graph) = self.active_graph_mut() else {
-                return;
-            };
+            let graph = self.active_graph_mut()?;
             let mut node = create_node_at(&definition, world.x, world.y, |prefix| {
                 new_entity_id(&graph.graph, prefix)
             });
@@ -96,6 +96,7 @@ impl SaberApp {
             self.status = format!("Inserted {}", definition.name);
         }
         cx.notify();
+        inserted_id
     }
 
     pub(crate) fn delete_selection(&mut self, cx: &mut Context<Self>) {
@@ -955,13 +956,10 @@ impl SaberApp {
             SearchMode::Insert => {
                 let definitions = self.palette_definitions(&query.value);
                 if selected >= definitions.len() {
-                    let directory = self
-                        .active_graph()
-                        .map(|graph| parent_directory(&graph.path))
-                        .unwrap_or_default();
-                    self.open_new_script_modal_in(directory, Some(world), window, cx);
+                    self.quick_add_abstract_graph_node(world, cx);
+                    window.focus(&self.focus_handle, cx);
                 } else if let Some(definition) = definitions.get(selected).cloned() {
-                    self.insert_definition_at(definition, world, cx);
+                    let _ = self.insert_definition_at(definition, world, cx);
                 } else {
                     self.modal = Some(Modal::NodeSearch {
                         mode,
@@ -1022,13 +1020,10 @@ impl SaberApp {
             SearchMode::Insert => {
                 let definitions = self.palette_definitions(&query);
                 if ix >= definitions.len() {
-                    let directory = self
-                        .active_graph()
-                        .map(|graph| parent_directory(&graph.path))
-                        .unwrap_or_default();
-                    self.open_new_script_modal_in(directory, Some(world), window, cx);
+                    self.quick_add_abstract_graph_node(world, cx);
+                    window.focus(&self.focus_handle, cx);
                 } else if let Some(definition) = definitions.get(ix).cloned() {
-                    self.insert_definition_at(definition, world, cx);
+                    let _ = self.insert_definition_at(definition, world, cx);
                 }
             }
             SearchMode::Select => {

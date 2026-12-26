@@ -544,7 +544,105 @@ fn write_new_node_scaffold_files(
     Ok(())
 }
 
+fn next_quick_graph_node_name(project: &ProjectModel, directory: &str) -> String {
+    for suffix in 1u32.. {
+        let candidate = format!("node_{suffix}");
+        let graph_path = if directory.is_empty() {
+            format!("{candidate}.excalidraw")
+        } else {
+            format!("{directory}/{candidate}.excalidraw")
+        };
+        if project.nodes.iter().any(|node| node.name == candidate)
+            || project.builtins.iter().any(|node| node.name == candidate)
+            || project
+                .entries
+                .iter()
+                .any(|entry| entry.relative_path == graph_path)
+        {
+            continue;
+        }
+        return candidate;
+    }
+    unreachable!("unbounded node name search")
+}
+
 impl SaberApp {
+    pub(crate) fn quick_add_abstract_graph_node(&mut self, world: Vec2, cx: &mut Context<Self>) {
+        self.modal = None;
+        let Some(project_model) = self.project.as_ref().map(|project| project.model.clone()) else {
+            self.status = "Open a project before adding a node".into();
+            cx.notify();
+            return;
+        };
+        let Some(directory) = self
+            .active_graph()
+            .map(|graph| parent_directory(&graph.path))
+        else {
+            self.status = "Open a graph before adding a node".into();
+            cx.notify();
+            return;
+        };
+        let root = project_model.root.clone();
+        let name = next_quick_graph_node_name(&project_model, &directory);
+        let mut state = NewNodeState::new(directory.clone(), Some(world));
+        state.set_language(NewNodeLanguage::Graph);
+        state.is_abstract = true;
+        state.agent_enabled = false;
+        state.name = TextField::new(&name);
+        state.script_touched = false;
+        state.sync_script_from_name();
+        let errors = state.validation_errors(&project_model);
+        if !errors.is_empty() {
+            self.status = format!("Could not add abstract node: {}", errors.join("; "));
+            cx.notify();
+            return;
+        }
+        let graph_input = state.graph_node_input();
+        let graph_file = state.script_file.value.clone();
+        let catalog_path = catalog_path_for_directory(&directory);
+        let existing_catalog = read_text_file(&root, &catalog_path).ok();
+        let result = prepare_new_graph_node(
+            &project_model,
+            &directory,
+            &graph_file,
+            &graph_input,
+            existing_catalog.as_deref(),
+        )
+        .and_then(|prepared| {
+            write_new_graph_node_files(&root, &prepared, existing_catalog.as_deref())?;
+            Ok(prepared)
+        });
+        match result {
+            Ok(prepared) => {
+                let _ = self.reload_project_model_only();
+                let definition = self.project.as_ref().and_then(|project| {
+                    project
+                        .model
+                        .nodes
+                        .iter()
+                        .find(|node| node.name == prepared.node_name)
+                        .cloned()
+                });
+                let Some(definition) = definition else {
+                    self.status = format!(
+                        "Created {}, but could not resolve its definition",
+                        graph_file
+                    );
+                    cx.notify();
+                    return;
+                };
+                if let Some(node_id) = self.insert_definition_at(definition, world, cx) {
+                    self.begin_node_title_edit(&node_id, true, cx);
+                }
+                self.status = format!("Added abstract graph node '{}'", prepared.node_name);
+            }
+            Err(error) => {
+                self.status = format!("Could not add abstract node: {error}");
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_new_node_modal_in(
         &mut self,
         directory: String,
@@ -584,7 +682,7 @@ impl SaberApp {
             })
             .cloned();
         if let Some(definition) = definition {
-            self.insert_definition_at(definition, world, cx);
+            let _ = self.insert_definition_at(definition, world, cx);
             true
         } else {
             false

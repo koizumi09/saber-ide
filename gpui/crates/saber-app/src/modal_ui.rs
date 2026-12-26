@@ -2672,7 +2672,7 @@ impl SaberApp {
                                         div()
                                             .text_size(px(9.5))
                                             .text_color(rgb(MUTED))
-                                            .child("scaffold"),
+                                            .child("abstract graph"),
                                     )
                                     .into_any_element(),
                             );

@@ -78,7 +78,7 @@ use saber_core::keybindings::{
     normalize_binding, validate_binding,
 };
 use saber_core::model::{
-    FileEntry, FileKind, NodeDefinition, NodeTestSuite, ProjectModel, Severity, TestCase,
+    FileEntry, FileKind, NodeDefinition, NodeKind, NodeTestSuite, ProjectModel, Severity, TestCase,
     WorkspaceFiles,
 };
 use saber_core::navigation::{DirectionKey, find_directional_node};
@@ -152,6 +152,14 @@ const OK: u32 = 0x7ec699;
 struct CommentEdit {
     id: String,
     field: TextField,
+}
+
+#[derive(Clone, Debug)]
+struct NodeTitleEdit {
+    node_id: String,
+    field: TextField,
+    original_name: String,
+    replace_on_type: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,6 +267,7 @@ struct GraphState {
     selected_wire: Option<String>,
     selected_comment: Option<String>,
     editing_comment: Option<CommentEdit>,
+    node_title_edit: Option<NodeTitleEdit>,
     property_edit: Option<PropertyEdit>,
     history: SnapshotHistory<CanvasGraph>,
     pointer_world: Vec2,
@@ -345,6 +354,13 @@ impl GraphState {
             .is_some_and(|edit| !self.graph.nodes.iter().any(|node| node.id == edit.node_id))
         {
             self.property_edit = None;
+        }
+        if self
+            .node_title_edit
+            .as_ref()
+            .is_some_and(|edit| !self.graph.nodes.iter().any(|node| node.id == edit.node_id))
+        {
+            self.node_title_edit = None;
         }
     }
 
@@ -1136,6 +1152,7 @@ fn build_graph_state_from_raw(
         selected_wire: None,
         selected_comment: None,
         editing_comment: None,
+        node_title_edit: None,
         property_edit: None,
         history,
         pointer_world: Vec2::new(420.0, 260.0),
