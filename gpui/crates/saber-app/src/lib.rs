@@ -6,6 +6,8 @@ mod commands;
 mod edit_actions;
 mod fonts;
 mod graph_actions;
+mod graph_node_modal;
+pub(crate) use graph_node_modal::{UseGraphNodeFocus, UseGraphNodeState};
 mod icons;
 mod input;
 mod inspector_ui;
@@ -59,8 +61,12 @@ use saber_core::edge_path::{
 };
 use saber_core::excalidraw::{import_excalidraw_graph, serialize_canvas_graph};
 use saber_core::graph_file::{
-    CreateGraphInput, prepare_new_graph, prepare_new_text_file, renamed_relative_path,
-    validate_new_graph_input, validate_new_text_file, validate_rename_file,
+    CreateGraphInput, default_graph_file_name, prepare_new_graph, prepare_new_text_file,
+    renamed_relative_path, validate_new_graph_input, validate_new_text_file, validate_rename_file,
+};
+use saber_core::graph_node::{
+    GraphNodeInput, GraphNodeMode, graph_node_for_path, prepare_new_graph_node,
+    validate_graph_node_input, validate_new_graph_node_input,
 };
 use saber_core::graph_signals::parse_graph_signals_detailed;
 use saber_core::graph_vars::parse_graph_vars_detailed;
@@ -83,7 +89,7 @@ use saber_core::node_edit::{
 use saber_core::order::default_node_order;
 use saber_core::scaffold::{
     CreateBaseNodeInput, PinInput, PreparedNodeScaffold, catalog_path_for_directory,
-    default_language_version, default_script_file_name, prepare_base_node, script_extension,
+    default_language_version, default_script_file_name, prepare_base_node,
     validate_base_node_input,
 };
 use saber_core::tests_file::{tests_path_for_catalog, update_tests_json};
@@ -510,6 +516,7 @@ enum Modal {
         error: Option<String>,
     },
     NewNode(NewNodeState),
+    UseGraphNode(UseGraphNodeState),
     NewVariable(NewVariableState),
     RenameFile {
         path: String,

@@ -404,6 +404,489 @@ impl SaberApp {
         .into_any_element()
     }
 
+    fn use_graph_node_text_field(
+        &self,
+        id: String,
+        field: &TextField,
+        focused: bool,
+        placeholder: &'static str,
+        target: UseGraphNodeFocus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        input_box(id, &field.value, field.cursor, focused, placeholder)
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut() {
+                    state.focus = target;
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn render_use_graph_node_modal(
+        &self,
+        state: &UseGraphNodeState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let graph_path = state.graph_path.clone();
+        let catalog_path = catalog_path_for_directory(&parent_directory(&graph_path));
+        let model = self.project.as_ref().map(|project| project.model.clone());
+        let live_errors = model
+            .as_ref()
+            .map(|model| validate_graph_node_input(model, &graph_path, &state.contract()))
+            .unwrap_or_default();
+        let active = state.focus;
+        let control_mode = state.mode == GraphNodeMode::Control;
+
+        if let Some(load_error) = state.load_error.clone() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child("Use Graph as Node"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_family("monospace")
+                        .text_color(rgb(MUTED))
+                        .child(graph_path),
+                )
+                .child(
+                    div()
+                        .p_2()
+                        .relative()
+                        .child(chamfer_surface(
+                            Some(rgb(0x2a1a1f)),
+                            Some((1.0, rgb(ERROR))),
+                            4.0,
+                        ))
+                        .text_size(px(10.5))
+                        .text_color(rgb(ERROR))
+                        .child(format!("Could not read graph: {load_error}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(self.new_node_action_button(
+                            "use-graph-node-close",
+                            "Close",
+                            true,
+                            true,
+                            cx,
+                            |app, window, cx| {
+                                app.modal = None;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            },
+                        )),
+                )
+                .into_any_element();
+        }
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Use Graph as Node"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_family("monospace")
+                    .text_color(rgb(MUTED))
+                    .child(graph_path.clone()),
+            );
+        let name_field = self.use_graph_node_text_field(
+            "use-graph-node-name".into(),
+            &state.name,
+            active == UseGraphNodeFocus::Name,
+            "my_graph_node",
+            UseGraphNodeFocus::Name,
+            cx,
+        );
+        body = body.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Node name"),
+                        )
+                        .child(name_field),
+                )
+                .child(
+                    div()
+                        .w(px(190.0))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Catalog entry"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_family("monospace")
+                                .text_color(rgb(0xc4ccda))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(catalog_path),
+                        ),
+                ),
+        );
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child("Mode"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.small_button(
+                            "use-graph-node-mode-pure".into(),
+                            "Pure (exec 0/0)".into(),
+                            state.mode == GraphNodeMode::Pure,
+                            cx,
+                            |app, _window, cx| {
+                                if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut() {
+                                    state.set_mode(GraphNodeMode::Pure);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(self.small_button(
+                            "use-graph-node-mode-control".into(),
+                            "Control (exec 1/1)".into(),
+                            state.mode == GraphNodeMode::Control,
+                            cx,
+                            |app, _window, cx| {
+                                if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut() {
+                                    state.set_mode(GraphNodeMode::Control);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .child(if control_mode {
+                            "Control graph nodes have one exec input and one exec output."
+                        } else {
+                            "Pure graph nodes require at least one output and cannot have error pins."
+                        }),
+                ),
+        );
+        if !state.warnings.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(0x2d2418)),
+                        Some((1.0, rgb(WARNING))),
+                        4.0,
+                    ))
+                    .children(state.warnings.iter().map(|warning| {
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(WARNING))
+                            .child(warning.clone())
+                            .into_any_element()
+                    })),
+            );
+        }
+        for (label, outputs) in [
+            ("Inputs (from start node)", false),
+            ("Outputs (from return node)", true),
+        ] {
+            let pins = if outputs {
+                &state.outputs
+            } else {
+                &state.inputs
+            };
+            let mut section = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            );
+            for (index, pin) in pins.iter().enumerate() {
+                let name_target = if outputs {
+                    UseGraphNodeFocus::OutputName(index)
+                } else {
+                    UseGraphNodeFocus::InputName(index)
+                };
+                let type_target = if outputs {
+                    UseGraphNodeFocus::OutputType(index)
+                } else {
+                    UseGraphNodeFocus::InputType(index)
+                };
+                let name_input = self.use_graph_node_text_field(
+                    format!(
+                        "use-graph-node-{}-name-{index}",
+                        if outputs { "output" } else { "input" }
+                    ),
+                    &pin.name,
+                    active == name_target,
+                    "name",
+                    name_target,
+                    cx,
+                );
+                let type_input = self.use_graph_node_text_field(
+                    format!(
+                        "use-graph-node-{}-type-{index}",
+                        if outputs { "output" } else { "input" }
+                    ),
+                    &pin.data_type,
+                    active == type_target,
+                    "int",
+                    type_target,
+                    cx,
+                );
+                section = section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(name_input))
+                        .child(div().w(px(190.0)).child(type_input))
+                        .child(self.small_button(
+                            format!(
+                                "use-graph-node-remove-{}-{index}",
+                                if outputs { "output" } else { "input" }
+                            ),
+                            "×".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut() {
+                                    state.remove_pin(outputs, index);
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                );
+            }
+            section = section.child(self.small_button(
+                if outputs {
+                    "use-graph-node-add-output".into()
+                } else {
+                    "use-graph-node-add-input".into()
+                },
+                if outputs {
+                    "+ Add output".into()
+                } else {
+                    "+ Add input".into()
+                },
+                false,
+                cx,
+                move |app, _window, cx| {
+                    if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut() {
+                        state.add_pin(outputs);
+                        cx.notify();
+                    }
+                },
+            ));
+            body = body.child(section);
+        }
+        let mut error_section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("Error pins"),
+            )
+            .child(self.new_node_checkbox(
+                "use-graph-node-error-enabled".into(),
+                "Add error exec + data output pins",
+                state.error_enabled && control_mode,
+                control_mode,
+                cx,
+                |app, _cx| {
+                    if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut()
+                        && state.mode == GraphNodeMode::Control
+                    {
+                        state.error_enabled = !state.error_enabled;
+                    }
+                },
+            ));
+        if !control_mode {
+            error_section = error_section.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Error pins are only available for control graph nodes."),
+            );
+        }
+        if state.error_enabled && control_mode {
+            let error_name = self.use_graph_node_text_field(
+                "use-graph-node-error-name".into(),
+                &state.error_name,
+                active == UseGraphNodeFocus::ErrorName,
+                "error",
+                UseGraphNodeFocus::ErrorName,
+                cx,
+            );
+            let error_type = self.use_graph_node_text_field(
+                "use-graph-node-error-type".into(),
+                &state.error_type,
+                active == UseGraphNodeFocus::ErrorType,
+                "string",
+                UseGraphNodeFocus::ErrorType,
+                cx,
+            );
+            error_section = error_section.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Error name"),
+                            )
+                            .child(error_name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Error type"),
+                            )
+                            .child(error_type),
+                    ),
+            );
+        }
+        body = body.child(error_section);
+        if !live_errors.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(0x2a1a1f)),
+                        Some((1.0, rgb(ERROR))),
+                        4.0,
+                    ))
+                    .children(live_errors.iter().map(|error| {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(ERROR))
+                            .child(error.clone())
+                            .into_any_element()
+                    })),
+            );
+        }
+        if let Some(error) = state.error.clone() {
+            body = body.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(ERROR))
+                    .child(error),
+            );
+        }
+        let can_submit = live_errors.is_empty() && !state.name.value.trim().is_empty();
+        let cancel = self.new_node_action_button(
+            "use-graph-node-cancel",
+            "Cancel",
+            false,
+            true,
+            cx,
+            |app, window, cx| {
+                app.modal = None;
+                window.focus(&app.focus_handle, cx);
+                cx.notify();
+            },
+        );
+        let submit = self.new_node_action_button(
+            "use-graph-node-submit",
+            "Use Graph as Node",
+            true,
+            can_submit,
+            cx,
+            |app, window, cx| {
+                app.submit_use_graph_node_modal(window, cx);
+            },
+        );
+        let scroll = div()
+            .id("use-graph-node-modal-scroll")
+            .max_h(px(560.0))
+            .overflow_y_scroll()
+            .pr_1()
+            .child(body);
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(scroll)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(cancel)
+                    .child(submit),
+            )
+            .into_any_element()
+    }
+
     fn render_new_variable_modal(
         &self,
         state: &NewVariableState,
@@ -1121,9 +1604,9 @@ impl SaberApp {
                             } else {
                                 state.directory.clone()
                             }),
-                    )
-                    .child(
-                        div()
+                    );
+                if state.language != NewNodeLanguage::Graph {
+                    body = body.child(div()
                             .id("new-node-agent-toggle")
                             .flex()
                             .items_start()
@@ -1179,8 +1662,8 @@ impl SaberApp {
                                                 "OpenCode implements the script and tests for the contract below."
                                             }),
                                     ),
-                            ),
-                    );
+                            ));
+                }
 
                 // Identity row (Node name + language).
                 let name_field = self.new_node_text_field(
@@ -1191,43 +1674,107 @@ impl SaberApp {
                     NewNodeFocus::Name,
                     cx,
                 );
-                let language_buttons = div()
+                let language_open = state.language_picker_open;
+                let language_combo = div()
+                    .id("new-node-language-combo")
+                    .min_w(px(126.0))
+                    .px_2()
+                    .py_1()
+                    .relative()
                     .flex()
-                    .gap_1()
-                    .child(self.small_button(
-                        "new-node-language-python".into(),
-                        "Python".into(),
-                        state.language == NewNodeLanguage::Python,
-                        cx,
-                        |app, _window, cx| {
-                            if app.new_node_submitting {
-                                return;
-                            }
-                            if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                state.set_language(NewNodeLanguage::Python);
-                                state.error = None;
-                            }
-                            app.spawn_new_node_version_detection(NewNodeLanguage::Python, cx);
-                            cx.notify();
-                        },
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(chamfer_surface(
+                        Some(rgb(CANVAS)),
+                        Some((1.0, rgb(if language_open { ACCENT } else { BORDER }))),
+                        4.0,
                     ))
-                    .child(self.small_button(
-                        "new-node-language-rust".into(),
-                        "Rust".into(),
-                        state.language == NewNodeLanguage::Rust,
-                        cx,
-                        |app, _window, cx| {
-                            if app.new_node_submitting {
-                                return;
-                            }
-                            if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                state.set_language(NewNodeLanguage::Rust);
-                                state.error = None;
-                            }
-                            app.spawn_new_node_version_detection(NewNodeLanguage::Rust, cx);
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        if app.new_node_submitting {
+                            return;
+                        }
+                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
+                            state.language_picker_open = !state.language_picker_open;
                             cx.notify();
-                        },
-                    ));
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT))
+                            .child(state.language.label()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.0))
+                            .text_color(rgb(MUTED))
+                            .child(if language_open { "▴" } else { "▾" }),
+                    );
+                let mut language_section = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Language"),
+                    )
+                    .child(language_combo);
+                if language_open {
+                    let mut options: Vec<AnyElement> = Vec::new();
+                    for language in [
+                        NewNodeLanguage::Graph,
+                        NewNodeLanguage::Python,
+                        NewNodeLanguage::Rust,
+                    ] {
+                        let selected = state.language == language;
+                        options.push(
+                            div()
+                                .id(format!("new-node-language-option-{}", language.as_str()))
+                                .px_2()
+                                .py_1()
+                                .relative()
+                                .child(chamfer_surface(selected.then(|| rgb(0x263452)), None, 3.0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .text_color(rgb(if selected { TEXT } else { 0xc4ccda }))
+                                .child(language.label())
+                                .on_click(cx.listener(
+                                    move |app, _: &gpui::ClickEvent, _window, cx| {
+                                        if app.new_node_submitting {
+                                            return;
+                                        }
+                                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
+                                            state.set_language(language);
+                                        }
+                                        if language != NewNodeLanguage::Graph {
+                                            app.spawn_new_node_version_detection(language, cx);
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                    language_section = language_section.child(
+                        div()
+                            .w(px(126.0))
+                            .p_1()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(PANEL_ALT)),
+                                Some((1.0, rgb(BORDER))),
+                                4.0,
+                            ))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(options),
+                    );
+                }
                 body = body.child(
                     div()
                         .flex()
@@ -1247,22 +1794,10 @@ impl SaberApp {
                                 )
                                 .child(name_field),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(MUTED))
-                                        .child("Language"),
-                                )
-                                .child(language_buttons),
-                        ),
+                        .child(language_section),
                 );
 
-                if state.agent_enabled {
+                if state.language != NewNodeLanguage::Graph && state.agent_enabled {
                     let status_row = if connection_configured {
                         div()
                             .flex()
@@ -1438,10 +1973,10 @@ impl SaberApp {
                 }
 
                 if contract_visible {
-                    let script_placeholder = if state.language == NewNodeLanguage::Rust {
-                        "add_one.rs"
-                    } else {
-                        "add_one.py"
+                    let script_placeholder = match state.language {
+                        NewNodeLanguage::Graph => "add_one.excalidraw",
+                        NewNodeLanguage::Rust => "add_one.rs",
+                        NewNodeLanguage::Python => "add_one.py",
                     };
                     let script_field = self.new_node_text_field(
                         "new-node-script-file".into(),
@@ -1451,48 +1986,64 @@ impl SaberApp {
                         NewNodeFocus::ScriptFile,
                         cx,
                     );
-                    let version_field = self.new_node_text_field(
-                        "new-node-language-version".into(),
-                        &state.language_version,
-                        active == NewNodeFocus::LanguageVersion,
-                        "3.14",
-                        NewNodeFocus::LanguageVersion,
-                        cx,
-                    );
                     let mut contract = div().flex().flex_col().gap_2();
-                    contract = contract.child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(MUTED))
-                                            .child("Script file"),
-                                    )
-                                    .child(script_field),
-                            )
-                            .child(
-                                div()
-                                    .w(px(150.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(MUTED))
-                                            .child("Language version"),
-                                    )
-                                    .child(version_field),
-                            ),
-                    );
+                    if state.language == NewNodeLanguage::Graph {
+                        contract = contract.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Graph file"),
+                                )
+                                .child(script_field),
+                        );
+                    } else {
+                        let version_field = self.new_node_text_field(
+                            "new-node-language-version".into(),
+                            &state.language_version,
+                            active == NewNodeFocus::LanguageVersion,
+                            "3.14",
+                            NewNodeFocus::LanguageVersion,
+                            cx,
+                        );
+                        contract = contract.child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(MUTED))
+                                                .child("Script file"),
+                                        )
+                                        .child(script_field),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(150.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(MUTED))
+                                                .child("Language version"),
+                                        )
+                                        .child(version_field),
+                                ),
+                        );
+                    }
                     if state.language == NewNodeLanguage::Rust {
                         contract = contract.child(
                             div()
@@ -1501,52 +2052,113 @@ impl SaberApp {
                                 .child("Rust scripts are synchronous functions named after the node. Pin types use bool, int, float, string, bytes, any, list<T>, and map<string, T>."),
                         );
                     }
-                    contract = contract.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(MUTED))
-                                    .child("Exec pins"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_4()
-                                    .child(self.new_node_checkbox(
-                                        "new-node-exec-in".into(),
-                                        "Exec input",
-                                        state.exec_in,
-                                        !submitting,
-                                        cx,
-                                        |app, _cx| {
-                                            if let Some(Modal::NewNode(state)) = app.modal.as_mut()
-                                            {
-                                                let value = !state.exec_in;
-                                                state.set_exec_in(value);
-                                            }
-                                        },
-                                    ))
-                                    .child(self.new_node_checkbox(
-                                        "new-node-exec-out".into(),
-                                        "Exec output",
-                                        state.exec_out,
-                                        !submitting,
-                                        cx,
-                                        |app, _cx| {
-                                            if let Some(Modal::NewNode(state)) = app.modal.as_mut()
-                                            {
-                                                let value = !state.exec_out;
-                                                state.set_exec_out(value);
-                                            }
-                                        },
-                                    )),
-                            ),
-                    );
+                    if state.language == NewNodeLanguage::Graph {
+                        contract = contract.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("Mode"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(self.small_button(
+                                            "new-node-graph-pure".into(),
+                                            "Pure (exec 0/0)".into(),
+                                            state.graph_mode == GraphNodeMode::Pure,
+                                            cx,
+                                            |app, _window, cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    state.set_graph_mode(GraphNodeMode::Pure);
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(self.small_button(
+                                            "new-node-graph-control".into(),
+                                            "Control (exec 1/1)".into(),
+                                            state.graph_mode == GraphNodeMode::Control,
+                                            cx,
+                                            |app, _window, cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    state.set_graph_mode(GraphNodeMode::Control);
+                                                    cx.notify();
+                                                }
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(MUTED))
+                                        .child(if state.graph_mode == GraphNodeMode::Pure {
+                                            "Pure graph nodes require at least one output and cannot have error pins."
+                                        } else {
+                                            "Control graph nodes have one exec input and one exec output."
+                                        }),
+                                ),
+                        );
+                    } else {
+                        contract = contract.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("Exec pins"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_4()
+                                        .child(self.new_node_checkbox(
+                                            "new-node-exec-in".into(),
+                                            "Exec input",
+                                            state.exec_in,
+                                            !submitting,
+                                            cx,
+                                            |app, _cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    let value = !state.exec_in;
+                                                    state.set_exec_in(value);
+                                                }
+                                            },
+                                        ))
+                                        .child(self.new_node_checkbox(
+                                            "new-node-exec-out".into(),
+                                            "Exec output",
+                                            state.exec_out,
+                                            !submitting,
+                                            cx,
+                                            |app, _cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    let value = !state.exec_out;
+                                                    state.set_exec_out(value);
+                                                }
+                                            },
+                                        )),
+                                ),
+                        );
+                    }
                     for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
                         let pins = if outputs {
                             &state.outputs
@@ -1679,10 +2291,13 @@ impl SaberApp {
                         ));
                     if !error_pins_available {
                         error_section = error_section.child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(rgb(MUTED))
-                                .child("Error pins require at least one normal exec pin."),
+                            div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                                if state.language == NewNodeLanguage::Graph {
+                                    "Error pins require control mode."
+                                } else {
+                                    "Error pins require at least one normal exec pin."
+                                },
+                            ),
                         );
                     }
                     if state.error_enabled && error_pins_available {
@@ -1737,7 +2352,7 @@ impl SaberApp {
                         );
                     }
                     contract = contract.child(error_section);
-                    if state.agent_enabled {
+                    if state.language != NewNodeLanguage::Graph && state.agent_enabled {
                         body = body.child(
                             div()
                                 .p_2()
@@ -1790,7 +2405,7 @@ impl SaberApp {
                     || has_validation_errors
                     || (state.agent_enabled && !connection_configured);
                 let submit_label = if submitting {
-                    if state.agent_enabled {
+                    if state.language != NewNodeLanguage::Graph && state.agent_enabled {
                         if state.autonomous {
                             "Starting build…"
                         } else {
@@ -1799,6 +2414,8 @@ impl SaberApp {
                     } else {
                         "Creating…"
                     }
+                } else if state.language == NewNodeLanguage::Graph {
+                    "Create Graph Node"
                 } else if !state.agent_enabled {
                     "Create Node"
                 } else if state.autonomous {
@@ -1852,6 +2469,7 @@ impl SaberApp {
                     .child(footer)
                     .into_any_element()
             }
+            Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
             Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
             Modal::RenameFile { path, name, error } => div()
                 .flex()
@@ -2580,7 +3198,10 @@ impl SaberApp {
             }
         };
 
-        let modal_width = if matches!(self.modal, Some(Modal::NewNode(_))) {
+        let modal_width = if matches!(
+            self.modal,
+            Some(Modal::NewNode(_)) | Some(Modal::UseGraphNode(_))
+        ) {
             660.0
         } else if matches!(self.modal, Some(Modal::Settings)) {
             620.0

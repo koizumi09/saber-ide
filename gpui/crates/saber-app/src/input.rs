@@ -581,6 +581,14 @@ impl SaberApp {
                         state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
                     }
                 },
+                Modal::UseGraphNode(state) => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "tab" => state.cycle_focus(keystroke.modifiers.shift),
+                    _ => {
+                        state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                    }
+                },
                 Modal::RenameFile { name, .. } => match key.as_str() {
                     "escape" => close_modal = true,
                     "enter" => submit_modal = true,
