@@ -731,15 +731,8 @@ impl SaberApp {
                         |app, window, cx| app.open_new_graph_modal(window, cx),
                     ))
                     .child(self.small_button(
-                        "sidebar-new-text".into(),
-                        "+ Text".into(),
-                        false,
-                        cx,
-                        |app, window, cx| app.open_new_text_file_modal(window, cx),
-                    ))
-                    .child(self.small_button(
                         "sidebar-new-script".into(),
-                        "+ Script".into(),
+                        "+ Node".into(),
                         false,
                         cx,
                         |app, window, cx| app.open_new_script_modal(window, cx),
