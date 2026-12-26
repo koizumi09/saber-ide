@@ -606,21 +606,53 @@ impl SaberApp {
         let Some(menu) = self.sidebar_context_menu.as_ref() else {
             return div().into_any_element();
         };
-        let items = vec![
-            self.context_menu_item("sidebar-ctx-rename", "Rename", cx, |app, window, cx| {
-                app.sidebar_context_menu_rename(window, cx)
-            }),
-            self.context_menu_item("sidebar-ctx-delete", "Delete", cx, |app, _window, cx| {
-                app.sidebar_context_menu_delete(cx)
-            }),
-        ];
+        let is_graph = menu.path.ends_with(".excalidraw");
+        let graph_node = self
+            .project
+            .as_ref()
+            .and_then(|project| graph_node_for_path(&project.model, &menu.path))
+            .cloned();
+        let mut items = Vec::new();
+        if is_graph {
+            if graph_node.is_some() {
+                items.push(self.context_menu_item(
+                    "sidebar-ctx-remove-graph-node",
+                    "Remove as node",
+                    cx,
+                    |app, _window, cx| {
+                        app.sidebar_context_menu_remove_graph_node(cx);
+                    },
+                ));
+            } else {
+                items.push(self.context_menu_item(
+                    "sidebar-ctx-use-graph-node",
+                    "Use as node",
+                    cx,
+                    |app, window, cx| {
+                        app.sidebar_context_menu_use_as_graph_node(window, cx);
+                    },
+                ));
+            }
+        }
+        items.push(self.context_menu_item(
+            "sidebar-ctx-rename",
+            "Rename",
+            cx,
+            |app, window, cx| app.sidebar_context_menu_rename(window, cx),
+        ));
+        items.push(self.context_menu_item(
+            "sidebar-ctx-delete",
+            "Delete",
+            cx,
+            |app, _window, cx| app.sidebar_context_menu_delete(cx),
+        ));
         div()
             .id("sidebar-context-menu")
             .occlude()
             .absolute()
             .left(px(menu.x))
             .top(px(menu.y))
-            .w(px(180.0))
+            .w(px(200.0))
             .py_1()
             .child(chamfer_surface(
                 Some(rgb(PANEL)),

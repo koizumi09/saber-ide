@@ -10,6 +10,7 @@ pub mod diagnostics;
 pub mod edge_path;
 pub mod excalidraw;
 pub mod graph_file;
+pub mod graph_node;
 pub mod graph_signals;
 pub mod graph_vars;
 pub mod history;

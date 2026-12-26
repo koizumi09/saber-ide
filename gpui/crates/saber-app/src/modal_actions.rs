@@ -6,6 +6,10 @@ impl SaberApp {
             self.submit_new_node_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::UseGraphNode(_))) {
+            self.submit_use_graph_node_modal(window, cx);
+            return;
+        }
         if matches!(self.modal, Some(Modal::NewVariable(_))) {
             self.submit_new_variable_modal(window, cx);
             return;
@@ -399,6 +403,7 @@ impl SaberApp {
             | Modal::Output { .. }
             | Modal::NodeSearch { .. }
             | Modal::NewNode(_)
+            | Modal::UseGraphNode(_)
             | Modal::NewVariable(_) => {
                 window.focus(&self.focus_handle, cx);
             }

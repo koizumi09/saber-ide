@@ -1420,6 +1420,156 @@ async fn new_variable_modals_validate_and_create_general_python_and_rust_variabl
 }
 
 #[gpui::test]
+async fn new_node_graph_language_creates_graph_file_and_catalog_node(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("new-graph-node");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, _cx| {
+        let mut state = NewNodeState::new(String::new(), None);
+        state.set_language(NewNodeLanguage::Graph);
+        state.name = TextField::new("flow_node");
+        state.sync_script_from_name();
+        assert_eq!(state.script_file.value, "flow_node.excalidraw");
+        assert_eq!(state.graph_mode, GraphNodeMode::Control);
+        assert!(!state.agent_enabled);
+        assert!(
+            state
+                .validation_errors(&app.project.as_ref().unwrap().model)
+                .is_empty()
+        );
+
+        state.set_graph_mode(GraphNodeMode::Pure);
+        state.outputs.clear();
+        assert!(
+            state
+                .validation_errors(&app.project.as_ref().unwrap().model)
+                .join(" ")
+                .contains("at least one output")
+        );
+        state.set_graph_mode(GraphNodeMode::Control);
+        app.modal = Some(Modal::NewNode(state));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("flow_node.excalidraw")
+        );
+        assert!(
+            std::path::Path::new(&root)
+                .join("flow_node.excalidraw")
+                .is_file()
+        );
+        let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+        assert_eq!(parsed["nodes"]["flow_node"]["kind"], "graph");
+        assert_eq!(
+            parsed["nodes"]["flow_node"]["graph"],
+            "flow_node.excalidraw"
+        );
+        assert_eq!(parsed["nodes"]["flow_node"]["exec"]["in"], 1);
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "flow_node")
+            .unwrap();
+        assert_eq!(definition.kind, saber_core::model::NodeKind::Graph);
+        assert_eq!(definition.graph.as_deref(), Some("flow_node.excalidraw"));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn use_as_node_and_remove_as_node_context_actions(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("use-graph-node");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, _cx| {
+        app.sidebar_context_menu = Some(SidebarContextMenu {
+            path: "branch.excalidraw".into(),
+            x: 10.0,
+            y: 10.0,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.sidebar_context_menu_use_as_graph_node(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.sidebar_context_menu.is_none());
+        match &app.modal {
+            Some(Modal::UseGraphNode(state)) => {
+                assert_eq!(state.graph_path, "branch.excalidraw");
+                assert_eq!(state.name.value, "branch");
+                assert!(state.load_error.is_none());
+            }
+            _ => panic!("expected use graph node modal"),
+        }
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _cx| {
+        if let Some(Modal::UseGraphNode(state)) = app.modal.as_mut() {
+            state.name = TextField::new("branch_node");
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let model = &app.project.as_ref().unwrap().model;
+        let definition =
+            graph_node_for_path(model, "branch.excalidraw").expect("registered graph node");
+        assert_eq!(definition.name, "branch_node");
+        assert_eq!(definition.kind, saber_core::model::NodeKind::Graph);
+    });
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    assert!(catalog.contains("branch_node"));
+    assert!(catalog.contains("\"kind\": \"graph\""));
+
+    // Right-clicking the registered graph file now offers removal instead.
+    app.update(cx, |app, _cx| {
+        app.sidebar_context_menu = Some(SidebarContextMenu {
+            path: "branch.excalidraw".into(),
+            x: 10.0,
+            y: 10.0,
+        });
+    });
+    app.update(cx, |app, cx| {
+        app.sidebar_context_menu_remove_graph_node(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.sidebar_context_menu.is_none());
+        let model = &app.project.as_ref().unwrap().model;
+        assert!(graph_node_for_path(model, "branch.excalidraw").is_none());
+        assert!(!model.nodes.iter().any(|node| node.name == "branch_node"));
+    });
+    assert!(
+        std::path::Path::new(&root)
+            .join("branch.excalidraw")
+            .is_file()
+    );
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    assert!(!catalog.contains("branch_node"));
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
 async fn rename_and_delete_files_guard_dirty_tabs_and_rescan(cx: &mut TestAppContext) {
     let temp_root = temp_fixture("file-ops");
     let root = temp_root.to_string_lossy().to_string();

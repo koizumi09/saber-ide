@@ -1,8 +1,10 @@
 use super::*;
+use crate::graph_node_modal::write_new_graph_node_files;
 use crate::input::apply_text_field_key;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NewNodeLanguage {
+    Graph,
     Python,
     Rust,
 }
@@ -10,17 +12,34 @@ pub(crate) enum NewNodeLanguage {
 impl NewNodeLanguage {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Graph => "graph",
             Self::Python => "python",
             Self::Rust => "rust",
         }
     }
 
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Graph => "Graph",
+            Self::Python => "Python",
+            Self::Rust => "Rust",
+        }
+    }
+
     pub(crate) fn default_version(self) -> &'static str {
-        default_language_version(self.as_str())
+        match self {
+            Self::Graph => "",
+            Self::Python => default_language_version("python"),
+            Self::Rust => default_language_version("rust"),
+        }
     }
 
     pub(crate) fn extension(self) -> &'static str {
-        script_extension(self.as_str())
+        match self {
+            Self::Graph => ".excalidraw",
+            Self::Python => ".py",
+            Self::Rust => ".rs",
+        }
     }
 }
 
@@ -54,6 +73,8 @@ pub(crate) struct NewNodeState {
     pub(crate) script_file: TextField,
     pub(crate) script_touched: bool,
     pub(crate) language: NewNodeLanguage,
+    pub(crate) language_picker_open: bool,
+    pub(crate) graph_mode: GraphNodeMode,
     pub(crate) language_version: TextField,
     pub(crate) exec_in: bool,
     pub(crate) exec_out: bool,
@@ -79,6 +100,8 @@ impl NewNodeState {
             script_file: TextField::new(""),
             script_touched: false,
             language: NewNodeLanguage::Python,
+            language_picker_open: false,
+            graph_mode: GraphNodeMode::Control,
             language_version: TextField::new(default_language_version("python")),
             exec_in: true,
             exec_out: true,
@@ -101,11 +124,41 @@ impl NewNodeState {
     }
 
     pub(crate) fn contract_visible(&self) -> bool {
-        !self.agent_enabled || self.contract_expanded
+        self.language == NewNodeLanguage::Graph || !self.agent_enabled || self.contract_expanded
     }
 
     pub(crate) fn error_pins_available(&self) -> bool {
-        self.exec_in || self.exec_out
+        if self.language == NewNodeLanguage::Graph {
+            self.graph_mode == GraphNodeMode::Control
+        } else {
+            self.exec_in || self.exec_out
+        }
+    }
+
+    pub(crate) fn graph_node_input(&self) -> GraphNodeInput {
+        GraphNodeInput {
+            name: self.name.value.clone(),
+            mode: self.graph_mode,
+            inputs: self
+                .inputs
+                .iter()
+                .map(|pin| PinInput {
+                    name: pin.name.value.clone(),
+                    data_type: pin.data_type.value.clone(),
+                })
+                .collect(),
+            outputs: self
+                .outputs
+                .iter()
+                .map(|pin| PinInput {
+                    name: pin.name.value.clone(),
+                    data_type: pin.data_type.value.clone(),
+                })
+                .collect(),
+            error_enabled: self.error_enabled && self.error_pins_available(),
+            error_name: self.error_name.value.clone(),
+            error_type: self.error_type.value.clone(),
+        }
     }
 
     pub(crate) fn contract(&self) -> CreateBaseNodeInput {
@@ -157,7 +210,14 @@ impl NewNodeState {
     }
 
     pub(crate) fn validation_errors(&self, project: &ProjectModel) -> Vec<String> {
-        if self.agent_enabled {
+        if self.language == NewNodeLanguage::Graph {
+            validate_new_graph_node_input(
+                project,
+                &self.directory,
+                &self.script_file.value,
+                &self.graph_node_input(),
+            )
+        } else if self.agent_enabled {
             validate_agent_node_input(project, &self.directory, &self.agent_input())
         } else {
             validate_base_node_input(project, &self.directory, &self.contract())
@@ -166,16 +226,29 @@ impl NewNodeState {
 
     pub(crate) fn sync_script_from_name(&mut self) {
         if !self.script_touched {
-            self.script_file = TextField::new(default_script_file_name(
-                &self.name.value,
-                self.language.as_str(),
-            ));
+            let file_name = if self.language == NewNodeLanguage::Graph {
+                default_graph_file_name(&self.name.value)
+            } else {
+                default_script_file_name(&self.name.value, self.language.as_str())
+            };
+            self.script_file = TextField::new(file_name);
         }
     }
 
     pub(crate) fn set_language(&mut self, language: NewNodeLanguage) {
+        let was_graph = self.language == NewNodeLanguage::Graph;
         self.language = language;
-        self.language_version = TextField::new(language.default_version());
+        self.language_picker_open = false;
+        if language == NewNodeLanguage::Graph {
+            self.agent_enabled = false;
+            self.contract_expanded = false;
+            self.graph_mode = GraphNodeMode::Control;
+        } else {
+            if was_graph {
+                self.agent_enabled = true;
+            }
+            self.language_version = TextField::new(language.default_version());
+        }
         if !self.script_touched {
             self.sync_script_from_name();
         } else if !self.script_file.value.is_empty() {
@@ -184,9 +257,19 @@ impl NewNodeState {
             let stem = value
                 .strip_suffix(".py")
                 .or_else(|| value.strip_suffix(".rs"))
+                .or_else(|| value.strip_suffix(".excalidraw"))
                 .unwrap_or(&value);
             self.script_file = TextField::new(format!("{stem}{replacement}"));
         }
+        self.error = None;
+    }
+
+    pub(crate) fn set_graph_mode(&mut self, mode: GraphNodeMode) {
+        self.graph_mode = mode;
+        if mode != GraphNodeMode::Control {
+            self.error_enabled = false;
+        }
+        self.error = None;
     }
 
     pub(crate) fn add_pin(&mut self, outputs: bool) {
@@ -231,12 +314,14 @@ impl NewNodeState {
 
     pub(crate) fn fields(&self) -> Vec<NewNodeFocus> {
         let mut fields = vec![NewNodeFocus::Name];
-        if self.agent_enabled {
+        if self.language != NewNodeLanguage::Graph && self.agent_enabled {
             fields.push(NewNodeFocus::Prompt);
         }
         if self.contract_visible() {
             fields.push(NewNodeFocus::ScriptFile);
-            fields.push(NewNodeFocus::LanguageVersion);
+            if self.language != NewNodeLanguage::Graph {
+                fields.push(NewNodeFocus::LanguageVersion);
+            }
             for index in 0..self.inputs.len() {
                 fields.push(NewNodeFocus::InputName(index));
                 fields.push(NewNodeFocus::InputType(index));
@@ -394,7 +479,9 @@ impl SaberApp {
         self.modal = Some(Modal::NewNode(state));
         self.menu_open = false;
         window.focus(&self.focus_handle, cx);
-        self.spawn_new_node_version_detection(language, cx);
+        if language != NewNodeLanguage::Graph {
+            self.spawn_new_node_version_detection(language, cx);
+        }
         cx.notify();
     }
 
@@ -440,6 +527,7 @@ impl SaberApp {
                             saber_host::workspace::detect_python_version().ok()
                         }
                         NewNodeLanguage::Rust => saber_host::workspace::detect_rust_version().ok(),
+                        NewNodeLanguage::Graph => None,
                     }
                 })
                 .await;
@@ -504,11 +592,50 @@ impl SaberApp {
             cx.notify();
             return;
         }
-        let agent_enabled = state.agent_enabled;
+        let language = state.language;
         let directory = state.directory.clone();
         let insert_world = state.insert_world;
         let root = project_model.root.clone();
 
+        if language == NewNodeLanguage::Graph {
+            let graph_input = state.graph_node_input();
+            let graph_file = state.script_file.value.clone();
+            let catalog_path = catalog_path_for_directory(&directory);
+            let existing_catalog = read_text_file(&root, &catalog_path).ok();
+            let result = prepare_new_graph_node(
+                &project_model,
+                &directory,
+                &graph_file,
+                &graph_input,
+                existing_catalog.as_deref(),
+            )
+            .and_then(|prepared| {
+                write_new_graph_node_files(&root, &prepared, existing_catalog.as_deref())?;
+                Ok(prepared)
+            });
+            match result {
+                Ok(prepared) => {
+                    let _ = self.reload_project_model_only();
+                    let inserted =
+                        self.insert_created_node_into_canvas(&prepared.node_name, insert_world, cx);
+                    self.open_file(&prepared.graph_path, cx);
+                    self.status = if inserted {
+                        format!("Created and inserted graph node {}", prepared.node_name)
+                    } else {
+                        format!("Created graph node {}", prepared.node_name)
+                    };
+                }
+                Err(error) => {
+                    if let Some(Modal::NewNode(state)) = self.modal.as_mut() {
+                        state.error = Some(error);
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        let agent_enabled = state.agent_enabled;
         if !agent_enabled {
             let contract = state.contract();
             let catalog_path = catalog_path_for_directory(&directory);
