@@ -431,7 +431,12 @@ impl SaberApp {
     ) -> AnyElement {
         let dot_size = (10.0 * zoom).clamp(6.0, 16.0);
         let hit_size = (dot_size + 12.0 * zoom).clamp(14.0, 32.0);
-        let visual_size = (dot_size * 1.55).max(dot_size + 2.0);
+        let visual_size = match pin.kind {
+            // Diamonds lose their silhouette earlier than circles when zoomed
+            // out, so give exec pins a little more footprint and minimum size.
+            PinKind::Exec => (dot_size * 1.9).max(dot_size + 5.0),
+            PinKind::Data => (dot_size * 1.55).max(dot_size + 2.0),
+        };
         let pin_color = if connected {
             pin_connected_color()
         } else {

@@ -410,7 +410,7 @@ fn trace_pin_shape(
     match kind {
         PinKind::Exec => {
             // Diamond with clipped/chamfered tips, matching the Excalidraw port shape.
-            let cut = 0.18f32;
+            let cut = 0.14f32;
             let diamond = radius / (1.0 - cut);
             let inner = diamond * cut;
             let outer = diamond * (1.0 - cut);
