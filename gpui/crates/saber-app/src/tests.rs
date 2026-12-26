@@ -1113,6 +1113,7 @@ fn material_icon_glyphs_cover_sidebar_icons() {
         "description",
         "schema",
         "extension",
+        "play_arrow",
     ] {
         let svg = icon_svg(name).unwrap_or_else(|| panic!("missing icon svg for {name}"));
         assert!(svg.starts_with(b"<svg"), "invalid icon svg for {name}");

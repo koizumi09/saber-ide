@@ -106,6 +106,11 @@ impl SaberApp {
             .as_ref()
             .map(|project| project_display_name(&project.model.root))
             .unwrap_or_else(|| "no project".into());
+        let project_tooltip = self
+            .project
+            .as_ref()
+            .map(|project| format!("Project root: {}", project.model.root))
+            .unwrap_or_else(|| "No project open".into());
         let project_issues = self
             .project
             .as_ref()
@@ -121,7 +126,140 @@ impl SaberApp {
             .unwrap_or(0);
         let backend_label = self.backend.display_label();
         let backend_color = if self.backend.ok { OK } else { ERROR };
-        div()
+        let backend_tooltip = if self.backend.ok {
+            let mut detail = format!("Backend ready: {backend_label}");
+            if let Some(path) = self
+                .backend
+                .backend_path
+                .as_deref()
+                .filter(|path| !path.trim().is_empty())
+            {
+                detail.push_str(&format!(" · {path}"));
+            }
+            detail
+        } else {
+            match self
+                .backend
+                .message
+                .as_deref()
+                .filter(|message| !message.trim().is_empty())
+            {
+                Some(message) => format!("Backend unavailable: {message}"),
+                None => "Backend unavailable".into(),
+            }
+        };
+        let active_dirty = self.active_tab().is_some_and(|tab| tab.is_dirty());
+        let active_graph = self.active_graph().is_some();
+
+        let mut file_group: Vec<AnyElement> = Vec::new();
+        if active_dirty {
+            file_group.push(self.top_icon_button(
+                "action-Save",
+                "save",
+                Some("Save"),
+                "Save active tab (Ctrl+S)",
+                cx,
+                |app, _window, cx| {
+                    app.save_active_tab(cx);
+                },
+            ));
+        }
+        if active_graph {
+            file_group.push(self.top_icon_button(
+                "action-Undo",
+                "undo",
+                None,
+                "Undo (Ctrl+Z)",
+                cx,
+                |app, _window, cx| {
+                    app.undo_active_graph(cx);
+                },
+            ));
+            file_group.push(self.top_icon_button(
+                "action-Redo",
+                "redo",
+                None,
+                "Redo (Ctrl+Shift+Z)",
+                cx,
+                |app, _window, cx| {
+                    app.redo_active_graph(cx);
+                },
+            ));
+        }
+
+        let mut execution_group = div().flex().items_center().gap_1();
+        if active_graph {
+            execution_group = execution_group
+                .child(self.top_icon_button(
+                    "action-Check",
+                    "fact_check",
+                    Some("Check"),
+                    "Check active graph",
+                    cx,
+                    |app, _window, cx| {
+                        app.start_check(cx);
+                    },
+                ))
+                .child(self.top_run_button(cx, |app, _window, cx| {
+                    app.start_run(cx);
+                }));
+        }
+        execution_group = execution_group.child(self.top_icon_button(
+            "action-Terminal",
+            "terminal",
+            Some("Terminal"),
+            "Toggle terminal dock",
+            cx,
+            |app, _window, cx| {
+                app.show_terminal_dock(cx);
+            },
+        ));
+
+        let backend_id = "top-backend-status";
+        let backend_hovered = self.hovered_control.as_deref() == Some(backend_id);
+        let app_group = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(self.top_icon_button(
+                "action-Settings",
+                "settings",
+                None,
+                "Open settings",
+                cx,
+                |app, window, cx| {
+                    app.open_settings_modal(window, cx);
+                    app.menu_open = false;
+                    window.focus(&app.focus_handle, cx);
+                    cx.notify();
+                },
+            ))
+            .child(
+                div()
+                    .id(backend_id)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(if backend_hovered { 0x263046 } else { PANEL })),
+                        Some((1.0, rgb(BORDER))),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, backend_id))
+                    .tooltip(tooltip_builder(backend_tooltip))
+                    .child(
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded_full()
+                            .bg(rgb(backend_color)),
+                    ),
+            );
+
+        let mut bar = div()
             .h(px(42.0))
             .flex_none()
             .flex()
@@ -147,25 +285,15 @@ impl SaberApp {
             )
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(TEXT))
-                    .child(project_label),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(360.0))
+                    .id("top-project-name")
+                    .max_w(px(260.0))
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(10.0))
-                    .text_color(rgb(MUTED))
-                    .child(
-                        self.project
-                            .as_ref()
-                            .map(|project| project.model.root.clone())
-                            .unwrap_or_else(|| "—".into()),
-                    ),
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT))
+                    .tooltip(tooltip_builder(project_tooltip))
+                    .child(project_label),
             )
             .when(project_issues > 0, |row| {
                 row.child(
@@ -179,79 +307,25 @@ impl SaberApp {
                         .child(format!("{project_issues} catalog issues")),
                 )
             })
-            .child(div().flex_1())
-            .when(self.active_tab().is_some(), |row| {
-                row.child(
-                    self.top_action_button("Save", "Ctrl+S", cx, |app, _window, cx| {
-                        app.save_active_tab(cx);
-                    }),
-                )
-            })
-            .when(self.active_graph().is_some(), |row| {
-                row.child(
-                    self.top_action_button("Undo", "Ctrl+Z", cx, |app, _window, cx| {
-                        app.undo_active_graph(cx);
-                    }),
-                )
-                .child(self.top_action_button(
-                    "Redo",
-                    "Ctrl+Shift+Z",
-                    cx,
-                    |app, _window, cx| {
-                        app.redo_active_graph(cx);
-                    },
-                ))
-            })
-            .child(
-                self.top_action_button("Check", "Check graph", cx, |app, _window, cx| {
-                    app.start_check(cx);
-                }),
-            )
-            .child(
-                self.top_action_button("Run", "Run graph", cx, |app, _window, cx| {
-                    app.start_run(cx);
-                }),
-            )
-            .child(
-                self.top_action_button("Terminal", "Terminal dock", cx, |app, _window, cx| {
-                    app.show_terminal_dock(cx);
-                }),
-            )
-            .child(
-                self.top_action_button("Agent", "Start agent session", cx, |app, window, cx| {
-                    app.open_agent_modal(window, cx);
-                }),
-            )
-            .child(self.top_action_button(
-                "Sessions",
-                "OpenCode agent sessions",
-                cx,
-                |app, window, cx| {
-                    app.modal = Some(Modal::Sessions);
-                    app.menu_open = false;
-                    window.focus(&app.focus_handle, cx);
-                    cx.notify();
-                },
-            ))
-            .child(
-                self.top_action_button("Settings", "Settings", cx, |app, window, cx| {
-                    app.open_settings_modal(window, cx);
-                    app.menu_open = false;
-                    window.focus(&app.focus_handle, cx);
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .relative()
-                    .child(chamfer_surface(None, Some((1.0, rgb(BORDER))), 4.0))
-                    .text_size(px(10.0))
-                    .text_color(rgb(backend_color))
-                    .child(backend_label)
-                    .into_any_element(),
-            )
+            .child(div().flex_1());
+        if !file_group.is_empty() {
+            bar = bar
+                .child(div().flex().items_center().gap_1().children(file_group))
+                .child(self.top_divider());
+        }
+        bar.child(execution_group)
+            .child(self.top_divider())
+            .child(app_group)
+            .into_any_element()
+    }
+
+    fn top_divider(&self) -> AnyElement {
+        div()
+            .w(px(1.0))
+            .h(px(18.0))
+            .ml_1()
+            .mr_1()
+            .bg(rgb(BORDER))
             .into_any_element()
     }
 
@@ -289,21 +363,25 @@ impl SaberApp {
             .into_any_element()
     }
 
-    fn top_action_button<F>(
+    fn top_icon_button<F>(
         &self,
-        label: &'static str,
-        _tooltip: &'static str,
+        id: &'static str,
+        icon: &'static str,
+        label: Option<&'static str>,
+        tooltip: &'static str,
         cx: &mut Context<Self>,
         f: F,
     ) -> AnyElement
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
-        let id = format!("action-{label}");
-        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let hovered = self.hovered_control.as_deref() == Some(id);
         div()
-            .id(id.clone())
-            .px_3()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_1()
+            .px(px(if label.is_some() { 12.0 } else { 8.0 }))
             .py_1()
             .relative()
             .child(chamfer_surface(
@@ -312,10 +390,45 @@ impl SaberApp {
                 5.0,
             ))
             .on_hover(hover_listener(cx, id))
+            .tooltip(tooltip_builder(tooltip))
             .cursor_pointer()
             .text_size(px(11.0))
             .text_color(rgb(TEXT))
-            .child(label)
+            .child(material_icon(icon, 13.0, rgb(TEXT)))
+            .when_some(label, |button, label| button.child(label))
+            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                f(this, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn top_run_button<F>(&self, cx: &mut Context<Self>, f: F) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let id = "action-Run";
+        let hovered = self.hovered_control.as_deref() == Some(id);
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(OK)),
+                Some((1.0, rgb(if hovered { 0x0c0f15 } else { OK }))),
+                5.0,
+            ))
+            .on_hover(hover_listener(cx, id))
+            .tooltip(tooltip_builder("Run active graph"))
+            .cursor_pointer()
+            .text_size(px(11.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(rgb(0x0c0f15))
+            .child(material_icon("play_arrow", 13.0, rgb(0x0c0f15)))
+            .child("Run")
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))
