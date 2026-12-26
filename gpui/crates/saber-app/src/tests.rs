@@ -1816,6 +1816,74 @@ async fn use_as_node_and_remove_as_node_context_actions(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn sidebar_node_click_inspects_instead_of_inserting_and_edits_contract(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("inspect-node-contract");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    let definition = app.read_with(cx, |app, _| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap()
+    });
+    let before = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+    app.update(cx, |app, cx| {
+        app.inspect_sidebar_node(definition.clone(), cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.nodes.len(), before);
+        assert_eq!(
+            app.inspected_node.as_ref().map(|node| node.name.as_str()),
+            Some("increment")
+        );
+        assert!(app.active_graph().unwrap().selected_node.is_none());
+    });
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_contract_for_definition(&definition, window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.modal, Some(Modal::EditContract(_))));
+    });
+    app.update(cx, |app, _cx| {
+        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+            state.comment = TextField::new("adds one");
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.inspected_node
+                .as_ref()
+                .and_then(|node| node.comment.as_deref()),
+            Some("adds one")
+        );
+    });
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    assert!(catalog.contains("\"comment\": \"adds one\""));
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
 async fn rename_and_delete_files_guard_dirty_tabs_and_rescan(cx: &mut TestAppContext) {
     let temp_root = temp_fixture("file-ops");
     let root = temp_root.to_string_lossy().to_string();

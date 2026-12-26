@@ -271,6 +271,7 @@ impl SaberApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.inspected_node = None;
         self.terminal.focused = false;
         window.focus(&self.focus_handle, cx);
         if event.button != MouseButton::Left {

@@ -203,6 +203,7 @@ fn validate_common(
     project: &ProjectModel,
     directory: &str,
     input: &GraphNodeInput,
+    exclude_name: Option<&str>,
     errors: &mut Vec<String>,
 ) {
     if !directory.is_empty()
@@ -222,7 +223,7 @@ fn validate_common(
         errors.push(format!(
             "Node name '{name}' is reserved for a built-in node."
         ));
-    } else if project.nodes.iter().any(|node| node.name == name) {
+    } else if exclude_name != Some(name) && project.nodes.iter().any(|node| node.name == name) {
         errors.push(format!(
             "A node named '{name}' already exists in the project."
         ));
@@ -310,7 +311,38 @@ pub fn validate_graph_node_input(
         errors.push("Only '.excalidraw' files can be used as graph nodes.".into());
     }
     let directory = parent_directory(graph_path);
-    validate_common(project, &directory, input, &mut errors);
+    validate_common(project, &directory, input, None, &mut errors);
+    errors
+}
+
+/// Validate edits to an existing graph node contract, allowing the node to keep
+/// its current name.
+pub fn validate_graph_node_edit_input(
+    project: &ProjectModel,
+    definition: &crate::model::NodeDefinition,
+    input: &GraphNodeInput,
+) -> Vec<String> {
+    let Some(graph_path) = definition.graph.as_deref() else {
+        return vec!["Graph node has no graph file.".into()];
+    };
+    let mut errors = Vec::new();
+    let exists = project
+        .entries
+        .iter()
+        .any(|entry| entry.kind == FileKind::File && entry.relative_path == graph_path);
+    if !exists {
+        errors.push(format!("Graph file '{graph_path}' is not in the project."));
+    } else if !graph_path.ends_with(".excalidraw") {
+        errors.push("Only '.excalidraw' files can be used as graph nodes.".into());
+    }
+    let directory = parent_directory(graph_path);
+    validate_common(
+        project,
+        &directory,
+        input,
+        Some(&definition.name),
+        &mut errors,
+    );
     errors
 }
 
@@ -339,7 +371,7 @@ pub fn validate_new_graph_node_input(
             errors.push(error);
         }
     }
-    validate_common(project, directory, input, &mut errors);
+    validate_common(project, directory, input, None, &mut errors);
     errors
 }
 

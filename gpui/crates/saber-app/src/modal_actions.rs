@@ -10,6 +10,10 @@ impl SaberApp {
             self.submit_use_graph_node_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::EditContract(_))) {
+            self.submit_edit_contract_modal(window, cx);
+            return;
+        }
         if matches!(self.modal, Some(Modal::NewVariable(_))) {
             self.submit_new_variable_modal(window, cx);
             return;
@@ -416,6 +420,7 @@ impl SaberApp {
             | Modal::NodeSearch { .. }
             | Modal::NewNode(_)
             | Modal::EditAbstract(_)
+            | Modal::EditContract(_)
             | Modal::ConfirmAbstractRegenerate(_)
             | Modal::UseGraphNode(_)
             | Modal::NewVariable(_) => {

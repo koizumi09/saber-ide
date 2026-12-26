@@ -75,6 +75,7 @@ impl SaberApp {
         world: Vec2,
         cx: &mut Context<Self>,
     ) -> Option<String> {
+        self.inspected_node = None;
         let snap = self.config.snap_to_grid;
         let inserted_id = {
             let graph = self.active_graph_mut()?;
@@ -1041,6 +1042,7 @@ impl SaberApp {
     }
 
     pub(crate) fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.inspected_node = None;
         self.terminal.focused = false;
         let Some(project) = self.project.as_ref() else {
             return;

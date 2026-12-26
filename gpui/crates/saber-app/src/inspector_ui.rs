@@ -565,6 +565,258 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_definition_inspector(
+        &self,
+        definition: &NodeDefinition,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind_label = match definition.kind {
+            NodeKind::Script => "script",
+            NodeKind::Graph => "graph",
+            NodeKind::Builtin => "builtin",
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(definition.name.clone()),
+                )
+                .child(
+                    div()
+                        .px_1()
+                        .rounded(px(2.0))
+                        .bg(rgb(0x263452))
+                        .text_size(px(9.0))
+                        .text_color(rgb(ACCENT))
+                        .child(kind_label),
+                )
+                .into_any_element(),
+        );
+        rows.push(
+            div()
+                .text_size(px(10.5))
+                .text_color(rgb(0x9aa5bb))
+                .child(format!(
+                    "{} · {}",
+                    match definition.kind {
+                        NodeKind::Script => definition
+                            .language
+                            .as_deref()
+                            .unwrap_or("python")
+                            .to_string(),
+                        NodeKind::Graph => "graph node".to_string(),
+                        NodeKind::Builtin => "built-in".to_string(),
+                    },
+                    if definition.directory.is_empty() {
+                        "(project root)".to_string()
+                    } else {
+                        definition.directory.trim_end_matches('/').to_string()
+                    }
+                ))
+                .into_any_element(),
+        );
+
+        let definition_for_edit = definition.clone();
+        let mut actions = div().flex().flex_wrap().gap_1().mt_2();
+        actions = actions.child(self.small_button(
+            "inspector-edit-contract".into(),
+            if definition.abstract_node {
+                "Edit Contract & Mocks".into()
+            } else {
+                "Edit Contract…".into()
+            },
+            true,
+            cx,
+            move |app, window, cx| {
+                app.open_edit_contract_for_definition(&definition_for_edit, window, cx);
+            },
+        ));
+        if let Some(script) = definition.script.clone() {
+            actions = actions.child(self.small_button(
+                "inspector-open-script".into(),
+                "Open Script".into(),
+                false,
+                cx,
+                move |app, _window, cx| {
+                    app.open_file(&script, cx);
+                },
+            ));
+        }
+        if let Some(graph) = definition.graph.clone() {
+            actions = actions.child(self.small_button(
+                "inspector-open-graph".into(),
+                "Open Graph".into(),
+                false,
+                cx,
+                move |app, _window, cx| {
+                    app.open_file(&graph, cx);
+                },
+            ));
+        }
+        let catalog = definition
+            .fragment_path
+            .clone()
+            .or_else(|| definition.catalog_path.clone());
+        if let Some(catalog) = catalog {
+            actions = actions.child(self.small_button(
+                "inspector-open-catalog".into(),
+                "Open Catalog".into(),
+                false,
+                cx,
+                move |app, _window, cx| {
+                    app.open_file(&catalog, cx);
+                },
+            ));
+        }
+        rows.push(actions.into_any_element());
+        if let Some(comment) = definition.comment.as_deref() {
+            rows.push(
+                div()
+                    .mt_2()
+                    .p_2()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(CANVAS)),
+                        Some((1.0, rgb(BORDER))),
+                        4.0,
+                    ))
+                    .text_size(px(11.0))
+                    .text_color(rgb(0xc4ccda))
+                    .child(comment.to_string())
+                    .into_any_element(),
+            );
+        }
+
+        rows.push(
+            div()
+                .mt_3()
+                .text_size(px(10.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("CONTRACT")
+                .into_any_element(),
+        );
+        let detail = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(0xc9d2e3))
+                        .child(value),
+                )
+                .into_any_element()
+        };
+        if let Some(language) = definition.language.as_deref() {
+            rows.push(detail(
+                "Language",
+                format!(
+                    "{} {}",
+                    language,
+                    definition.language_version.as_deref().unwrap_or("")
+                ),
+            ));
+        }
+        if let Some(script) = definition.script.as_deref() {
+            rows.push(detail("Script", script.to_string()));
+        }
+        if let Some(graph) = definition.graph.as_deref() {
+            rows.push(detail("Graph", graph.to_string()));
+        }
+        rows.push(detail(
+            "Exec",
+            format!(
+                "{} in / {} out",
+                definition.exec.exec_in, definition.exec.exec_out
+            ),
+        ));
+        let pins_text = |pins: &[saber_core::model::PinSpec]| {
+            if pins.is_empty() {
+                "—".to_string()
+            } else {
+                pins.iter()
+                    .map(|pin| format!("{}: {}", pin.name, pin.data_type))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        rows.push(detail("Inputs", pins_text(&definition.inputs)));
+        rows.push(detail("Outputs", pins_text(&definition.outputs)));
+        if let Some(error) = &definition.error {
+            rows.push(detail(
+                "Error",
+                format!("{}: {}", error.name, error.data_type),
+            ));
+        }
+        if let Some(catalog) = definition
+            .fragment_path
+            .as_deref()
+            .or(definition.catalog_path.as_deref())
+        {
+            rows.push(detail("Catalog", catalog.to_string()));
+        }
+        if !definition.issues.is_empty() {
+            rows.push(
+                div()
+                    .mt_3()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(ERROR))
+                    .child("ISSUES")
+                    .into_any_element(),
+            );
+            for issue in &definition.issues {
+                rows.push(
+                    div()
+                        .mt_1()
+                        .text_size(px(10.0))
+                        .text_color(rgb(
+                            if issue.severity == saber_core::model::IssueSeverity::Error {
+                                ERROR
+                            } else {
+                                WARNING
+                            },
+                        ))
+                        .child(format!("{}: {}", issue.code, issue.message))
+                        .into_any_element(),
+                );
+            }
+        }
+        rows.push(
+            div()
+                .mt_3()
+                .text_size(px(10.0))
+                .text_color(rgb(0x7d879a))
+                .child("Click a node on the canvas to inspect its instance. Drag this node from the sidebar into a graph to insert it.")
+                .into_any_element(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows)
+            .into_any_element()
+    }
+
     pub(crate) fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let graph = self.active_graph();
         let selected_wire = graph.and_then(|graph| {
@@ -577,7 +829,9 @@ impl SaberApp {
                     .map(|wire| (graph, wire))
             })
         });
-        let content = if let Some((graph, comment)) = graph.and_then(|graph| {
+        let content = if let Some(definition) = self.inspected_node.as_ref() {
+            self.render_definition_inspector(definition, cx)
+        } else if let Some((graph, comment)) = graph.and_then(|graph| {
             graph.selected_comment.as_deref().and_then(|id| {
                 graph
                     .graph

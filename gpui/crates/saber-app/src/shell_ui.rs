@@ -99,7 +99,56 @@ pub(crate) fn custom_nodes_for_panel(nodes: &[NodeDefinition], query: &str) -> V
     definitions
 }
 
+#[derive(Clone)]
+pub(crate) struct SidebarNodeDrag {
+    pub(crate) definition: NodeDefinition,
+}
+
+struct SidebarNodeDragPreview {
+    definition: NodeDefinition,
+}
+
+impl Render for SidebarNodeDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let is_graph = self.definition.kind == NodeKind::Graph;
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(4.0))
+            .bg(rgb(0x24304a))
+            .border_1()
+            .border_color(rgb(ACCENT))
+            .shadow_lg()
+            .text_size(px(11.0))
+            .text_color(rgb(TEXT))
+            .child(material_icon(
+                if is_graph { "account_tree" } else { "code" },
+                13.0,
+                rgb(if is_graph { ACCENT } else { OK }),
+            ))
+            .child(self.definition.name.clone())
+    }
+}
+
 impl SaberApp {
+    pub(crate) fn inspect_sidebar_node(
+        &mut self,
+        definition: NodeDefinition,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspected_node = Some(definition.clone());
+        if let Some(graph) = self.active_graph_mut() {
+            graph.clear_selection();
+        }
+        self.node_panel_search_focused = false;
+        self.sidebar_context_menu = None;
+        self.status = format!("Inspecting node '{}'", definition.name);
+        cx.notify();
+    }
+
     pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let project_label = self
             .project
@@ -728,7 +777,8 @@ impl SaberApp {
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_size(px(11.5))
-                    .text_color(rgb(0xc9d2e3))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(0xe2e8f3))
                     .child(variable.name.clone()),
             )
             .child(
@@ -738,7 +788,7 @@ impl SaberApp {
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_size(px(9.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(0xa6b0c4))
                     .child(type_label),
             )
             .into_any_element()
@@ -758,27 +808,35 @@ impl SaberApp {
             .mt_1()
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .flex_none()
+                    .text_size(px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0x9aa5bb))
+                    .text_color(rgb(0xd4dceb))
                     .child(label),
             )
-            .child(
-                self.small_button(add_id, "+".into(), false, cx, move |app, window, cx| {
+            .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
+            .child(self.small_button(
+                add_id,
+                "+ New Variable".into(),
+                false,
+                cx,
+                move |app, window, cx| {
                     app.open_new_variable_modal(category, window, cx);
-                }),
-            )
+                },
+            ))
             .into_any_element()
     }
 
     fn render_graph_variables_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let collapsed = self.variables_panel_collapsed;
         let mut panel = div()
             .id("sidebar-graph-variables")
             .flex_none()
             .max_h(px(240.0))
             .overflow_y_scroll()
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(0x323b50))
+            .bg(rgb(0x181d29))
             .px_2()
             .py_2()
             .flex()
@@ -786,11 +844,43 @@ impl SaberApp {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(10.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
-                    .child("GRAPH VARIABLES"),
+                    .id("sidebar-graph-variables-toggle")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x22293a)))
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        app.variables_panel_collapsed = !app.variables_panel_collapsed;
+                        cx.notify();
+                    }))
+                    .child(material_icon(
+                        if collapsed {
+                            "chevron_right"
+                        } else {
+                            "expand_more"
+                        },
+                        14.0,
+                        rgb(0xb4bfd3),
+                    ))
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .h(px(12.0))
+                            .rounded(px(1.5))
+                            .bg(rgb(ACCENT)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child("GRAPH VARIABLES"),
+                    ),
             );
+        if collapsed {
+            return panel.into_any_element();
+        }
         let Some(graph) = self.active_graph() else {
             return panel
                 .child(
@@ -798,7 +888,7 @@ impl SaberApp {
                         .px_1()
                         .py_1()
                         .text_size(px(10.5))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(0x9aa5bb))
                         .child("Open a graph to view its variables."),
                 )
                 .into_any_element();
@@ -831,7 +921,7 @@ impl SaberApp {
         panel = panel.child(
             div()
                 .text_size(px(9.0))
-                .text_color(rgb(0x6f788b))
+                .text_color(rgb(0x9aa5bb))
                 .child(graph_path),
         );
 
@@ -850,8 +940,8 @@ impl SaberApp {
             panel = panel.child(
                 div()
                     .pl(px(8.0))
-                    .text_size(px(10.0))
-                    .text_color(rgb(0x6f788b))
+                    .text_size(px(10.5))
+                    .text_color(rgb(0x8c96ab))
                     .child("None"),
             );
         } else {
@@ -864,17 +954,17 @@ impl SaberApp {
         panel = panel.child(
             div()
                 .mt_2()
-                .text_size(px(9.5))
+                .text_size(px(10.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x6f788b))
+                .text_color(rgb(0xb4bfd3))
                 .child("LANGUAGE SPECIFIC"),
         );
         if languages.is_empty() {
             panel = panel.child(
                 div()
                     .pl(px(4.0))
-                    .text_size(px(10.0))
-                    .text_color(rgb(0x6f788b))
+                    .text_size(px(10.5))
+                    .text_color(rgb(0x8c96ab))
                     .child("No script nodes with a language in this graph."),
             );
         } else {
@@ -896,7 +986,7 @@ impl SaberApp {
                         .ml_1()
                         .pl_2()
                         .border_l_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(0x3a4358))
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -907,13 +997,16 @@ impl SaberApp {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(0x8c96ab))
+                                        .flex_none()
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(0xd0d8e7))
                                         .child(label),
                                 )
+                                .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
                                 .child(self.small_button(
                                     add_id,
-                                    "+".into(),
+                                    "+ New Variable".into(),
                                     false,
                                     cx,
                                     move |app, window, cx| {
@@ -930,8 +1023,8 @@ impl SaberApp {
                                 vec![
                                     div()
                                         .pl(px(6.0))
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(0x6f788b))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(0x8c96ab))
                                         .child("None")
                                         .into_any_element(),
                                 ]
@@ -952,6 +1045,7 @@ impl SaberApp {
         let Some(project) = self.project.as_ref() else {
             return div().into_any_element();
         };
+        let collapsed = self.nodes_panel_collapsed;
         let definitions =
             custom_nodes_for_panel(&project.model.nodes, &self.node_panel_query.value);
         let total_custom = project
@@ -999,6 +1093,7 @@ impl SaberApp {
             };
             let has_issues = !definition.issues.is_empty();
             let definition_for_click = definition.clone();
+            let definition_for_drag = definition.clone();
             rows.push(
                 div()
                     .id(format!("sidebar-node-{}", definition.name))
@@ -1045,14 +1140,18 @@ impl SaberApp {
                             .child(meta),
                     )
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
-                        let Some(world) = app.active_graph().map(|graph| graph.pointer_world)
-                        else {
-                            app.status = "Open a graph to insert nodes".into();
-                            cx.notify();
-                            return;
-                        };
-                        let _ = app.insert_definition_at(definition_for_click.clone(), world, cx);
+                        app.inspect_sidebar_node(definition_for_click.clone(), cx);
                     }))
+                    .on_drag(
+                        SidebarNodeDrag {
+                            definition: definition_for_drag,
+                        },
+                        |drag: &SidebarNodeDrag, _offset, _window, cx| {
+                            cx.new(|_| SidebarNodeDragPreview {
+                                definition: drag.definition.clone(),
+                            })
+                        },
+                    )
                     .into_any_element(),
             );
         }
@@ -1079,7 +1178,8 @@ impl SaberApp {
                 .children(rows)
                 .into_any_element()
         };
-        div()
+        let panel = div()
+            .id("sidebar-nodes")
             .flex_none()
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -1090,23 +1190,45 @@ impl SaberApp {
             .gap_1()
             .child(
                 div()
+                    .id("sidebar-nodes-toggle")
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x1d2331)))
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        app.nodes_panel_collapsed = !app.nodes_panel_collapsed;
+                        cx.notify();
+                    }))
+                    .child(material_icon(
+                        if collapsed {
+                            "chevron_right"
+                        } else {
+                            "expand_more"
+                        },
+                        14.0,
+                        rgb(MUTED),
+                    ))
+                    .child(div().w(px(3.0)).h(px(12.0)).rounded(px(1.5)).bg(rgb(OK)))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(TEXT))
                             .child("NODES"),
                     )
+                    .child(div().flex_1())
                     .child(
                         div()
                             .text_size(px(9.0))
                             .text_color(rgb(0x6f788b))
                             .child(format!("{} custom", total_custom)),
                     ),
-            )
+            );
+        if collapsed {
+            return panel.into_any_element();
+        }
+        panel
             .child(
                 div()
                     .w_full()
@@ -1248,6 +1370,7 @@ impl SaberApp {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_1()
                             .h(px(26.0))
                             .pl(px(20.0 + depth as f32 * 12.0))
                             .pr_2()
@@ -1417,13 +1540,23 @@ impl SaberApp {
                     .border_color(rgb(BORDER))
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
-                            .child(format!(
-                                "PROJECT · {}",
-                                project_display_name(&project.model.root)
-                            )),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(3.0))
+                                    .h(px(12.0))
+                                    .rounded(px(1.5))
+                                    .bg(rgb(WARNING)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("EXPLORER"),
+                            ),
                     )
                     .child(
                         div()

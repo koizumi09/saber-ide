@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell_ui::SidebarNodeDrag;
 use crate::text_editor::{
     TEXT_EDITOR_CHAR_WIDTH, TEXT_EDITOR_LINE_HEIGHT, TEXT_EDITOR_NUMBER_WIDTH, TEXT_EDITOR_PADDING,
 };
@@ -809,6 +810,41 @@ impl SaberApp {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .capture_any_mouse_up(cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_drag_move::<SidebarNodeDrag>(cx.listener(
+                |app, event: &DragMoveEvent<SidebarNodeDrag>, _window, _cx| {
+                    let origin = app.canvas_origin.get();
+                    let local = Vec2::new(
+                        event.event.position.x.as_f32() - origin.x,
+                        event.event.position.y.as_f32() - origin.y,
+                    );
+                    if let Some(graph) = app.active_graph() {
+                        app.sidebar_drag_world = Some(graph.viewport.screen_to_world(local));
+                    }
+                },
+            ))
+            .on_drop::<SidebarNodeDrag>(cx.listener(|app, drag: &SidebarNodeDrag, window, cx| {
+                let world = app
+                    .sidebar_drag_world
+                    .take()
+                    .or_else(|| app.active_graph().map(|graph| graph.pointer_world));
+                let Some(world) = world else {
+                    return;
+                };
+                let definition = app
+                    .project
+                    .as_ref()
+                    .and_then(|project| {
+                        project.model.nodes.iter().find(|candidate| {
+                            candidate.name == drag.definition.name
+                                && candidate.directory == drag.definition.directory
+                        })
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| drag.definition.clone());
+                app.insert_definition_at(definition, world, cx);
+                window.focus(&app.focus_handle, cx);
+                cx.notify();
+            }))
             .child(wire_layer);
 
         for comment in graph
