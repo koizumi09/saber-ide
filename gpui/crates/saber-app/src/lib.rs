@@ -580,6 +580,8 @@ pub struct SaberApp {
     new_node_submitting: bool,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
+    node_panel_query: TextField,
+    node_panel_search_focused: bool,
     hovered_control: Option<String>,
 }
 
@@ -1457,6 +1459,8 @@ impl SaberApp {
             new_node_submitting: false,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
+            node_panel_query: TextField::new(""),
+            node_panel_search_focused: false,
             hovered_control: None,
         }
     }
@@ -1795,6 +1799,10 @@ impl Render for SaberApp {
                 MouseButton::Left,
                 cx.listener(|app, _: &MouseDownEvent, window, cx| {
                     window.focus(&app.focus_handle, cx);
+                    if app.node_panel_search_focused {
+                        app.node_panel_search_focused = false;
+                        cx.notify();
+                    }
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()

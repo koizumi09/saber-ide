@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell_ui::custom_nodes_for_panel;
 use gpui::{Modifiers, MouseButton, TestAppContext};
 
 fn manual_new_node_state(name: &str) -> NewNodeState {
@@ -1093,6 +1094,94 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
 
     state.cycle_focus(false);
     assert_ne!(state.focus, NewNodeFocus::Name);
+}
+
+#[test]
+fn custom_nodes_panel_excludes_builtins_and_filters() {
+    let mut script = NodeDefinition::builtin("helper", 1, 1);
+    script.kind = saber_core::model::NodeKind::Script;
+    script.language = Some("python".into());
+    script.catalog_path = Some("nodes/.saber".into());
+    let mut graph = NodeDefinition::builtin("subflow", 0, 0);
+    graph.kind = saber_core::model::NodeKind::Graph;
+    graph.graph = Some("subflow.excalidraw".into());
+    let builtin = NodeDefinition::builtin("literal", 0, 0);
+    let nodes = vec![script, graph, builtin];
+
+    let all = custom_nodes_for_panel(&nodes, "");
+    assert_eq!(
+        all.iter()
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["helper", "subflow"]
+    );
+    assert!(
+        all.iter()
+            .all(|node| node.kind != saber_core::model::NodeKind::Builtin)
+    );
+    assert_eq!(
+        custom_nodes_for_panel(&nodes, "py")
+            .iter()
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["helper"]
+    );
+    assert_eq!(
+        custom_nodes_for_panel(&nodes, "SUB")
+            .iter()
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["subflow"]
+    );
+    assert!(custom_nodes_for_panel(&nodes, "literal").is_empty());
+}
+
+#[gpui::test]
+async fn nodes_panel_search_filters_custom_nodes_and_inserts(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("nodes-panel");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    app.update(cx, |app, _cx| {
+        app.node_panel_search_focused = true;
+    });
+    cx.simulate_input("increment");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.node_panel_query.value, "increment");
+        let project = app.project.as_ref().unwrap();
+        let filtered = custom_nodes_for_panel(&project.model.nodes, &app.node_panel_query.value);
+        assert_eq!(
+            filtered
+                .iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["increment"]
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(!app.node_panel_search_focused);
+    });
+
+    let before = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+    let definition = app.read_with(cx, |app, _| {
+        custom_nodes_for_panel(&app.project.as_ref().unwrap().model.nodes, "increment")
+            .into_iter()
+            .next()
+            .unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.insert_definition_at(definition, Vec2::new(300.0, 200.0), cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_graph().unwrap().graph.nodes.len(), before + 1);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
 }
 
 #[gpui::test]
