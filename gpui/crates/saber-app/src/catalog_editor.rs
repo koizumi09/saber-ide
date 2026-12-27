@@ -936,7 +936,7 @@ pub(crate) fn pin_name(pin: &Value) -> String {
 pub(crate) fn pin_type(pin: &Value) -> String {
     pin.get("type")
         .and_then(Value::as_str)
-        .unwrap_or("any")
+        .unwrap_or("Value")
         .to_string()
 }
 

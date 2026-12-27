@@ -1420,7 +1420,7 @@ fn parse_pin_label(label: &str) -> (String, String) {
             return (name.to_string(), data_type.to_string());
         }
     }
-    (trimmed.to_string(), "any".to_string())
+    (trimmed.to_string(), "Value".to_string())
 }
 
 fn map_labeled_data_pins(
@@ -1666,7 +1666,7 @@ fn map_dynamic_builtin_pins(
                     if spatial_node.title == "var" {
                         "queue".into()
                     } else {
-                        "any".into()
+                        "Value".into()
                     }
                 });
             let pin_name = if trimmed_name.is_empty() {
@@ -1781,7 +1781,7 @@ fn map_dynamic_builtin_pins(
                 &data_ins,
                 &spatial_node.id,
                 PinSide::Input,
-                &[Spec::new("tuple", "any")],
+                &[Spec::new("tuple", "Value")],
                 diagnostics,
                 &[],
             ));
@@ -1811,7 +1811,7 @@ fn map_dynamic_builtin_pins(
                     kind: PinKind::Data,
                     side: PinSide::Output,
                     label: Some(label),
-                    data_type: Some("any".into()),
+                    data_type: Some("Value".into()),
                     is_error: false,
                     ordinal,
                 });
@@ -1923,7 +1923,7 @@ fn unresolved_signal_specs(spatial_node: &SpatialNode, side: PinSide) -> Vec<Spe
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .unwrap_or("payload");
-        return vec![Spec::new(name, "any")];
+        return vec![Spec::new(name, "Value")];
     }
     pins.iter()
         .enumerate()
@@ -1935,7 +1935,7 @@ fn unresolved_signal_specs(spatial_node: &SpatialNode, side: PinSide) -> Vec<Spe
                 .filter(|label| !label.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("value{index}"));
-            Spec::new(&name, "any")
+            Spec::new(&name, "Value")
         })
         .collect()
 }

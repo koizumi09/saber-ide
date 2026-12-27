@@ -71,12 +71,12 @@ pub fn builtin_nodes() -> Vec<NodeDefinition> {
         NodeDefinition::builtin("fork", 1, 2),
         NodeDefinition::builtin("join", 2, 1),
         NodeDefinition::builtin("sequence", 1, 2),
-        NodeDefinition::builtin("emit", 1, 1).with_inputs(&[("payload", "any")]),
-        NodeDefinition::builtin("listen", 0, 1).with_outputs(&[("payload", "any")]),
+        NodeDefinition::builtin("emit", 1, 1).with_inputs(&[("payload", "Value")]),
+        NodeDefinition::builtin("listen", 0, 1).with_outputs(&[("payload", "Value")]),
         NodeDefinition::builtin("var", 0, 0).with_outputs(&[("value", "queue")]),
         NodeDefinition::builtin("var_set", 1, 1)
-            .with_inputs(&[("value", "any")])
-            .with_outputs(&[("value", "any")]),
+            .with_inputs(&[("value", "Value")])
+            .with_outputs(&[("value", "Value")]),
         NodeDefinition::builtin("queue_add", 1, 1)
             .with_inputs(&[("queue", "queue"), ("callable", "callable")])
             .with_outputs(&[("job", "job")])
@@ -95,10 +95,10 @@ pub fn builtin_nodes() -> Vec<NodeDefinition> {
         NodeDefinition::builtin("callable_runner", 1, 1).with_inputs(&[("callable", "callable")]),
         NodeDefinition::builtin("await", 1, 2)
             .with_inputs(&[("job", "job")])
-            .with_outputs(&[("result", "any"), ("error", "string")]),
+            .with_outputs(&[("result", "Value"), ("error", "string")]),
         NodeDefinition::builtin("break_tuple", 0, 0)
-            .with_inputs(&[("tuple", "any")])
-            .with_outputs(&[("item0", "any"), ("item1", "any")]),
+            .with_inputs(&[("tuple", "Value")])
+            .with_outputs(&[("item0", "Value"), ("item1", "Value")]),
     ]
 }
 

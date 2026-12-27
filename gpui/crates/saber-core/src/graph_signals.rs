@@ -27,7 +27,7 @@ pub fn is_valid_signal_output_type(type_name: &str) -> bool {
     }
     if matches!(
         text,
-        "bool" | "int" | "float" | "string" | "bytes" | "any" | "queue" | "callable" | "job"
+        "bool" | "int" | "float" | "string" | "bytes" | "Value" | "queue" | "callable" | "job"
     ) {
         return true;
     }
@@ -162,7 +162,7 @@ pub fn parse_graph_signals_detailed(raw: Option<&str>) -> GraphSignalsParseResul
         let outputs: Vec<SignalOutputDef> = match obj.get("outputs") {
             None | Some(Value::Null) => vec![SignalOutputDef {
                 name: "payload".into(),
-                data_type: "any".into(),
+                data_type: "Value".into(),
             }],
             Some(Value::Array(items)) => {
                 let mut outputs = Vec::new();
@@ -333,6 +333,14 @@ mod tests {
         assert!(codes.contains(&"signals-version"));
         assert!(codes.contains(&"signals-output"));
         assert!(codes.contains(&"signals-duplicate"));
+    }
+
+    #[test]
+    fn accepts_value_output_types() {
+        assert!(is_valid_signal_output_type("Value"));
+        assert!(is_valid_signal_output_type("list<Value>"));
+        assert!(is_valid_signal_output_type("map<string, Value>"));
+        assert!(!is_valid_signal_output_type("any"));
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub enum CanonicalValueType {
     Float,
     String,
     Bytes,
-    Any,
+    Value,
     List(Box<CanonicalValueType>),
     Map(Box<CanonicalValueType>),
 }
@@ -42,7 +42,7 @@ impl CanonicalValueType {
             Self::Float => "float".into(),
             Self::String => "string".into(),
             Self::Bytes => "bytes".into(),
-            Self::Any => "any".into(),
+            Self::Value => "Value".into(),
             Self::List(inner) => format!("list<{}>", inner.format()),
             Self::Map(inner) => format!("map<string, {}>", inner.format()),
         }
@@ -75,7 +75,7 @@ fn parse_canonical_type_inner(text: &str) -> Result<CanonicalValueType, String> 
         "float" => return Ok(CanonicalValueType::Float),
         "string" => return Ok(CanonicalValueType::String),
         "bytes" => return Ok(CanonicalValueType::Bytes),
-        "any" => return Ok(CanonicalValueType::Any),
+        "Value" => return Ok(CanonicalValueType::Value),
         "queue" | "callable" | "job" => {
             return Err(format!(
                 "type '{text}' is a resource type; use 'queue' only for queue variables"
@@ -100,10 +100,10 @@ fn parse_canonical_type_inner(text: &str) -> Result<CanonicalValueType, String> 
         )));
     }
     if text == "list" {
-        return Ok(CanonicalValueType::List(Box::new(CanonicalValueType::Any)));
+        return Ok(CanonicalValueType::List(Box::new(CanonicalValueType::Value)));
     }
     if text == "map" {
-        return Ok(CanonicalValueType::Map(Box::new(CanonicalValueType::Any)));
+        return Ok(CanonicalValueType::Map(Box::new(CanonicalValueType::Value)));
     }
     Err(format!("unsupported type '{text}'"))
 }
@@ -114,7 +114,7 @@ pub fn parse_canonical_value_type(text: &str) -> Result<String, String> {
 
 pub fn infer_python_value_type(value: &Value) -> String {
     match value {
-        Value::Null => "any".into(),
+        Value::Null => "Value".into(),
         Value::Bool(_) => "bool".into(),
         Value::Number(number) => {
             if number.is_i64() || number.is_u64() {
@@ -126,31 +126,31 @@ pub fn infer_python_value_type(value: &Value) -> String {
         Value::String(_) => "string".into(),
         Value::Array(items) => {
             if items.is_empty() {
-                return "list<any>".into();
+                return "list<Value>".into();
             }
             let types: std::collections::HashSet<String> =
                 items.iter().map(infer_python_value_type).collect();
             if types.len() == 1 {
                 let item_type = types.into_iter().next().unwrap();
-                if item_type != "any" {
+                if item_type != "Value" {
                     return format!("list<{item_type}>");
                 }
             }
-            "list<any>".into()
+            "list<Value>".into()
         }
         Value::Object(entries) => {
             if entries.is_empty() {
-                return "map<string, any>".into();
+                return "map<string, Value>".into();
             }
             let types: std::collections::HashSet<String> =
                 entries.values().map(infer_python_value_type).collect();
             if types.len() == 1 {
                 let value_type = types.into_iter().next().unwrap();
-                if value_type != "any" {
+                if value_type != "Value" {
                     return format!("map<string, {value_type}>");
                 }
             }
-            "map<string, any>".into()
+            "map<string, Value>".into()
         }
     }
 }
@@ -241,7 +241,7 @@ impl<'a> RustTypeParser<'a> {
             "f32" | "f64" | "float" => "float".to_string(),
             "String" | "str" | "string" => "string".to_string(),
             "bytes" | "Bytes" => "bytes".to_string(),
-            "any" | "SaberValue" => "any".to_string(),
+            "Value" | "SaberValue" => "Value".to_string(),
             "Vec" | "list" => {
                 self.expect('<')?;
                 let inner_name = self.peek_identifier();
@@ -304,7 +304,7 @@ pub fn default_value_for_type(type_name: &str) -> Result<Value, String> {
         "int" => json!(0),
         "float" => json!(0),
         "string" | "bytes" => json!(""),
-        "any" => Value::Null,
+        "Value" => Value::Null,
         _ => return Err(format!("unsupported variable type '{type_name}'")),
     })
 }
@@ -332,7 +332,7 @@ fn coerce_inner(value: &Value, parsed: &CanonicalValueType) -> Result<Value, Str
             .as_str()
             .map(|text| json!(text))
             .ok_or_else(|| "expected a string".to_string()),
-        CanonicalValueType::Any => Ok(value.clone()),
+        CanonicalValueType::Value => Ok(value.clone()),
         CanonicalValueType::List(inner) => {
             let Some(items) = value.as_array() else {
                 return Err("expected an array".into());
@@ -557,7 +557,7 @@ pub fn parse_graph_vars_detailed(raw: Option<&str>) -> GraphVarsParseResult {
             let inferred = infer_python_value_type(&value);
             if let Some(raw_type) = raw_type.and_then(Value::as_str) {
                 let trimmed = raw_type.trim();
-                if !trimmed.is_empty() && trimmed != "any" && trimmed != inferred {
+                if !trimmed.is_empty() && trimmed != "Value" && trimmed != inferred {
                     push_issue(
                         &mut issues,
                         "vars-type",
@@ -1358,5 +1358,34 @@ mod tests {
         assert_eq!(variable_default_text("int").unwrap(), "0");
         assert_eq!(variable_default_text("string").unwrap(), "\"\"");
         assert_eq!(variable_default_text("list<int>").unwrap(), "[]");
+    }
+
+    #[test]
+    fn canonical_value_type_replaces_any() {
+        assert_eq!(parse_canonical_value_type("Value").unwrap(), "Value");
+        assert_eq!(parse_canonical_value_type("list<Value>").unwrap(), "list<Value>");
+        assert_eq!(
+            parse_canonical_value_type("map<string, Value>").unwrap(),
+            "map<string, Value>"
+        );
+        assert_eq!(parse_canonical_value_type("list").unwrap(), "list<Value>");
+        assert_eq!(
+            parse_canonical_value_type("map").unwrap(),
+            "map<string, Value>"
+        );
+        assert_eq!(parse_rust_variable_type("SaberValue").unwrap(), "Value");
+        assert_eq!(parse_rust_variable_type("Value").unwrap(), "Value");
+        assert_eq!(default_value_for_type("Value").unwrap(), Value::Null);
+        assert_eq!(coerce_value_for_type(&json!({"a": [1]}), "Value").unwrap(), json!({"a": [1]}));
+        assert_eq!(infer_python_value_type(&Value::Null), "Value");
+        assert_eq!(
+            infer_python_value_type(&json!([1, "x"])),
+            "list<Value>"
+        );
+        assert_eq!(
+            infer_python_value_type(&json!({"a": 1, "b": "x"})),
+            "map<string, Value>"
+        );
+        assert!(parse_canonical_value_type("any").is_err());
     }
 }

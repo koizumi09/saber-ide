@@ -497,7 +497,7 @@ impl SaberApp {
                         .whitespace_nowrap()
                         .text_size(px((9.0 * zoom).clamp(7.0, 14.0)))
                         .text_color(rgb(MUTED))
-                        .child(pin.data_type.clone().unwrap_or_else(|| "any".into())),
+                        .child(pin.data_type.clone().unwrap_or_else(|| "Value".into())),
                 );
             let positioner = if pin.side == PinSide::Input {
                 div()
