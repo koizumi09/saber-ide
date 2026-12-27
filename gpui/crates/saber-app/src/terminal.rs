@@ -984,6 +984,7 @@ impl SaberApp {
                     app.terminal.focused = true;
                     app.hint_session = None;
                     app.section_palette = None;
+                    app.blur_section_filters();
                     window.focus(&app.focus_handle, cx);
                     cx.stop_propagation();
                     cx.notify();

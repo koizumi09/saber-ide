@@ -109,6 +109,46 @@ impl SaberApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_section_filter_row(
+        &self,
+        surface: HintSurface,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(filter) = self.named_section_filter(surface) else {
+            return div().into_any_element();
+        };
+        let id = match surface {
+            HintSurface::Explorer => "explorer-filter",
+            HintSurface::Nodes => "sidebar-node-search",
+            HintSurface::Variables => "variables-filter",
+            HintSurface::Inspector => "inspector-filter",
+            _ => "section-filter",
+        };
+        let input = input_box(
+            id.to_string(),
+            &filter.query.value,
+            filter.query.cursor,
+            filter.focused,
+            surface.filter_placeholder(),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, _: &MouseDownEvent, window, cx| {
+                window.focus(&app.focus_handle, cx);
+                app.focus_section_filter(surface, cx);
+                cx.stop_propagation();
+            }),
+        );
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(material_icon("search", 13.0, rgb(MUTED)))
+            .child(input)
+            .into_any_element()
+    }
+
     pub(crate) fn render_hint_panel(&self, modal: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(session) = self.hint_session.as_ref() else {
             return div().into_any_element();
@@ -165,9 +205,11 @@ impl SaberApp {
             );
         } else {
             let mut rows: Vec<AnyElement> = Vec::new();
-            for entry in entries.iter().take(8) {
+            let filter_selected = session.has_filter().then_some(session.result_selected);
+            for (entry_index, entry) in entries.iter().take(8).enumerate() {
                 let hovered = self.hovered_control.as_deref() == Some(entry.key.as_str());
                 let is_group = entry.group_items.is_some();
+                let selected = filter_selected == Some(entry_index);
                 let entry_for_click = entry.clone();
                 rows.push(
                     div()
@@ -179,9 +221,15 @@ impl SaberApp {
                         .py_0p5()
                         .rounded(px(3.0))
                         .border_1()
-                        .border_color(rgb(if hovered { ACCENT } else { BORDER }))
+                        .border_color(rgb(if selected || hovered { ACCENT } else { BORDER }))
                         .cursor_pointer()
-                        .bg(rgb(if hovered { 0x263046 } else { PANEL_ALT }))
+                        .bg(rgb(if selected {
+                            0x263452
+                        } else if hovered {
+                            0x263046
+                        } else {
+                            PANEL_ALT
+                        }))
                         .on_hover(hover_listener(cx, entry.key.clone()))
                         .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
                             window.focus(&app.focus_handle, cx);
@@ -362,7 +410,7 @@ impl SaberApp {
         let Some(session) = self.hint_session.as_ref() else {
             return div().into_any_element();
         };
-        if session.surface == HintSurface::Modal {
+        if session.surface == HintSurface::Modal || session.surface.is_named_filter() {
             return div().into_any_element();
         }
         div()
@@ -552,6 +600,7 @@ impl HintSession {
             mode: self.mode,
             active_group: self.active_group.clone(),
             group_cursor: self.group_cursor,
+            result_selected: self.result_selected,
         }
     }
 }

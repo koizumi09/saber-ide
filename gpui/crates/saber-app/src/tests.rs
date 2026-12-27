@@ -1198,13 +1198,13 @@ async fn nodes_panel_search_filters_custom_nodes_and_inserts(cx: &mut TestAppCon
     cx.run_until_parked();
 
     app.update(cx, |app, _cx| {
-        app.node_panel_search_focused = true;
+        app.node_filter.focused = true;
     });
     cx.simulate_input("increment");
     app.read_with(cx, |app, _| {
-        assert_eq!(app.node_panel_query.value, "increment");
+        assert_eq!(app.node_filter.query.value, "increment");
         let project = app.project.as_ref().unwrap();
-        let filtered = custom_nodes_for_panel(&project.model.nodes, &app.node_panel_query.value);
+        let filtered = custom_nodes_for_panel(&project.model.nodes, &app.node_filter.query.value);
         assert_eq!(
             filtered
                 .iter()
@@ -1215,7 +1215,7 @@ async fn nodes_panel_search_filters_custom_nodes_and_inserts(cx: &mut TestAppCon
     });
     cx.simulate_keystrokes("escape");
     app.read_with(cx, |app, _| {
-        assert!(!app.node_panel_search_focused);
+        assert!(!app.node_filter.focused);
     });
 
     let before = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
@@ -4855,4 +4855,210 @@ fn loaded_keybindings_receive_new_default_actions() {
         Some("Alt+s")
     );
     assert_eq!(merged.len(), KEYBINDING_ACTIONS.len());
+}
+
+#[gpui::test]
+async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("section-filter-nav");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    cx.run_until_parked();
+
+    // Explorer filter lives inside the Explorer section and is slot 1 of hint mode.
+    cx.simulate_keystrokes("alt-s");
+    cx.simulate_input("explor");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().surface,
+            HintSurface::Explorer
+        );
+    });
+    cx.simulate_keystrokes("1");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().mode,
+            HintMode::EditingFilter
+        );
+        assert!(app.explorer_filter.focused);
+    });
+    cx.simulate_input("branch");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.explorer_filter.query.value, "branch");
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Explorer)
+                .as_deref(),
+            Some("file-branch.excalidraw")
+        );
+        for key in ["file-reference.excalidraw", "file-scripts/math.py"] {
+            assert!(
+                app.filtered_section_entries(
+                    HintSurface::Explorer,
+                    &app.explorer_filter.query.value
+                )
+                .iter()
+                .all(|entry| entry.key != key)
+            );
+        }
+    });
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("branch.excalidraw")
+        );
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().mode,
+            HintMode::EditingFilter
+        );
+        assert!(app.explorer_filter.focused);
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.hint_session.as_ref().unwrap().mode, HintMode::Armed);
+        assert!(!app.explorer_filter.focused);
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.hint_session.is_none());
+        assert_eq!(app.explorer_filter.query.value, "branch");
+        assert!(!app.explorer_filter.focused);
+    });
+
+    // Nodes filter also works outside hint mode, with arrow selection + Enter.
+    let before = app.read_with(cx, |app, _| app.active_tab().map(|tab| tab.path.clone()));
+    app.update(cx, |app, _| {
+        app.node_filter.focused = true;
+    });
+    cx.simulate_input("is_");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.node_filter.query.value, "is_");
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Nodes)
+                .as_deref(),
+            Some("sidebar-node-is_negative")
+        );
+    });
+    cx.simulate_keystrokes("down");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Nodes)
+                .as_deref(),
+            Some("sidebar-node-is_positive")
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.inspected_node.as_ref().map(|node| node.name.as_str()),
+            Some("is_positive")
+        );
+        assert!(app.node_filter.focused);
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(!app.node_filter.focused);
+        assert_eq!(app.active_tab().map(|tab| tab.path.clone()), before);
+    });
+
+    // Variables & Signals filter: arrow down/up navigates filtered rows, Enter opens selected.
+    app.update(cx, |app, cx| {
+        if let Some(graph) = app.active_graph_mut() {
+            graph.variables.push(saber_core::model::GraphVariableDef {
+                id: None,
+                name: "timer".into(),
+                data_type: "int".into(),
+                scope: None,
+                language: None,
+                declared_type: None,
+                kind: None,
+                capacity: None,
+                on_full: None,
+                initial_value: Some(serde_json::json!(0)),
+            });
+            graph
+                .signals
+                .push(saber_core::model::GraphSignalDef::legacy("tick"));
+        }
+        app.variables_filter.focused = true;
+        cx.notify();
+    });
+    cx.simulate_input("t");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Variables)
+                .as_deref(),
+            Some("graph-signal-tick")
+        );
+    });
+    cx.simulate_keystrokes("down");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Variables)
+                .as_deref(),
+            Some("graph-variable-timer")
+        );
+    });
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.modal, Some(Modal::Signal(_))));
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        // Opening a modal blurred the section filter.
+        assert!(!app.variables_filter.focused);
+    });
+
+    // Inspector filter replaces inspector content with the filtered actions and navigates them.
+    let definition = app.read_with(cx, |app, _| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|definition| definition.kind == NodeKind::Script && definition.script.is_some())
+            .cloned()
+            .expect("script definition")
+    });
+    app.update(cx, |app, cx| {
+        app.inspected_node = Some(definition);
+        app.inspector_filter = crate::hint_mode::SectionFilter::new();
+        app.inspector_filter.focused = true;
+        cx.notify();
+    });
+    cx.simulate_input("open");
+    let entries = app.read_with(cx, |app, _| {
+        app.filtered_section_entries(HintSurface::Inspector, &app.inspector_filter.query.value)
+    });
+    assert!(
+        entries.len() >= 2,
+        "expected multiple inspector 'open' actions"
+    );
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Inspector),
+            Some(entries[0].key.clone())
+        );
+    });
+    cx.simulate_keystrokes("down");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.section_filter_selected_key(HintSurface::Inspector),
+            Some(entries[1].key.clone())
+        );
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert!(app.active_tab().is_some());
+        assert!(app.inspector_filter.focused);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
 }

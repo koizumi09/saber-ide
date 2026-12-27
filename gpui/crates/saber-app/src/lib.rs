@@ -696,8 +696,10 @@ pub struct SaberApp {
     new_node_submitting: bool,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
-    node_panel_query: TextField,
-    node_panel_search_focused: bool,
+    explorer_filter: hint_mode::SectionFilter,
+    node_filter: hint_mode::SectionFilter,
+    variables_filter: hint_mode::SectionFilter,
+    inspector_filter: hint_mode::SectionFilter,
     hovered_control: Option<String>,
     hovered_comment: Option<String>,
     inspected_node: Option<NodeDefinition>,
@@ -1588,8 +1590,10 @@ impl SaberApp {
             new_node_submitting: false,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
-            node_panel_query: TextField::new(""),
-            node_panel_search_focused: false,
+            explorer_filter: hint_mode::SectionFilter::new(),
+            node_filter: hint_mode::SectionFilter::new(),
+            variables_filter: hint_mode::SectionFilter::new(),
+            inspector_filter: hint_mode::SectionFilter::new(),
             hovered_control: None,
             hovered_comment: None,
             inspected_node: None,
@@ -1948,6 +1952,8 @@ impl Render for SaberApp {
                                         .is_some_and(|session| !session.surface.is_modal());
                                     if had_section_hints {
                                         app.hint_session = None;
+                                    }
+                                    if app.blur_section_filters() || had_section_hints {
                                         cx.notify();
                                     }
                                 }),
@@ -1961,6 +1967,8 @@ impl Render for SaberApp {
                                         .is_some_and(|session| !session.surface.is_modal());
                                     if had_section_hints {
                                         app.hint_session = None;
+                                    }
+                                    if app.blur_section_filters() || had_section_hints {
                                         cx.notify();
                                     }
                                 }),
@@ -2038,8 +2046,7 @@ impl Render for SaberApp {
                 MouseButton::Left,
                 cx.listener(|app, _: &MouseDownEvent, window, cx| {
                     window.focus(&app.focus_handle, cx);
-                    if app.node_panel_search_focused {
-                        app.node_panel_search_focused = false;
+                    if app.blur_section_filters() {
                         cx.notify();
                     }
                     if app.context_menu.is_some()

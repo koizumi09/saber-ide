@@ -1,6 +1,6 @@
 use super::*;
 use crate::input::apply_text_field_key;
-use crate::shell_ui::custom_nodes_for_panel;
+use crate::shell_ui::{custom_nodes_for_panel, graph_languages_in_graph};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HintSurface {
@@ -63,6 +63,23 @@ impl HintSurface {
         matches!(self, Self::Modal)
     }
 
+    pub(crate) fn is_named_filter(self) -> bool {
+        matches!(
+            self,
+            Self::Explorer | Self::Nodes | Self::Variables | Self::Inspector
+        )
+    }
+
+    pub(crate) fn filter_placeholder(self) -> &'static str {
+        match self {
+            Self::Explorer => "Filter files…",
+            Self::Nodes => "Search custom nodes…",
+            Self::Variables => "Filter variables & signals…",
+            Self::Inspector => "Filter inspector actions…",
+            _ => "Filter this surface…",
+        }
+    }
+
     pub(crate) fn available(self, app: &SaberApp) -> bool {
         match self {
             Self::TopBar | Self::StatusBar => true,
@@ -83,12 +100,30 @@ pub(crate) enum HintMode {
     EditingField,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SectionFilter {
+    pub(crate) query: TextField,
+    pub(crate) focused: bool,
+    pub(crate) selected: usize,
+}
+
+impl SectionFilter {
+    pub(crate) fn new() -> Self {
+        Self {
+            query: TextField::new(""),
+            focused: false,
+            selected: 0,
+        }
+    }
+}
+
 pub(crate) struct HintSession {
     pub(crate) surface: HintSurface,
     pub(crate) query: TextField,
     pub(crate) mode: HintMode,
     pub(crate) active_group: Option<String>,
     pub(crate) group_cursor: usize,
+    pub(crate) result_selected: usize,
 }
 
 impl HintSession {
@@ -99,6 +134,7 @@ impl HintSession {
             mode: HintMode::Armed,
             active_group: None,
             group_cursor: 0,
+            result_selected: 0,
         }
     }
 
@@ -175,6 +211,67 @@ impl HintEntry {
             kind: HintEntryKind::Group { items },
         }
     }
+}
+
+fn explorer_hint_entry(entry: &FileEntry) -> HintEntry {
+    let label = entry.name.clone();
+    let detail = Some(entry.relative_path.clone());
+    match entry.kind {
+        FileKind::Dir => HintEntry::action(
+            format!("dir-{}", entry.relative_path),
+            label,
+            detail,
+            HintAction::ExplorerToggleDir(entry.relative_path.clone()),
+        ),
+        FileKind::File => HintEntry::action(
+            format!("file-{}", entry.relative_path),
+            label,
+            detail,
+            HintAction::ExplorerOpen(entry.relative_path.clone()),
+        ),
+    }
+}
+
+fn node_hint_entry(definition: &NodeDefinition) -> HintEntry {
+    let key = format!("sidebar-node-{}", definition.name);
+    let detail = definition
+        .language
+        .clone()
+        .or_else(|| definition.catalog_path.clone())
+        .or_else(|| (definition.kind == NodeKind::Graph).then(|| "graph".to_string()));
+    HintEntry::action(
+        key,
+        definition.name.clone(),
+        detail,
+        HintAction::NodeInspect(definition.name.clone()),
+    )
+}
+
+fn variable_hint_entry(variable: &saber_core::model::GraphVariableDef) -> HintEntry {
+    let key = format!("graph-variable-{}", variable.name);
+    let detail = match variable.language.as_deref() {
+        Some(language) => format!("variable · {language} · {}", variable.data_type),
+        None => format!("variable · {}", variable.data_type),
+    };
+    HintEntry::action(
+        key,
+        variable.name.clone(),
+        Some(detail),
+        HintAction::VariableOpen(variable.name.clone()),
+    )
+}
+
+fn signal_hint_entry(signal: &saber_core::model::GraphSignalDef) -> HintEntry {
+    HintEntry::action(
+        format!("graph-signal-{}", signal.id),
+        signal.name.clone(),
+        Some(format!("signal · {} output(s)", signal.outputs.len())),
+        HintAction::SignalEdit(signal.id.clone()),
+    )
+}
+
+fn hint_entry_matches(query: &str, entry: &HintEntry) -> bool {
+    hint_matches(query, &entry.label, entry.detail.as_deref(), &entry.key)
 }
 
 #[derive(Clone, Debug)]
@@ -311,24 +408,8 @@ impl SaberApp {
                 .collapsed
                 .iter()
                 .any(|dir| entry.relative_path.starts_with(&format!("{dir}/")));
-            let hidden_flag = is_hidden;
-            let label = entry.name.clone();
-            let detail = Some(entry.relative_path.clone());
-            let item = match entry.kind {
-                FileKind::Dir => HintEntry::action(
-                    format!("dir-{}", entry.relative_path),
-                    label,
-                    detail,
-                    HintAction::ExplorerToggleDir(entry.relative_path.clone()),
-                ),
-                FileKind::File => HintEntry::action(
-                    format!("file-{}", entry.relative_path),
-                    label,
-                    detail,
-                    HintAction::ExplorerOpen(entry.relative_path.clone()),
-                ),
-            };
-            if hidden_flag {
+            let item = explorer_hint_entry(entry);
+            if is_hidden {
                 hidden.push(item);
             } else {
                 visible.push(item);
@@ -355,21 +436,8 @@ impl SaberApp {
             return Vec::new();
         };
         custom_nodes_for_panel(&project.model.nodes, "")
-            .into_iter()
-            .map(|definition| {
-                let key = format!("sidebar-node-{}", definition.name);
-                let detail = definition
-                    .language
-                    .clone()
-                    .or_else(|| definition.catalog_path.clone())
-                    .or_else(|| (definition.kind == NodeKind::Graph).then(|| "graph".to_string()));
-                HintEntry::action(
-                    key,
-                    definition.name.clone(),
-                    detail,
-                    HintAction::NodeInspect(definition.name),
-                )
-            })
+            .iter()
+            .map(node_hint_entry)
             .collect()
     }
 
@@ -379,20 +447,10 @@ impl SaberApp {
         };
         let mut entries = Vec::new();
         for signal in &graph.signals {
-            entries.push(HintEntry::action(
-                format!("graph-signal-{}", signal.id),
-                signal.name.clone(),
-                Some(format!("signal · {} output(s)", signal.outputs.len())),
-                HintAction::SignalEdit(signal.id.clone()),
-            ));
+            entries.push(signal_hint_entry(signal));
         }
         for variable in &graph.variables {
-            entries.push(HintEntry::action(
-                format!("graph-variable-{}", variable.name),
-                variable.name.clone(),
-                Some(format!("variable · {}", variable.data_type)),
-                HintAction::VariableOpen(variable.name.clone()),
-            ));
+            entries.push(variable_hint_entry(variable));
         }
         entries.push(HintEntry::action(
             "add-signal",
@@ -707,7 +765,432 @@ impl SaberApp {
         hint_modal::modal_hint_entries(self)
     }
 
+    pub(crate) fn filtered_section_entries(
+        &self,
+        surface: HintSurface,
+        query: &str,
+    ) -> Vec<HintEntry> {
+        let needle = query.trim();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        match surface {
+            HintSurface::Explorer => {
+                let Some(project) = self.project.as_ref() else {
+                    return Vec::new();
+                };
+                project
+                    .model
+                    .entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let item = explorer_hint_entry(entry);
+                        hint_entry_matches(needle, &item).then_some(item)
+                    })
+                    .collect()
+            }
+            HintSurface::Nodes => {
+                let Some(project) = self.project.as_ref() else {
+                    return Vec::new();
+                };
+                custom_nodes_for_panel(&project.model.nodes, needle)
+                    .iter()
+                    .map(node_hint_entry)
+                    .collect()
+            }
+            HintSurface::Variables => {
+                let Some(graph) = self.active_graph() else {
+                    return Vec::new();
+                };
+                let mut entries = Vec::new();
+                for signal in &graph.signals {
+                    let item = signal_hint_entry(signal);
+                    if hint_entry_matches(needle, &item) {
+                        entries.push(item);
+                    }
+                }
+                for variable in graph
+                    .variables
+                    .iter()
+                    .filter(|variable| variable.language.is_none())
+                {
+                    let item = variable_hint_entry(variable);
+                    if hint_entry_matches(needle, &item) {
+                        entries.push(item);
+                    }
+                }
+                for language in graph_languages_in_graph(&graph.graph) {
+                    for variable in graph
+                        .variables
+                        .iter()
+                        .filter(|variable| variable.language.as_deref() == Some(language))
+                    {
+                        let item = variable_hint_entry(variable);
+                        if hint_entry_matches(needle, &item) {
+                            entries.push(item);
+                        }
+                    }
+                }
+                entries
+            }
+            HintSurface::Inspector => self
+                .hint_entries_inspector()
+                .into_iter()
+                .filter(|entry| hint_entry_matches(needle, entry))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn named_section_filter(&self, surface: HintSurface) -> Option<&SectionFilter> {
+        match surface {
+            HintSurface::Explorer => Some(&self.explorer_filter),
+            HintSurface::Nodes => Some(&self.node_filter),
+            HintSurface::Variables => Some(&self.variables_filter),
+            HintSurface::Inspector => Some(&self.inspector_filter),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn named_section_filter_mut(
+        &mut self,
+        surface: HintSurface,
+    ) -> Option<&mut SectionFilter> {
+        match surface {
+            HintSurface::Explorer => Some(&mut self.explorer_filter),
+            HintSurface::Nodes => Some(&mut self.node_filter),
+            HintSurface::Variables => Some(&mut self.variables_filter),
+            HintSurface::Inspector => Some(&mut self.inspector_filter),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn blur_section_filters(&mut self) -> bool {
+        let mut changed = false;
+        for surface in [
+            HintSurface::Explorer,
+            HintSurface::Nodes,
+            HintSurface::Variables,
+            HintSurface::Inspector,
+        ] {
+            if let Some(filter) = self.named_section_filter_mut(surface)
+                && (filter.focused || filter.selected != 0)
+            {
+                filter.focused = false;
+                filter.selected = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn active_section_filter_surface(&self) -> Option<HintSurface> {
+        [
+            HintSurface::Explorer,
+            HintSurface::Nodes,
+            HintSurface::Variables,
+            HintSurface::Inspector,
+        ]
+        .into_iter()
+        .find(|surface| {
+            self.named_section_filter(*surface)
+                .is_some_and(|filter| filter.focused)
+        })
+    }
+
+    pub(crate) fn focus_section_filter(&mut self, surface: HintSurface, cx: &mut Context<Self>) {
+        if !surface.is_named_filter() {
+            return;
+        }
+        for other in [
+            HintSurface::Explorer,
+            HintSurface::Nodes,
+            HintSurface::Variables,
+            HintSurface::Inspector,
+        ] {
+            if other != surface
+                && let Some(filter) = self.named_section_filter_mut(other)
+            {
+                filter.focused = false;
+                filter.selected = 0;
+            }
+        }
+        if let Some(filter) = self.named_section_filter_mut(surface) {
+            filter.focused = true;
+        }
+        let query = self
+            .named_section_filter(surface)
+            .map(|filter| filter.query.clone())
+            .unwrap_or_default();
+        match self.hint_session.as_mut() {
+            Some(session) if session.surface == surface => {
+                session.mode = HintMode::EditingFilter;
+                session.active_group = None;
+                session.group_cursor = 0;
+                session.result_selected = 0;
+                session.query = query;
+            }
+            Some(session) if !session.surface.is_modal() => {
+                let mut next = HintSession::new(surface);
+                next.mode = HintMode::EditingFilter;
+                next.query = query;
+                self.hint_session = Some(next);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn section_filter_key_set(&self, surface: HintSurface) -> Option<HashSet<String>> {
+        let filter = self.named_section_filter(surface)?;
+        let query = filter.query.value.trim();
+        if query.is_empty() {
+            return None;
+        }
+        Some(
+            self.filtered_section_entries(surface, query)
+                .into_iter()
+                .map(|entry| entry.key)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn section_filter_selected_key(&self, surface: HintSurface) -> Option<String> {
+        let filter = self.named_section_filter(surface)?;
+        let query = filter.query.value.trim();
+        if query.is_empty() {
+            return None;
+        }
+        let entries = self.filtered_section_entries(surface, query);
+        if entries.is_empty() {
+            return None;
+        }
+        let index = filter.selected.min(entries.len() - 1);
+        Some(entries[index].key.clone())
+    }
+
+    fn move_section_filter_selection(&mut self, surface: HintSurface, delta: isize) {
+        let len = self
+            .named_section_filter(surface)
+            .map(|filter| {
+                let query = filter.query.value.trim();
+                if query.is_empty() {
+                    0
+                } else {
+                    self.filtered_section_entries(surface, query).len()
+                }
+            })
+            .unwrap_or(0);
+        let Some(filter) = self.named_section_filter_mut(surface) else {
+            return;
+        };
+        if len == 0 {
+            filter.selected = 0;
+            return;
+        }
+        let current = filter.selected.min(len - 1);
+        filter.selected = if delta < 0 {
+            (current + len - 1) % len
+        } else {
+            (current + 1) % len
+        };
+    }
+
+    fn activate_section_filter_selection(
+        &mut self,
+        surface: HintSurface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let action = self.named_section_filter(surface).and_then(|filter| {
+            let query = filter.query.value.trim();
+            if query.is_empty() {
+                return None;
+            }
+            let entries = self.filtered_section_entries(surface, query);
+            let entry = entries.get(filter.selected.min(entries.len().saturating_sub(1)))?;
+            match &entry.kind {
+                HintEntryKind::Action(action) => Some(action.clone()),
+                HintEntryKind::Group { .. } => None,
+            }
+        });
+        if let Some(action) = action {
+            self.dispatch_hint_action(action, window, cx);
+            self.ensure_modal_hint_session();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn handle_section_filter_key(
+        &mut self,
+        surface: HintSurface,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.to_ascii_lowercase();
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        match key.as_str() {
+            "escape" => {
+                if let Some(filter) = self.named_section_filter_mut(surface) {
+                    filter.focused = false;
+                }
+                cx.notify();
+            }
+            "arrowdown" | "down" => {
+                self.move_section_filter_selection(surface, 1);
+                cx.notify();
+            }
+            "arrowup" | "up" => {
+                self.move_section_filter_selection(surface, -1);
+                cx.notify();
+            }
+            "enter" => {
+                if self.activate_section_filter_selection(surface, window, cx) {
+                    cx.notify();
+                }
+            }
+            _ => {
+                let changed = self
+                    .named_section_filter_mut(surface)
+                    .is_some_and(|filter| {
+                        let changed = apply_text_field_key(
+                            &mut filter.query,
+                            &key,
+                            keystroke.key_char.as_deref(),
+                            ctrl,
+                            alt,
+                        );
+                        if changed {
+                            filter.selected = 0;
+                        }
+                        changed
+                    });
+                let query = self
+                    .named_section_filter(surface)
+                    .map(|filter| filter.query.clone());
+                if changed
+                    && let Some(session) = self.hint_session.as_mut()
+                    && session.surface == surface
+                {
+                    session.query = query.unwrap_or_default();
+                }
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    fn handle_named_filter_editing_key(
+        &mut self,
+        surface: HintSurface,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.to_ascii_lowercase();
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        match key.as_str() {
+            "escape" => {
+                let query = self
+                    .named_section_filter(surface)
+                    .map(|filter| filter.query.clone());
+                if let Some(session) = self.hint_session.as_mut() {
+                    session.mode = HintMode::Armed;
+                    session.active_group = None;
+                    if let Some(query) = query {
+                        session.query = query;
+                    }
+                }
+                if let Some(filter) = self.named_section_filter_mut(surface) {
+                    filter.focused = false;
+                }
+                cx.notify();
+            }
+            "arrowdown" | "down" => {
+                self.move_section_filter_selection(surface, 1);
+                cx.notify();
+            }
+            "arrowup" | "up" => {
+                self.move_section_filter_selection(surface, -1);
+                cx.notify();
+            }
+            "enter" => {
+                self.activate_section_filter_selection(surface, window, cx);
+                cx.notify();
+            }
+            _ => {
+                let changed = self
+                    .named_section_filter_mut(surface)
+                    .is_some_and(|filter| {
+                        let changed = apply_text_field_key(
+                            &mut filter.query,
+                            &key,
+                            keystroke.key_char.as_deref(),
+                            ctrl,
+                            alt,
+                        );
+                        if changed {
+                            filter.selected = 0;
+                        }
+                        changed
+                    });
+                let query = self
+                    .named_section_filter(surface)
+                    .map(|filter| filter.query.clone());
+                if let Some(session) = self.hint_session.as_mut() {
+                    if changed {
+                        session.active_group = None;
+                        session.group_cursor = 0;
+                        session.result_selected = 0;
+                    }
+                    if let Some(query) = query {
+                        session.query = query;
+                    }
+                }
+                cx.notify();
+            }
+        }
+        true
+    }
+
     pub(crate) fn hint_display_entries(&self, session: &HintSession) -> Vec<DisplayHint> {
+        if session.surface.is_named_filter() {
+            let query = self
+                .named_section_filter(session.surface)
+                .map(|filter| filter.query.value.trim())
+                .unwrap_or("");
+            let entries = if query.is_empty() {
+                self.hint_entries_for(session.surface)
+            } else {
+                self.filtered_section_entries(session.surface, query)
+            };
+            return entries
+                .into_iter()
+                .take(8)
+                .enumerate()
+                .map(|(index, entry)| {
+                    let (action, group_items) = match entry.kind {
+                        HintEntryKind::Action(action) => (Some(action), None),
+                        HintEntryKind::Group { items } => (None, Some(items)),
+                    };
+                    DisplayHint {
+                        number: index as u8 + 2,
+                        key: entry.key,
+                        label: entry.label,
+                        detail: entry.detail,
+                        action,
+                        group_items,
+                    }
+                })
+                .collect();
+        }
         let entries = self.hint_entries_for(session.surface);
         let query = session.query.value.as_str();
         if query.trim().is_empty() {
@@ -792,14 +1275,6 @@ impl SaberApp {
             .is_some_and(|session| session.surface == surface && !surface.is_modal())
     }
 
-    pub(crate) fn hint_filter_text(&self, surface: HintSurface) -> Option<String> {
-        let session = self.hint_session.as_ref()?;
-        if session.surface != surface || !session.has_filter() {
-            return None;
-        }
-        Some(session.filter_text().to_lowercase())
-    }
-
     pub(crate) fn hint_badge(&self, key: &str) -> Option<AnyElement> {
         let number = self.active_hint_number(key)?;
         Some(hint_ui::hint_badge_element(number))
@@ -821,6 +1296,10 @@ impl SaberApp {
             return;
         }
         let editing_field = surface == HintSurface::Inspector && self.inspector_contract_focused;
+        let filter_query = self
+            .named_section_filter(surface)
+            .map(|filter| filter.query.clone());
+        self.blur_section_filters();
         match self.hint_session.as_mut() {
             Some(session) if session.surface == surface => {
                 session.mode = if editing_field {
@@ -830,9 +1309,16 @@ impl SaberApp {
                 };
                 session.active_group = None;
                 session.group_cursor = 0;
+                session.result_selected = 0;
+                if let Some(query) = filter_query {
+                    session.query = query;
+                }
             }
             _ => {
                 let mut session = HintSession::new(surface);
+                if let Some(query) = filter_query {
+                    session.query = query;
+                }
                 if editing_field {
                     session.mode = HintMode::EditingField;
                 }
@@ -847,6 +1333,9 @@ impl SaberApp {
     }
 
     pub(crate) fn ensure_modal_hint_session(&mut self) {
+        if self.modal.is_some() {
+            self.blur_section_filters();
+        }
         if self.modal_wants_hints() {
             self.section_palette = None;
             if self
@@ -894,6 +1383,7 @@ impl SaberApp {
             cx.notify();
             return;
         }
+        self.blur_section_filters();
         self.section_palette = Some(SectionPalette::new());
         cx.notify();
     }
@@ -906,10 +1396,14 @@ impl SaberApp {
             .hint_session
             .as_ref()
             .filter(|session| session.surface == surface)
-            .map(|session| session.query.value.clone());
+            .map(|session| session.query.clone());
+        let filter_query = self
+            .named_section_filter(surface)
+            .map(|filter| filter.query.clone());
+        self.blur_section_filters();
         let mut session = HintSession::new(surface);
-        if let Some(query) = preserved {
-            session.query = TextField::new(query);
+        if let Some(query) = preserved.or(filter_query) {
+            session.query = query;
         }
         self.hint_session = Some(session);
         self.section_palette = None;
@@ -1005,17 +1499,49 @@ impl SaberApp {
             return true;
         }
 
-        let Some(session) = self.hint_session.as_mut() else {
+        if let Some(session) = self.hint_session.as_ref() {
+            let surface = session.surface;
+            if surface.is_named_filter() {
+                if session.mode == HintMode::EditingFilter {
+                    return self.handle_named_filter_editing_key(surface, event, window, cx);
+                }
+                let has_filter = self
+                    .named_section_filter(surface)
+                    .is_some_and(|filter| !filter.query.value.trim().is_empty());
+                if session.mode == HintMode::Armed && has_filter {
+                    if matches!(key.as_str(), "arrowdown" | "down") {
+                        self.move_section_filter_selection(surface, 1);
+                        cx.notify();
+                        return true;
+                    }
+                    if matches!(key.as_str(), "arrowup" | "up") {
+                        self.move_section_filter_selection(surface, -1);
+                        cx.notify();
+                        return true;
+                    }
+                    if key == "enter" {
+                        self.activate_section_filter_selection(surface, window, cx);
+                        cx.notify();
+                        return true;
+                    }
+                }
+            }
+        }
+
+        let Some(session) = self.hint_session.as_ref() else {
             return false;
         };
         let surface = session.surface;
         let is_modal = surface.is_modal();
+        let mode = session.mode;
 
-        match session.mode {
+        match mode {
             HintMode::EditingField => {
                 if key == "escape" {
-                    session.mode = HintMode::Armed;
-                    session.active_group = None;
+                    if let Some(session) = self.hint_session.as_mut() {
+                        session.mode = HintMode::Armed;
+                        session.active_group = None;
+                    }
                     if surface == HintSurface::Inspector {
                         self.inspector_contract_focused = false;
                     }
@@ -1026,17 +1552,39 @@ impl SaberApp {
             }
             HintMode::EditingFilter => {
                 if key == "escape" {
-                    session.mode = HintMode::Armed;
+                    if let Some(session) = self.hint_session.as_mut() {
+                        session.mode = HintMode::Armed;
+                        session.active_group = None;
+                    }
+                    cx.notify();
+                    return true;
+                }
+                if matches!(key.as_str(), "arrowdown" | "down" | "arrowup" | "up") {
+                    let delta = if matches!(key.as_str(), "arrowup" | "up") {
+                        -1
+                    } else {
+                        1
+                    };
+                    let len = self.hint_display_entries(session).len();
+                    if len > 0
+                        && let Some(session) = self.hint_session.as_mut()
+                    {
+                        let current = session.result_selected.min(len - 1);
+                        session.result_selected = if delta < 0 {
+                            (current + len - 1) % len
+                        } else {
+                            (current + 1) % len
+                        };
+                    }
                     cx.notify();
                     return true;
                 }
                 if key == "enter" {
-                    let first_action = self.hint_session.as_ref().and_then(|session| {
-                        self.hint_display_entries(session)
-                            .into_iter()
-                            .find_map(|entry| entry.action)
-                    });
-                    if let Some(action) = first_action {
+                    let display = self.hint_display_entries(session);
+                    let action = display
+                        .get(session.result_selected.min(display.len().saturating_sub(1)))
+                        .and_then(|entry| entry.action.clone());
+                    if let Some(action) = action {
                         if let Some(session) = self.hint_session.as_mut() {
                             session.mode = HintMode::Armed;
                             session.active_group = None;
@@ -1047,17 +1595,22 @@ impl SaberApp {
                     }
                     return true;
                 }
-                let changed = apply_text_field_key(
-                    &mut session.query,
-                    &key,
-                    keystroke.key_char.as_deref(),
-                    ctrl,
-                    alt,
-                );
-                if changed {
-                    session.active_group = None;
-                    session.group_cursor = 0;
-                }
+                let changed = self.hint_session.as_mut().is_some_and(|session| {
+                    let changed = apply_text_field_key(
+                        &mut session.query,
+                        &key,
+                        keystroke.key_char.as_deref(),
+                        ctrl,
+                        alt,
+                    );
+                    if changed {
+                        session.active_group = None;
+                        session.group_cursor = 0;
+                        session.result_selected = 0;
+                    }
+                    changed
+                });
+                let _ = changed;
                 cx.notify();
                 return true;
             }
@@ -1083,6 +1636,7 @@ impl SaberApp {
                 return true;
             }
             self.hint_session = None;
+            self.blur_section_filters();
             cx.notify();
             return true;
         }
@@ -1095,10 +1649,24 @@ impl SaberApp {
             .filter(|digit| (1..=9).contains(digit))
         {
             if digit == 1 {
+                let surface = self.hint_session.as_ref().map(|session| session.surface);
+                let filter_query = surface
+                    .and_then(|surface| self.named_section_filter(surface))
+                    .map(|filter| filter.query.clone());
                 if let Some(session) = self.hint_session.as_mut() {
                     session.mode = HintMode::EditingFilter;
                     session.active_group = None;
                     session.group_cursor = 0;
+                    session.result_selected = 0;
+                    if let Some(query) = filter_query {
+                        session.query = query;
+                    }
+                }
+                if let Some(surface) = surface
+                    && surface.is_named_filter()
+                    && let Some(filter) = self.named_section_filter_mut(surface)
+                {
+                    filter.focused = true;
                 }
                 cx.notify();
                 return true;

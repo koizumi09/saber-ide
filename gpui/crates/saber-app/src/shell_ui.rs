@@ -143,7 +143,6 @@ impl SaberApp {
         if let Some(graph) = self.active_graph_mut() {
             graph.clear_selection();
         }
-        self.node_panel_search_focused = false;
         self.sidebar_context_menu = None;
         self.status = format!("Inspecting node '{}'", definition.name);
         cx.notify();
@@ -807,9 +806,14 @@ impl SaberApp {
         let general = variable.language.is_none();
         let row_id = format!("graph-variable-{}", variable.name);
         let badge = self.hint_badge(&row_id);
+        let selected = self
+            .section_filter_selected_key(HintSurface::Variables)
+            .as_deref()
+            == Some(row_id.as_str());
         div()
             .id(row_id)
             .relative()
+            .when(selected, |row| row.bg(rgb(0x263452)))
             .flex()
             .items_center()
             .gap_2()
@@ -908,9 +912,14 @@ impl SaberApp {
         let signal_id = signal.id.clone();
         let row_id = format!("graph-signal-{}", signal.id);
         let badge = self.hint_badge(&row_id);
+        let selected = self
+            .section_filter_selected_key(HintSurface::Variables)
+            .as_deref()
+            == Some(row_id.as_str());
         div()
             .id(row_id)
             .relative()
+            .when(selected, |row| row.bg(rgb(0x263452)))
             .flex()
             .items_center()
             .gap_2()
@@ -1047,6 +1056,11 @@ impl SaberApp {
         if collapsed {
             return panel.into_any_element();
         }
+        panel = panel.child(
+            div()
+                .pb_1()
+                .child(self.render_section_filter_row(HintSurface::Variables, cx)),
+        );
         let Some(graph) = self.active_graph() else {
             return panel
                 .child(
@@ -1059,16 +1073,17 @@ impl SaberApp {
                 )
                 .into_any_element();
         };
-        let variables_hint = self.hint_filter_text(HintSurface::Variables);
-        let matches_hint = |text: &str| {
-            variables_hint
-                .as_deref()
-                .is_none_or(|query| text.to_lowercase().contains(query))
+        let variable_keys = self.section_filter_key_set(HintSurface::Variables);
+        let filtering = variable_keys.is_some();
+        let variable_matches = |key: String| {
+            variable_keys
+                .as_ref()
+                .is_none_or(|keys| keys.contains(&key))
         };
         let variables: Vec<_> = graph
             .variables
             .iter()
-            .filter(|variable| matches_hint(&variable.name))
+            .filter(|variable| variable_matches(format!("graph-variable-{}", variable.name)))
             .cloned()
             .collect();
         let graph_path = graph.path.clone();
@@ -1085,17 +1100,18 @@ impl SaberApp {
         let signals: Vec<_> = graph
             .signals
             .iter()
-            .filter(|signal| matches_hint(&signal.name))
+            .filter(|signal| variable_matches(format!("graph-signal-{}", signal.id)))
             .cloned()
             .collect();
-        let languages: Vec<&'static str> = if variables_hint.is_some() {
-            graph_languages_in_graph(&graph.graph)
-                .into_iter()
-                .filter(|language| matches_hint(language))
-                .collect()
-        } else {
-            graph_languages_in_graph(&graph.graph)
-        };
+        let languages: Vec<&'static str> = graph_languages_in_graph(&graph.graph)
+            .into_iter()
+            .filter(|language| {
+                !filtering
+                    || variables
+                        .iter()
+                        .any(|variable| variable.language.as_deref() == Some(*language))
+            })
+            .collect();
         if variable_issue_count > 0 {
             panel = panel.child(
                 div()
@@ -1138,63 +1154,71 @@ impl SaberApp {
         );
 
         // Signal definitions.
-        panel = panel.child(self.signal_section_title(cx));
-        if signals.is_empty() {
-            panel = panel.child(
-                div()
-                    .pl(px(8.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(0x8c96ab))
-                    .child("None"),
-            );
-        } else {
-            for signal in &signals {
-                panel = panel.child(self.signal_row(signal, cx));
+        if !filtering || !signals.is_empty() {
+            panel = panel.child(self.signal_section_title(cx));
+            if signals.is_empty() {
+                panel = panel.child(
+                    div()
+                        .pl(px(8.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(0x8c96ab))
+                        .child("None"),
+                );
+            } else {
+                for signal in &signals {
+                    panel = panel.child(self.signal_row(signal, cx));
+                }
             }
         }
 
         // General (language-agnostic) section.
-        panel = panel.child(self.variable_section_title(
-            "General",
-            "add-general-variable".into(),
-            VariableCategory::General,
-            cx,
-        ));
         let general: Vec<_> = variables
             .iter()
             .filter(|variable| variable.language.is_none())
             .collect();
-        if general.is_empty() {
-            panel = panel.child(
-                div()
-                    .pl(px(8.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(0x8c96ab))
-                    .child("None"),
-            );
-        } else {
-            for variable in general {
-                panel = panel.child(self.variable_row(variable, cx));
+        if !filtering || !general.is_empty() {
+            panel = panel.child(self.variable_section_title(
+                "General",
+                "add-general-variable".into(),
+                VariableCategory::General,
+                cx,
+            ));
+            if general.is_empty() {
+                panel = panel.child(
+                    div()
+                        .pl(px(8.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(0x8c96ab))
+                        .child("None"),
+                );
+            } else {
+                for variable in general {
+                    panel = panel.child(self.variable_row(variable, cx));
+                }
             }
         }
 
         // Language specific parent section.
-        panel = panel.child(
-            div()
-                .mt_2()
-                .text_size(px(10.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xb4bfd3))
-                .child("LANGUAGE SPECIFIC"),
-        );
-        if languages.is_empty() {
+        if !filtering || !languages.is_empty() {
             panel = panel.child(
                 div()
-                    .pl(px(4.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(0x8c96ab))
-                    .child("No script nodes with a language in this graph."),
+                    .mt_2()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xb4bfd3))
+                    .child("LANGUAGE SPECIFIC"),
             );
+        }
+        if languages.is_empty() {
+            if !filtering {
+                panel = panel.child(
+                    div()
+                        .pl(px(4.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(0x8c96ab))
+                        .child("No script nodes with a language in this graph."),
+                );
+            }
         } else {
             for language in languages {
                 let (label, add_id, category) = match language {
@@ -1266,6 +1290,16 @@ impl SaberApp {
                 );
             }
         }
+        if filtering && signals.is_empty() && variables.is_empty() {
+            panel = panel.child(
+                div()
+                    .px_1()
+                    .py_1()
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED))
+                    .child("No variables or signals match this filter"),
+            );
+        }
         panel.into_any_element()
     }
 
@@ -1274,37 +1308,15 @@ impl SaberApp {
             return div().into_any_element();
         };
         let collapsed = self.nodes_panel_collapsed;
-        let hint_filter = self.hint_filter_text(HintSurface::Nodes);
-        let definitions = custom_nodes_for_panel(
-            &project.model.nodes,
-            hint_filter
-                .as_deref()
-                .unwrap_or(&self.node_panel_query.value),
-        );
-        let nodes_hint_active = self.hint_surface_active(HintSurface::Nodes);
+        let definitions =
+            custom_nodes_for_panel(&project.model.nodes, &self.node_filter.query.value);
         let total_custom = project
             .model
             .nodes
             .iter()
             .filter(|definition| definition.kind != saber_core::model::NodeKind::Builtin)
             .count();
-        let search_field = input_box(
-            "sidebar-node-search".into(),
-            &self.node_panel_query.value,
-            self.node_panel_query.cursor,
-            self.node_panel_search_focused,
-            "Search custom nodes…",
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|app, _: &MouseDownEvent, _window, cx| {
-                app.node_panel_search_focused = true;
-                app.hint_session = None;
-                app.section_palette = None;
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        );
+        let selected_node_key = self.section_filter_selected_key(HintSurface::Nodes);
         let mut rows: Vec<AnyElement> = Vec::new();
         for definition in definitions {
             let is_graph = definition.kind == saber_core::model::NodeKind::Graph;
@@ -1336,10 +1348,12 @@ impl SaberApp {
             let definition_for_drag = definition.clone();
             let row_id = format!("sidebar-node-{}", definition.name);
             let badge = self.hint_badge(&row_id);
+            let row_selected = selected_node_key.as_deref() == Some(row_id.as_str());
             rows.push(
                 div()
                     .id(row_id)
                     .relative()
+                    .when(row_selected, |row| row.bg(rgb(0x263452)))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1483,17 +1497,12 @@ impl SaberApp {
             return panel.into_any_element();
         }
         panel
-            .when(!nodes_hint_active, |panel| {
-                panel.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(material_icon("search", 13.0, rgb(MUTED)))
-                        .child(search_field),
-                )
-            })
+            .child(
+                div()
+                    .w_full()
+                    .pb_1()
+                    .child(self.render_section_filter_row(HintSurface::Nodes, cx)),
+            )
             .child(results)
             .into_any_element()
     }
@@ -1533,13 +1542,17 @@ impl SaberApp {
         };
         let active_path = self.active_tab().map(|tab| tab.path.clone());
         let abstract_files = self.abstract_file_paths();
-        let explorer_filter = self.hint_filter_text(HintSurface::Explorer);
+        let explorer_keys = self.section_filter_key_set(HintSurface::Explorer);
+        let explorer_filtering = explorer_keys.is_some();
+        let selected_explorer_key = self.section_filter_selected_key(HintSurface::Explorer);
         let mut combined: Vec<(String, AnyElement)> = Vec::new();
         for entry in &project.model.entries {
-            if let Some(query) = explorer_filter.as_deref() {
-                let matches = entry.relative_path.to_lowercase().contains(query)
-                    || entry.name.to_lowercase().contains(query);
-                if !matches {
+            if let Some(keys) = explorer_keys.as_ref() {
+                let key = match entry.kind {
+                    FileKind::Dir => format!("dir-{}", entry.relative_path),
+                    FileKind::File => format!("file-{}", entry.relative_path),
+                };
+                if !keys.contains(&key) {
                     continue;
                 }
             } else {
@@ -1558,11 +1571,13 @@ impl SaberApp {
                     let depth = entry.relative_path.matches('/').count();
                     let dir_id = format!("dir-{}", entry.relative_path);
                     let badge = self.hint_badge(&dir_id);
+                    let dir_selected = selected_explorer_key.as_deref() == Some(dir_id.as_str());
                     combined.push((
                         entry.relative_path.clone(),
                         div()
                             .id(dir_id)
                             .relative()
+                            .when(dir_selected, |row| row.bg(rgb(0x263452)))
                             .flex()
                             .items_center()
                             .gap_1()
@@ -1634,11 +1649,13 @@ impl SaberApp {
                     let actions_open = menu_open;
                     let file_id = format!("file-{}", entry.relative_path);
                     let badge = self.hint_badge(&file_id);
+                    let file_selected = selected_explorer_key.as_deref() == Some(file_id.as_str());
                     combined.push((
                         entry.relative_path.clone(),
                         div()
                             .id(file_id)
                             .relative()
+                            .when(file_selected, |row| row.bg(rgb(0x263452)))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1793,6 +1810,18 @@ impl SaberApp {
                 }
             }
         }
+        if combined.is_empty() && explorer_filtering {
+            combined.push((
+                "empty-filter".into(),
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED))
+                    .child("No files match this filter")
+                    .into_any_element(),
+            ));
+        }
         let explorer_panel = div()
             .id("sidebar-explorer")
             .relative()
@@ -1845,6 +1874,15 @@ impl SaberApp {
                             .text_color(rgb(MUTED))
                             .child(format!("{} entries", project.model.entries.len())),
                     ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(self.render_section_filter_row(HintSurface::Explorer, cx)),
             )
             .child(
                 div()

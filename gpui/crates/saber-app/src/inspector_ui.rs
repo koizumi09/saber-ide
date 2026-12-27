@@ -1,4 +1,5 @@
 use super::*;
+use crate::hint_mode::HintEntryKind;
 
 impl SaberApp {
     pub(crate) fn primary_button<F>(
@@ -924,6 +925,79 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_inspector_filter_results(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
+        let entries = self.filtered_section_entries(HintSurface::Inspector, query);
+        if entries.is_empty() {
+            return div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child("No inspector actions match this filter")
+                .into_any_element();
+        }
+        let selected_key = self.section_filter_selected_key(HintSurface::Inspector);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for entry in entries {
+            let HintEntryKind::Action(action) = entry.kind else {
+                continue;
+            };
+            let selected = selected_key.as_deref() == Some(entry.key.as_str());
+            let badge = self.hint_badge(&entry.key);
+            let action_for_click = action.clone();
+            rows.push(
+                div()
+                    .id(format!("inspector-filter-row-{}", entry.key))
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .p_2()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(rgb(if selected { ACCENT } else { BORDER }))
+                    .bg(rgb(if selected { 0x263452 } else { PANEL_ALT }))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x263046)))
+                    .when_some(badge, |row, badge| row.child(badge))
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                        window.focus(&app.focus_handle, cx);
+                        app.dispatch_hint_action(action_for_click.clone(), window, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(TEXT))
+                            .child(entry.label),
+                    )
+                    .when_some(entry.detail, |row, detail| {
+                        row.child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(MUTED))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(detail),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(format!("FILTERED ACTIONS ({})", rows.len())),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
     pub(crate) fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let graph = self.active_graph();
         let selected_wire = graph.and_then(|graph| {
@@ -936,7 +1010,10 @@ impl SaberApp {
                     .map(|wire| (graph, wire))
             })
         });
-        let content = if let Some(definition) = self.inspected_node.as_ref() {
+        let inspector_query = self.inspector_filter.query.value.trim().to_string();
+        let content = if !inspector_query.is_empty() {
+            self.render_inspector_filter_results(&inspector_query, cx)
+        } else if let Some(definition) = self.inspected_node.as_ref() {
             self.render_definition_inspector(definition, cx)
         } else if let Some((graph, comment)) = graph.and_then(|graph| {
             graph.selected_comment.as_deref().and_then(|id| {
@@ -2176,6 +2253,14 @@ impl SaberApp {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child("INSPECTOR"),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(self.render_section_filter_row(HintSurface::Inspector, cx)),
             )
             .child(
                 div()
