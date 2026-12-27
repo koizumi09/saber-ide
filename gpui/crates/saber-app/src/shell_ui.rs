@@ -1780,19 +1780,24 @@ impl SaberApp {
             let path_for_select = tab.path.clone();
             let path_for_close = tab.path.clone();
             let dirty = tab.is_dirty();
-            let kind_label = if tab.is_graph() { "graph" } else { "text" };
             let parent = parent_directory(&tab.path);
             let label = basename(&tab.path);
+            let icon_color = if label.ends_with(".excalidraw") {
+                ACCENT
+            } else if label.ends_with(".py") || label.ends_with(".rs") {
+                OK
+            } else if label.ends_with(".saber") {
+                WARNING
+            } else if label.ends_with(".vars") {
+                DATA_PIN
+            } else {
+                MUTED
+            };
             let mut label_row = div()
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(
-                    div()
-                        .text_size(px(9.0))
-                        .text_color(rgb(MUTED))
-                        .child(kind_label),
-                )
+                .child(material_icon(file_icon_name(&label), 13.0, rgb(icon_color)))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -1818,20 +1823,21 @@ impl SaberApp {
             tabs.push(
                 div()
                     .id(format!("tab-{index}"))
+                    .relative()
                     .h_full()
                     .flex()
                     .items_center()
                     .gap_1()
                     .px_2()
-                    .when(active, |row| row.bg(rgb(CANVAS)))
-                    .border_t_2()
-                    .border_color(if active {
-                        rgb(ACCENT)
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .border_r_1()
-                    .border_color(rgb(BORDER))
+                    .child(top_chamfer_tab_surface(
+                        active.then(|| rgb(CANVAS)),
+                        Some((
+                            if active { 2.0 } else { 1.0 },
+                            rgb(if active { ACCENT } else { BORDER }),
+                        )),
+                        Some((1.0, rgb(BORDER))),
+                        6.0,
+                    ))
                     .cursor_pointer()
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
                         app.activate_tab(index, window, cx);

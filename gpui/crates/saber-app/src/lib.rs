@@ -460,10 +460,6 @@ impl OpenTab {
             TabBody::Text(text) => text.content != text.saved_content,
         }
     }
-
-    fn is_graph(&self) -> bool {
-        matches!(self.body, TabBody::Graph(_))
-    }
 }
 
 struct ProjectState {

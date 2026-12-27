@@ -279,6 +279,69 @@ pub(crate) fn chamfer_surface(
     panel_surface(fill, None, border, cut)
 }
 
+/// Absolute surface for a tab whose top two corners are chamfered at 45
+/// degrees while the bottom edge stays square.
+pub(crate) fn top_chamfer_tab_surface(
+    fill: Option<Rgba>,
+    top_border: Option<(f32, Rgba)>,
+    right_border: Option<(f32, Rgba)>,
+    cut: f32,
+) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let left = bounds.origin.x.as_f32();
+            let top = bounds.origin.y.as_f32();
+            let right = left + bounds.size.width.as_f32();
+            let bottom = top + bounds.size.height.as_f32();
+            if right <= left || bottom <= top {
+                return;
+            }
+            let cut = cut.max(0.0).min((right - left) * 0.5).min(bottom - top);
+            if let Some(fill) = fill
+                && let Some(path) = build_top_chamfer_path(left, top, right, bottom, cut)
+            {
+                window.paint_path(path, fill);
+            }
+            if let Some((width, color)) = top_border {
+                let inset = width * 0.5;
+                let l = left + inset;
+                let t = top + inset;
+                let r = right - inset;
+                let b = bottom - inset;
+                let c = (cut - inset).max(0.0).min((r - l) * 0.5).min(b - t);
+                let mut builder = PathBuilder::stroke(px(width));
+                builder.move_to(point(px(l), px(t + c)));
+                builder.line_to(point(px(l + c), px(t)));
+                builder.line_to(point(px(r - c), px(t)));
+                builder.line_to(point(px(r), px(t + c)));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            if let Some((width, color)) = right_border {
+                let inset = width * 0.5;
+                let x = right - inset;
+                let y_top = top + cut;
+                let y_bottom = bottom - inset;
+                if y_bottom > y_top {
+                    let mut builder = PathBuilder::stroke(px(width));
+                    builder.move_to(point(px(x), px(y_top)));
+                    builder.line_to(point(px(x), px(y_bottom)));
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .size_full()
+    .into_any_element()
+}
+
 /// Absolute chamfered panel layer with an optional chamfered top header band.
 pub(crate) fn panel_surface(
     fill: Option<Rgba>,
