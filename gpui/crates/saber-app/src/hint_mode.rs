@@ -17,6 +17,13 @@ pub(crate) enum HintSurface {
 }
 
 impl HintSurface {
+    const NAMED_FILTERS: [HintSurface; 4] = [
+        HintSurface::Explorer,
+        HintSurface::Nodes,
+        HintSurface::Variables,
+        HintSurface::Inspector,
+    ];
+
     pub(crate) const SECTIONS: [HintSurface; 9] = [
         HintSurface::TopBar,
         HintSurface::Explorer,
@@ -64,10 +71,7 @@ impl HintSurface {
     }
 
     pub(crate) fn is_named_filter(self) -> bool {
-        matches!(
-            self,
-            Self::Explorer | Self::Nodes | Self::Variables | Self::Inspector
-        )
+        Self::NAMED_FILTERS.contains(&self)
     }
 
     pub(crate) fn filter_placeholder(self) -> &'static str {
@@ -855,12 +859,7 @@ impl SaberApp {
     /// Reset named-section filters when their section loses focus.
     pub(crate) fn reset_section_filters_except(&mut self, keep: Option<HintSurface>) -> bool {
         let mut changed = false;
-        for surface in [
-            HintSurface::Explorer,
-            HintSurface::Nodes,
-            HintSurface::Variables,
-            HintSurface::Inspector,
-        ] {
+        for surface in HintSurface::NAMED_FILTERS {
             if Some(surface) != keep {
                 changed |= self.reset_section_filter(surface);
             }
@@ -868,18 +867,13 @@ impl SaberApp {
         changed
     }
 
-    pub(crate) fn blur_section_filters(&mut self) -> bool {
+    pub(crate) fn reset_section_filters(&mut self) -> bool {
         self.reset_section_filters_except(None)
     }
 
     fn defocus_section_filters(&mut self) -> bool {
         let mut changed = false;
-        for surface in [
-            HintSurface::Explorer,
-            HintSurface::Nodes,
-            HintSurface::Variables,
-            HintSurface::Inspector,
-        ] {
+        for surface in HintSurface::NAMED_FILTERS {
             if let Some(filter) = self.named_section_filter_mut(surface)
                 && (filter.focused || filter.selected != 0)
             {
@@ -892,14 +886,7 @@ impl SaberApp {
     }
 
     pub(crate) fn active_section_filter_surface(&self) -> Option<HintSurface> {
-        [
-            HintSurface::Explorer,
-            HintSurface::Nodes,
-            HintSurface::Variables,
-            HintSurface::Inspector,
-        ]
-        .into_iter()
-        .find(|surface| {
+        HintSurface::NAMED_FILTERS.into_iter().find(|surface| {
             self.named_section_filter(*surface)
                 .is_some_and(|filter| filter.focused)
         })
@@ -1271,9 +1258,9 @@ impl SaberApp {
             .is_some_and(|session| session.surface == surface && !surface.is_modal())
     }
 
-    pub(crate) fn hint_badge(&self, key: &str) -> Option<AnyElement> {
+    pub(crate) fn hint_overlay_badge(&self, key: &str) -> Option<AnyElement> {
         let number = self.active_hint_number(key)?;
-        Some(hint_ui::hint_badge_element(number))
+        Some(hint_ui::hint_overlay_badge_element(number))
     }
 
     pub(crate) fn hint_button_badge(&self, key: &str) -> Option<AnyElement> {
@@ -1281,12 +1268,12 @@ impl SaberApp {
         Some(hint_ui::hint_button_badge_element(number))
     }
 
-    pub(crate) fn hint_badge_contrast(&self, key: &str) -> Option<AnyElement> {
+    pub(crate) fn hint_button_badge_contrast(&self, key: &str) -> Option<AnyElement> {
         let number = self.active_hint_number(key)?;
         Some(hint_ui::hint_button_badge_contrast_element(number))
     }
 
-    pub(crate) fn hint_badge_slot(&self, key: &str) -> Option<AnyElement> {
+    pub(crate) fn hint_slot_badge(&self, key: &str) -> Option<AnyElement> {
         let number = self.active_hint_number(key)?;
         Some(hint_ui::hint_slot_badge_element(number))
     }
@@ -1383,7 +1370,7 @@ impl SaberApp {
 
     pub(crate) fn ensure_modal_hint_session(&mut self) {
         if self.modal.is_some() {
-            self.blur_section_filters();
+            self.reset_section_filters();
         }
         if self.modal_wants_hints() {
             self.section_palette = None;
@@ -1658,7 +1645,7 @@ impl SaberApp {
                     }
                     return true;
                 }
-                let changed = self.hint_session.as_mut().is_some_and(|session| {
+                if let Some(session) = self.hint_session.as_mut() {
                     let changed = apply_text_field_key(
                         &mut session.query,
                         &key,
@@ -1671,9 +1658,7 @@ impl SaberApp {
                         session.group_cursor = 0;
                         session.result_selected = 0;
                     }
-                    changed
-                });
-                let _ = changed;
+                }
                 cx.notify();
                 return true;
             }
@@ -1699,7 +1684,7 @@ impl SaberApp {
                 return true;
             }
             self.hint_session = None;
-            self.blur_section_filters();
+            self.reset_section_filters();
             cx.notify();
             return true;
         }

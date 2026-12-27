@@ -11,7 +11,7 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
-        let badge = self.hint_badge_contrast(&format!("primary-{label}"));
+        let badge = self.hint_button_badge_contrast(&format!("primary-{label}"));
         div()
             .id(format!("primary-{label}"))
             .px_3()
@@ -41,7 +41,7 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
-        let badge = self.hint_badge_contrast(&id);
+        let badge = self.hint_button_badge_contrast(&id);
         let hover_id = id.clone();
         div()
             .id(id)
@@ -153,7 +153,7 @@ impl SaberApp {
             0x3a4356
         };
         let node_id_for_toggle = node_id.to_string();
-        let badge = self.hint_badge(&id);
+        let badge = self.hint_overlay_badge(&id);
         let hover_id = id.clone();
         div()
             .id(id)
@@ -2301,7 +2301,7 @@ impl SaberApp {
                     Severity::Warning => "WARN",
                 };
                 let element_id = diagnostic.element_id.clone();
-                let badge = self.hint_badge(&format!("diagnostic-{index}"));
+                let badge = self.hint_overlay_badge(&format!("diagnostic-{index}"));
                 div()
                     .id(format!("diagnostic-row-{index}"))
                     .relative()

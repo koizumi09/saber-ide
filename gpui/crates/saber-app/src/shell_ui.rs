@@ -583,7 +583,7 @@ impl SaberApp {
     {
         let id = "action-Run";
         let hovered = self.hovered_control.as_deref() == Some(id);
-        let badge = self.hint_badge_contrast(id);
+        let badge = self.hint_button_badge_contrast(id);
         div()
             .id(id)
             .flex()
@@ -2119,7 +2119,7 @@ impl SaberApp {
                 );
             }
             let tab_id = format!("tab-{index}");
-            let badge = self.hint_badge(&tab_id);
+            let badge = self.hint_overlay_badge(&tab_id);
             tabs.push(
                 div()
                     .id(tab_id)

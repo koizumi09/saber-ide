@@ -68,6 +68,29 @@ fn project_directory_choices(app: &SaberApp) -> Vec<(String, String)> {
     choices
 }
 
+fn directory_group_entry(app: &SaberApp, key_prefix: &str) -> HintEntry {
+    let items = project_directory_choices(app)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (value, label))| HintSubEntry {
+            key: format!("{key_prefix}-dir-option-{index}"),
+            label,
+            detail: Some(if value.is_empty() {
+                "(project root)".into()
+            } else {
+                value
+            }),
+            action: HintAction::Modal(format!("dir:{index}")),
+        })
+        .collect();
+    HintEntry::group(
+        "group:dirs",
+        "Project folders",
+        Some("Tab cycles · Enter chooses".into()),
+        items,
+    )
+}
+
 pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
     let Some(modal) = app.modal.as_ref() else {
         return Vec::new();
@@ -175,12 +198,7 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
             }
             entries
         }
-        Modal::NewGraph {
-            name,
-            file_name,
-            directory,
-            ..
-        } => {
+        Modal::NewGraph { directory, .. } => {
             let mut entries = vec![
                 field_entry("graph-name", "Graph name", "name", None),
                 field_entry("file-name", "File name", "file-name", None),
@@ -194,33 +212,10 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 action_entry("action-Browse…", "Browse folder", None, "browse-dir"),
                 cancel_entry(),
             ];
-            let mut items = Vec::new();
-            for (index, (value, label)) in project_directory_choices(app).into_iter().enumerate() {
-                items.push(HintSubEntry {
-                    key: format!("new-graph-dir-option-{index}"),
-                    label,
-                    detail: Some(if value.is_empty() {
-                        "(project root)".into()
-                    } else {
-                        value
-                    }),
-                    action: HintAction::Modal(format!("dir:{index}")),
-                });
-            }
-            entries.push(HintEntry::group(
-                "group:dirs",
-                "Project folders",
-                Some("Tab cycles · Enter chooses".into()),
-                items,
-            ));
-            let _ = (name, file_name);
+            entries.push(directory_group_entry(app, "new-graph"));
             entries
         }
-        Modal::NewTextFile {
-            file_name,
-            directory,
-            ..
-        } => {
+        Modal::NewTextFile { directory, .. } => {
             let mut entries = vec![
                 field_entry("file-name", "File name", "file-name", None),
                 field_entry(
@@ -233,26 +228,7 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 action_entry("action-Browse…", "Browse folder", None, "browse-dir"),
                 cancel_entry(),
             ];
-            let mut items = Vec::new();
-            for (index, (value, label)) in project_directory_choices(app).into_iter().enumerate() {
-                items.push(HintSubEntry {
-                    key: format!("new-text-dir-option-{index}"),
-                    label,
-                    detail: Some(if value.is_empty() {
-                        "(project root)".into()
-                    } else {
-                        value
-                    }),
-                    action: HintAction::Modal(format!("dir:{index}")),
-                });
-            }
-            entries.push(HintEntry::group(
-                "group:dirs",
-                "Project folders",
-                Some("Tab cycles · Enter chooses".into()),
-                items,
-            ));
-            let _ = file_name;
+            entries.push(directory_group_entry(app, "new-text"));
             entries
         }
         Modal::NewNode(state) => {
@@ -1002,8 +978,6 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                     "rename-toggle-file",
                 ));
             }
-            let rename_disabled = state.new_name.value.trim().is_empty();
-            let _ = rename_disabled;
             entries.push(cancel_entry());
             entries
         }
@@ -1018,9 +992,7 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
             cancel_entry(),
         ],
         Modal::Settings => settings_entries(app),
-        Modal::AgentSession {
-            autonomous, focus, ..
-        } => {
+        Modal::AgentSession { autonomous, .. } => {
             let mut entries = vec![
                 submit_entry("primary-Start session", "Start session"),
                 field_entry("agent-title", "Title", "title", None),
@@ -1040,7 +1012,6 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 ),
                 cancel_entry(),
             ];
-            let _ = focus;
             entries.push(HintEntry::group(
                 "group:agent-fields",
                 "Fields",

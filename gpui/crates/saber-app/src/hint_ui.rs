@@ -1,125 +1,104 @@
 use super::*;
 use crate::hint_mode::*;
 
-pub(crate) fn hint_badge_element(number: u8) -> AnyElement {
+fn hint_badge_box(
+    label: impl Into<String>,
+    size: f32,
+    text_size: f32,
+    fill: u32,
+    border: u32,
+    text: u32,
+) -> gpui::Div {
     div()
-        .absolute()
-        .top(px(1.0))
-        .right(px(1.0))
-        .w(px(14.0))
-        .h(px(14.0))
+        .w(px(size))
+        .h(px(size))
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(2.0))
         .border_1()
-        .border_color(rgb(0x0c0f15))
-        .bg(rgb(ACCENT))
-        .text_size(px(8.5))
+        .border_color(rgb(border))
+        .bg(rgb(fill))
+        .text_size(px(text_size))
         .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0x0c0f15))
-        .child(number.to_string())
+        .text_color(rgb(text))
+        .child(label.into())
+}
+
+fn corner_overlay_badge(label: impl Into<String>) -> gpui::Div {
+    hint_badge_box(label, 14.0, 8.5, ACCENT, 0x0c0f15, 0x0c0f15)
+        .absolute()
+        .top(px(1.0))
+        .right(px(1.0))
+}
+
+fn button_overlay_badge(label: impl Into<String>, contrast: bool) -> AnyElement {
+    let badge = if contrast {
+        hint_badge_box(label, 14.0, 8.5, 0x0c0f15, ACCENT, ACCENT)
+    } else {
+        hint_badge_box(label, 14.0, 8.5, ACCENT, 0x0c0f15, 0x0c0f15)
+    };
+    badge
+        .absolute()
+        .top(px(-7.0))
+        .right(px(-7.0))
         .into_any_element()
+}
+
+/// Overlay badge for non-button elements (tabs, fields, diagnostics, toggles).
+pub(crate) fn hint_overlay_badge_element(number: u8) -> AnyElement {
+    corner_overlay_badge(number.to_string()).into_any_element()
 }
 
 /// Button corner badge that pokes halfway outside the button's top-right edge.
 pub(crate) fn hint_button_badge_element(number: u8) -> AnyElement {
-    div()
-        .absolute()
-        .top(px(-7.0))
-        .right(px(-7.0))
-        .w(px(14.0))
-        .h(px(14.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(rgb(0x0c0f15))
-        .bg(rgb(ACCENT))
-        .text_size(px(8.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0x0c0f15))
-        .child(number.to_string())
-        .into_any_element()
+    button_overlay_badge(number.to_string(), false)
 }
 
+/// Contrasting button badge for filled buttons where the regular accent badge would blend in.
 pub(crate) fn hint_button_badge_contrast_element(number: u8) -> AnyElement {
-    div()
-        .absolute()
-        .top(px(-7.0))
-        .right(px(-7.0))
-        .w(px(14.0))
-        .h(px(14.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(rgb(ACCENT))
-        .bg(rgb(0x0c0f15))
-        .text_size(px(8.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(ACCENT))
-        .child(number.to_string())
-        .into_any_element()
+    button_overlay_badge(number.to_string(), true)
 }
 
 /// Native badge item for section action slots and filter-result gutters.
 pub(crate) fn hint_slot_badge_element(number: u8) -> AnyElement {
-    div()
-        .w(px(14.0))
-        .h(px(14.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(rgb(0x0c0f15))
-        .bg(rgb(ACCENT))
-        .text_size(px(8.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0x0c0f15))
-        .child(number.to_string())
-        .into_any_element()
+    hint_badge_box(number.to_string(), 14.0, 8.5, ACCENT, 0x0c0f15, 0x0c0f15).into_any_element()
 }
 
 pub(crate) fn hint_key_badge_element(key: &str) -> AnyElement {
-    div()
-        .w(px(14.0))
-        .h(px(14.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(rgb(0x0c0f15))
-        .bg(rgb(ACCENT))
-        .text_size(px(8.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0x0c0f15))
-        .child(key.to_string())
-        .into_any_element()
+    hint_badge_box(key, 14.0, 8.5, ACCENT, 0x0c0f15, 0x0c0f15).into_any_element()
 }
 
-fn hint_hud_key_badge(key: &str) -> AnyElement {
+fn hint_hud_badge(label: impl Into<String>) -> AnyElement {
+    hint_badge_box(label, 18.0, 9.5, ACCENT, 0x0c0f15, 0x0c0f15).into_any_element()
+}
+
+fn inline_filter_row(input: AnyElement, badge: Option<AnyElement>) -> AnyElement {
     div()
-        .w(px(18.0))
-        .h(px(18.0))
-        .flex_none()
+        .w_full()
         .flex()
         .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(rgb(0x0c0f15))
-        .bg(rgb(ACCENT))
-        .text_size(px(9.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0x0c0f15))
-        .child(key.to_string())
+        .gap_1()
+        .child(
+            div()
+                .w(px(13.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_start()
+                .child(material_icon("search", 13.0, rgb(MUTED))),
+        )
+        .child(input)
+        .child(
+            div()
+                .w(px(14.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .when_some(badge, |slot, badge| slot.child(badge)),
+        )
         .into_any_element()
 }
 
@@ -143,25 +122,6 @@ pub(crate) fn section_highlight_frame() -> AnyElement {
         .bottom(px(0.0))
         .border_1()
         .border_color(rgba(0x7c9cffb3))
-        .into_any_element()
-}
-
-fn hint_number_badge(number: u8) -> AnyElement {
-    div()
-        .w(px(18.0))
-        .h(px(18.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.0))
-        .border_1()
-        .border_color(rgb(0x0c0f15))
-        .bg(rgb(ACCENT))
-        .text_size(px(9.5))
-        .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(0x0c0f15))
-        .child(number.to_string())
         .into_any_element()
 }
 
@@ -209,7 +169,7 @@ impl SaberApp {
                     cx.notify();
                 }),
             )
-            .child(hint_hud_key_badge("s"))
+            .child(hint_hud_badge("s"))
             .child(
                 div()
                     .flex_1()
@@ -240,7 +200,7 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
-        let badge = self.hint_badge_slot(&id);
+        let badge = self.hint_slot_badge(&id);
         let hover_id = id.clone();
         let foreground = if hovered { TEXT } else { 0xb9c1d0 };
         div()
@@ -326,37 +286,14 @@ impl SaberApp {
                 app.focus_section_filter(surface, cx);
                 cx.stop_propagation();
             }),
-        );
+        )
+        .into_any_element();
         let show_slot =
             self.hint_surface_active(surface) || self.section_filter_is_filtering(surface);
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .w(px(13.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .child(material_icon("search", 13.0, rgb(MUTED))),
-            )
-            .child(input)
-            .child(
-                div()
-                    .w(px(14.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .when(show_slot, |slot| slot.child(hint_key_badge_element("s"))),
-            )
-            .into_any_element()
+        inline_filter_row(input, show_slot.then(|| hint_key_badge_element("s")))
     }
 
-    pub(crate) fn render_hint_panel(&self, modal: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_hint_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(session) = self.hint_session.as_ref() else {
             return div().into_any_element();
         };
@@ -380,11 +317,7 @@ impl SaberApp {
                         .text_size(px(10.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(ACCENT))
-                        .child(if modal {
-                            "DIALOG HINTS".to_string()
-                        } else {
-                            format!("{} HINTS", session.surface.label().to_uppercase())
-                        }),
+                        .child(format!("{} HINTS", session.surface.label().to_uppercase())),
                 )
                 .child(
                     div()
@@ -442,7 +375,7 @@ impl SaberApp {
                             window.focus(&app.focus_handle, cx);
                             app.activate_hint_display(&entry_for_click, window, cx);
                         }))
-                        .child(hint_number_badge(entry.number))
+                        .child(hint_hud_badge(entry.number.to_string()))
                         .child(
                             div()
                                 .max_w(px(190.0))
@@ -483,7 +416,6 @@ impl SaberApp {
             let mut group_rows: Vec<AnyElement> = Vec::new();
             for (index, item) in items.iter().enumerate() {
                 let active = index == cursor;
-                let action = item.action.clone();
                 let group_key_for_click = group_key.clone();
                 let item_for_click = item.clone();
                 group_rows.push(
@@ -512,7 +444,6 @@ impl SaberApp {
                                 window,
                                 cx,
                             );
-                            let _ = &action;
                         }))
                         .child(
                             div()
@@ -610,32 +541,9 @@ impl SaberApp {
                 cx.stop_propagation();
                 cx.notify();
             }),
-        );
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .w(px(13.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_start()
-                    .child(material_icon("search", 13.0, rgb(MUTED))),
-            )
-            .child(input)
-            .child(
-                div()
-                    .w(px(14.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(hint_key_badge_element("s")),
-            )
-            .into_any_element()
+        )
+        .into_any_element();
+        inline_filter_row(input, Some(hint_key_badge_element("s")))
     }
 
     pub(crate) fn render_modal_filter_results(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -760,7 +668,7 @@ impl SaberApp {
                             cx.stop_propagation();
                         }),
                     )
-                    .child(self.render_hint_panel(false, cx)),
+                    .child(self.render_hint_panel(cx)),
             )
             .into_any_element()
     }
@@ -908,7 +816,7 @@ impl SaberApp {
             .hint_display_entries(session)
             .into_iter()
             .find(|entry| entry.label == label && entry.action.is_some())?;
-        Some(hint_badge_element(entry.number))
+        Some(hint_overlay_badge_element(entry.number))
     }
 
     pub(crate) fn render_modal_field_hinted(

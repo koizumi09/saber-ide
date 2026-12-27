@@ -1953,7 +1953,7 @@ impl Render for SaberApp {
                                     if had_section_hints {
                                         app.hint_session = None;
                                     }
-                                    if app.blur_section_filters() || had_section_hints {
+                                    if app.reset_section_filters() || had_section_hints {
                                         cx.notify();
                                     }
                                 }),
@@ -1968,7 +1968,7 @@ impl Render for SaberApp {
                                     if had_section_hints {
                                         app.hint_session = None;
                                     }
-                                    if app.blur_section_filters() || had_section_hints {
+                                    if app.reset_section_filters() || had_section_hints {
                                         cx.notify();
                                     }
                                 }),
@@ -2007,7 +2007,7 @@ impl Render for SaberApp {
                                     .cursor_pointer()
                                     .hover(|style| style.text_color(rgb(TEXT)))
                                     .when_some(
-                                        self.hint_badge("diagnostics-toggle"),
+                                        self.hint_overlay_badge("diagnostics-toggle"),
                                         |el, badge| el.child(badge),
                                     )
                                     .on_click(cx.listener(

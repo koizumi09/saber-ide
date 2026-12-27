@@ -859,7 +859,7 @@ impl SaberApp {
             let scroll_label = (tab.scroll_offset > 0).then(|| format!("↑{}", tab.scroll_offset));
             let tab_id = format!("terminal-tab-{index}");
             let close_id = format!("terminal-tab-close-{index}");
-            let tab_badge = self.hint_badge(&tab_id);
+            let tab_badge = self.hint_overlay_badge(&tab_id);
             tab_elements.push(
                 div()
                     .id(tab_id)
@@ -984,7 +984,7 @@ impl SaberApp {
                     app.terminal.focused = true;
                     app.hint_session = None;
                     app.section_palette = None;
-                    app.blur_section_filters();
+                    app.reset_section_filters();
                     window.focus(&app.focus_handle, cx);
                     cx.stop_propagation();
                     cx.notify();
