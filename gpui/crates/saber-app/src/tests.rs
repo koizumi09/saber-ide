@@ -4678,8 +4678,8 @@ async fn section_hint_palette_filters_explorer_and_actions_are_sticky(cx: &mut T
         assert_eq!(session.surface, HintSurface::Explorer);
         assert_eq!(session.mode, HintMode::Armed);
         assert!(app.hint_surface_active(HintSurface::Explorer));
-        assert_eq!(app.active_hint_number("sidebar-new-graph"), Some(2));
-        assert_eq!(app.active_hint_number("sidebar-new-script"), Some(3));
+        assert_eq!(app.active_hint_number("sidebar-new-graph"), Some(1));
+        assert_eq!(app.active_hint_number("sidebar-new-script"), Some(2));
         assert_eq!(app.active_hint_number("file-branch.excalidraw"), None);
         assert_eq!(
             app.hint_entries_for(HintSurface::Explorer)
@@ -4702,9 +4702,9 @@ async fn section_hint_palette_filters_explorer_and_actions_are_sticky(cx: &mut T
         );
     });
 
-    // Slot 1 focuses the section filter; Esc returns to armed hints while
+    // "s" focuses the section filter; Esc returns to armed hints while
     // keeping the filtered result list.
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("s");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.hint_session.as_ref().unwrap().mode,
@@ -4719,7 +4719,7 @@ async fn section_hint_palette_filters_explorer_and_actions_are_sticky(cx: &mut T
         assert!(
             display
                 .iter()
-                .any(|entry| entry.number == 2 && entry.label.to_lowercase().contains("branch"))
+                .any(|entry| entry.number == 1 && entry.label.to_lowercase().contains("branch"))
         );
     });
     cx.simulate_keystrokes("escape");
@@ -4729,7 +4729,7 @@ async fn section_hint_palette_filters_explorer_and_actions_are_sticky(cx: &mut T
         assert_eq!(session.filter_text(), "branch");
         assert!(app.hint_surface_active(HintSurface::Explorer));
     });
-    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("1");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.active_tab().map(|tab| tab.path.as_str()),
@@ -4769,9 +4769,9 @@ async fn modal_hints_are_armed_by_default_with_filter_editing_and_tab_groups(
         assert_eq!(session.mode, HintMode::Armed);
     });
 
-    // Slot 2 is the Graph name field: selecting it switches to field editing so
+    // Slot 1 is the Graph name field: selecting it switches to field editing so
     // digits type normally, and Esc steps back to armed hints without closing.
-    cx.simulate_keystrokes("2");
+    cx.simulate_keystrokes("1");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.hint_session.as_ref().unwrap().mode,
@@ -4795,11 +4795,11 @@ async fn modal_hints_are_armed_by_default_with_filter_editing_and_tab_groups(
         assert!(app.hint_session.is_none());
     });
 
-    // Reopen and exercise filter (slot 1) + filtered actions.
+    // Reopen and exercise filter ("s") + filtered actions.
     cx.update(|window, cx| {
         app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
     });
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("s");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.hint_session.as_ref().unwrap().mode,
@@ -4811,7 +4811,7 @@ async fn modal_hints_are_armed_by_default_with_filter_editing_and_tab_groups(
         let session = app.hint_session.as_ref().unwrap();
         let display = app.hint_display_entries(session);
         assert_eq!(display.len(), 1);
-        assert_eq!(display[0].number, 2);
+        assert_eq!(display[0].number, 1);
         assert_eq!(display[0].label, "Graph name");
     });
     cx.simulate_keystrokes("escape");
@@ -4819,11 +4819,11 @@ async fn modal_hints_are_armed_by_default_with_filter_editing_and_tab_groups(
     // Clear filter state and close modal.
     cx.simulate_keystrokes("escape");
 
-    // Group + Tab cycling: "Project folders" is slot 8 on NewGraph.
+    // Group + Tab cycling: "Project folders" is slot 7 on NewGraph.
     cx.update(|window, cx| {
         app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
     });
-    cx.simulate_keystrokes("8");
+    cx.simulate_keystrokes("7");
     app.read_with(cx, |app, _| {
         let session = app.hint_session.as_ref().unwrap();
         assert_eq!(session.active_group.as_deref(), Some("group:dirs"));
@@ -4888,7 +4888,7 @@ async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
     open_temp_project(&app, cx, &temp_root);
     cx.run_until_parked();
 
-    // Explorer filter lives inside the Explorer section and is slot 1 of hint mode.
+    // Explorer filter lives inside the Explorer section and opens with "s".
     cx.simulate_keystrokes("alt-s");
     cx.simulate_input("explor");
     cx.simulate_keystrokes("enter");
@@ -4898,7 +4898,7 @@ async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
             HintSurface::Explorer
         );
     });
-    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("s");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.hint_session.as_ref().unwrap().mode,

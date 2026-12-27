@@ -388,7 +388,7 @@ impl SaberApp {
         let badge = if primary {
             self.hint_badge_contrast(id)
         } else {
-            self.hint_badge(id)
+            self.hint_button_badge(id)
         };
         let button = div()
             .id(id)
@@ -471,6 +471,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child(format!("Edit Node Contract · {}", definition.name)),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(
                 div()
                     .text_size(px(10.5))
@@ -1000,6 +1001,7 @@ impl SaberApp {
                         .text_color(rgb(TEXT))
                         .child("Use Graph as Node"),
                 )
+                .child(self.render_modal_filter_row(cx))
                 .child(
                     div()
                         .text_size(px(11.0))
@@ -1051,6 +1053,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("Use Graph as Node"),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(
                 div()
                     .text_size(px(11.0))
@@ -1483,6 +1486,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child(category.title()),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
                 if graph_path.is_empty() {
                     "Shared mutable state for this graph activation (.vars)".to_string()
@@ -1805,6 +1809,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child(if editing { "Edit Signal" } else { "New Signal" }),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
                 if graph_path.is_empty() {
                     "Signal definition stored in the graph .signals sidecar".to_string()
@@ -2282,13 +2287,18 @@ impl SaberApp {
                     .into_any_element(),
             );
         }
-        let mut body = div().flex().flex_col().gap_2().child(
-            div()
-                .text_size(px(14.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT))
-                .child("Open Project"),
-        );
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Open Project"),
+            )
+            .child(self.render_modal_filter_row(cx));
         if !recent_rows.is_empty() {
             body = body
                 .child(
@@ -2414,6 +2424,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("New Project"),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(self.render_modal_browse_field(
                 "Parent location",
                 parent,
@@ -2503,6 +2514,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("New Graph"),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(self.render_modal_field_hinted("Graph name", name, focus == 0))
             .child(self.render_modal_field_hinted("File name", file_name, focus == 1))
             .child(self.render_modal_browse_field(
@@ -2566,6 +2578,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("New Text File"),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(self.render_modal_field_hinted("File name", file_name, focus == 0))
             .child(self.render_modal_browse_field(
                 "Directory (relative to root)",
@@ -2611,6 +2624,53 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn modal_title_text(&self) -> Option<String> {
+        Some(match self.modal.as_ref()? {
+            Modal::Confirm { action, .. } => {
+                if matches!(action, PendingAction::DeleteFile(_)) {
+                    "Delete file".to_string()
+                } else {
+                    "Unsaved changes".to_string()
+                }
+            }
+            Modal::OpenProject { .. } => "Open Project".to_string(),
+            Modal::NewProject { .. } => "New Project".to_string(),
+            Modal::NewGraph { .. } => "New Graph".to_string(),
+            Modal::NewTextFile { .. } => "New Text File".to_string(),
+            Modal::NewNode(_) => "New Node".to_string(),
+            Modal::EditAbstract(state) => {
+                format!("Edit Abstract Contract · {}", state.definition.name)
+            }
+            Modal::EditContract(state) => {
+                format!("Edit Node Contract · {}", state.definition.name)
+            }
+            Modal::ConfirmAbstractRegenerate(_) => "Regenerate abstract stub".to_string(),
+            Modal::ConfirmLanguageSwitch(_) => "Switch node language".to_string(),
+            Modal::UseGraphNode(_) => "Use Graph as Node".to_string(),
+            Modal::NewVariable(state) => state.category.title().to_string(),
+            Modal::Signal(state) => {
+                if state.editing_id.is_some() {
+                    "Edit Signal".to_string()
+                } else {
+                    "New Signal".to_string()
+                }
+            }
+            Modal::RenameCatalogNode(state) => {
+                format!("Rename Node '{}'", state.old_name)
+            }
+            Modal::RenameFile { .. } => "Rename File".to_string(),
+            Modal::Settings => "Settings".to_string(),
+            Modal::AgentSession { .. } => "Start agent session".to_string(),
+            Modal::Sessions => format!("Agent Sessions ({})", self.agent_sessions.len()),
+            Modal::Output { title, .. } => title.clone(),
+            Modal::OpenInExcalidraw { .. } => "Open in Excalidraw".to_string(),
+            Modal::NodeSearch { mode, .. } => match mode {
+                SearchMode::Insert => "Add node".to_string(),
+                SearchMode::Select => "Select graph node".to_string(),
+            },
+        })
+    }
+
     pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(modal) = self.modal.as_ref() else {
             return div().into_any_element();
@@ -2641,139 +2701,168 @@ impl SaberApp {
             } => self.palette_select_nodes(&query.value),
             _ => Vec::new(),
         };
-        let card = match modal {
-            Modal::Confirm { message, action } => {
-                let action_save = action.clone();
-                let action_discard = action.clone();
-                let can_save_close = match action {
-                    PendingAction::CloseTab(path) => self
-                        .tabs
-                        .iter()
-                        .any(|tab| tab.path == *path && tab.is_dirty()),
-                    PendingAction::OpenProject(_) | PendingAction::DeleteFile(_) => false,
-                };
-                let is_delete = matches!(action, PendingAction::DeleteFile(_));
-                let discard_label = match action {
-                    PendingAction::CloseTab(_) => "Discard",
-                    PendingAction::OpenProject(_) => "Discard & Open",
-                    PendingAction::DeleteFile(_) => "Delete",
-                };
-                let mut buttons = div().flex().justify_end().gap_2();
-                if can_save_close {
-                    buttons = buttons.child(self.primary_button(
-                        "Save & Close",
-                        cx,
-                        move |app, window, cx| {
-                            app.confirm_action(action_save.clone(), window, cx);
-                        },
-                    ));
+        let modal_filter_active = self
+            .hint_session
+            .as_ref()
+            .is_some_and(|session| session.surface == HintSurface::Modal && session.has_filter());
+        let card = if modal_filter_active {
+            let title = self
+                .modal_title_text()
+                .unwrap_or_else(|| "Dialog".to_string());
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(title),
+                )
+                .child(self.render_modal_filter_row(cx))
+                .child(self.render_modal_filter_results(cx))
+                .into_any_element()
+        } else {
+            match modal {
+                Modal::Confirm { message, action } => {
+                    let action_save = action.clone();
+                    let action_discard = action.clone();
+                    let can_save_close = match action {
+                        PendingAction::CloseTab(path) => self
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.path == *path && tab.is_dirty()),
+                        PendingAction::OpenProject(_) | PendingAction::DeleteFile(_) => false,
+                    };
+                    let is_delete = matches!(action, PendingAction::DeleteFile(_));
+                    let discard_label = match action {
+                        PendingAction::CloseTab(_) => "Discard",
+                        PendingAction::OpenProject(_) => "Discard & Open",
+                        PendingAction::DeleteFile(_) => "Delete",
+                    };
+                    let mut buttons = div().flex().justify_end().gap_2();
+                    if can_save_close {
+                        buttons = buttons.child(self.primary_button(
+                            "Save & Close",
+                            cx,
+                            move |app, window, cx| {
+                                app.confirm_action(action_save.clone(), window, cx);
+                            },
+                        ));
+                    }
+                    buttons = buttons
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            self.primary_button(discard_label, cx, move |app, window, cx| {
+                                app.discard_action(action_discard.clone(), window, cx);
+                            }),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(if is_delete {
+                                    "Delete file"
+                                } else {
+                                    "Unsaved changes"
+                                }),
+                        )
+                        .child(self.render_modal_filter_row(cx))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(0xc4ccda))
+                                .child(message.clone()),
+                        )
+                        .child(buttons)
+                        .into_any_element()
                 }
-                buttons = buttons
-                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                        app.modal = None;
-                        window.focus(&app.focus_handle, cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        self.primary_button(discard_label, cx, move |app, window, cx| {
-                            app.discard_action(action_discard.clone(), window, cx);
-                        }),
-                    );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(if is_delete {
-                                "Delete file"
-                            } else {
-                                "Unsaved changes"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(0xc4ccda))
-                            .child(message.clone()),
-                    )
-                    .child(buttons)
-                    .into_any_element()
-            }
-            Modal::OpenProject { path, error } => {
-                self.render_open_project_modal(path, error.as_deref(), cx)
-            }
-            Modal::NewProject {
-                parent,
-                name,
-                focus_name,
-                error,
-            } => self.render_new_project_modal(parent, name, *focus_name, error.as_deref(), cx),
-            Modal::NewGraph {
-                name,
-                file_name,
-                directory,
-                focus,
-                error,
-                ..
-            } => self.render_new_graph_modal(
-                name,
-                file_name,
-                directory,
-                *focus,
-                error.as_deref(),
-                cx,
-            ),
-            Modal::NewTextFile {
-                file_name,
-                directory,
-                focus,
-                error,
-            } => {
-                self.render_new_text_file_modal(file_name, directory, *focus, error.as_deref(), cx)
-            }
-            Modal::NewNode(state) => {
-                let active = state.focus.clone();
-                let submitting = self.new_node_submitting;
-                let contract_visible = state.contract_visible();
-                let error_pins_available = state.error_pins_available();
-                let live_errors = self
-                    .project
-                    .as_ref()
-                    .map(|project| state.validation_errors(&project.model))
-                    .unwrap_or_default();
-                let connection_configured = self.config.opencode.is_some();
-                let connection_executable = self
-                    .config
-                    .opencode_connection()
-                    .executable
-                    .unwrap_or_else(|| "opencode".to_string());
+                Modal::OpenProject { path, error } => {
+                    self.render_open_project_modal(path, error.as_deref(), cx)
+                }
+                Modal::NewProject {
+                    parent,
+                    name,
+                    focus_name,
+                    error,
+                } => self.render_new_project_modal(parent, name, *focus_name, error.as_deref(), cx),
+                Modal::NewGraph {
+                    name,
+                    file_name,
+                    directory,
+                    focus,
+                    error,
+                    ..
+                } => self.render_new_graph_modal(
+                    name,
+                    file_name,
+                    directory,
+                    *focus,
+                    error.as_deref(),
+                    cx,
+                ),
+                Modal::NewTextFile {
+                    file_name,
+                    directory,
+                    focus,
+                    error,
+                } => self.render_new_text_file_modal(
+                    file_name,
+                    directory,
+                    *focus,
+                    error.as_deref(),
+                    cx,
+                ),
+                Modal::NewNode(state) => {
+                    let active = state.focus.clone();
+                    let submitting = self.new_node_submitting;
+                    let contract_visible = state.contract_visible();
+                    let error_pins_available = state.error_pins_available();
+                    let live_errors = self
+                        .project
+                        .as_ref()
+                        .map(|project| state.validation_errors(&project.model))
+                        .unwrap_or_default();
+                    let connection_configured = self.config.opencode.is_some();
+                    let connection_executable = self
+                        .config
+                        .opencode_connection()
+                        .executable
+                        .unwrap_or_else(|| "opencode".to_string());
 
-                let mut body = div().flex().flex_col().gap_2();
-                body = body
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child("New Node"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_family("monospace")
-                            .text_color(rgb(MUTED))
-                            .child(if state.directory.is_empty() {
-                                "(project root)".to_string()
-                            } else {
-                                state.directory.clone()
-                            }),
-                    );
-                if state.language != NewNodeLanguage::Graph && !state.is_abstract {
-                    body = body.child(div()
+                    let mut body = div().flex().flex_col().gap_2();
+                    body = body
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child("New Node"),
+                        )
+                        .child(self.render_modal_filter_row(cx))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_family("monospace")
+                                .text_color(rgb(MUTED))
+                                .child(if state.directory.is_empty() {
+                                    "(project root)".to_string()
+                                } else {
+                                    state.directory.clone()
+                                }),
+                        );
+                    if state.language != NewNodeLanguage::Graph && !state.is_abstract {
+                        body = body.child(div()
                             .id("new-node-agent-toggle")
                             .flex()
                             .items_start()
@@ -2830,198 +2919,203 @@ impl SaberApp {
                                             }),
                                     ),
                             ));
-                }
-
-                // Identity row (Node name + language).
-                let name_field = self.new_node_text_field(
-                    "new-node-name".into(),
-                    &state.name,
-                    active == NewNodeFocus::Name,
-                    "add_one",
-                    NewNodeFocus::Name,
-                    cx,
-                );
-                let language_open = state.language_picker_open;
-                let language_combo = div()
-                    .id("new-node-language-combo")
-                    .min_w(px(126.0))
-                    .px_2()
-                    .py_1()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(chamfer_surface(
-                        Some(rgb(CANVAS)),
-                        Some((1.0, rgb(if language_open { ACCENT } else { BORDER }))),
-                        4.0,
-                    ))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-                        if app.new_node_submitting {
-                            return;
-                        }
-                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                            state.language_picker_open = !state.language_picker_open;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(TEXT))
-                            .child(state.language.label()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.0))
-                            .text_color(rgb(MUTED))
-                            .child(if language_open { "▴" } else { "▾" }),
-                    );
-                let mut language_section = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(MUTED))
-                            .child("Language"),
-                    )
-                    .child(language_combo);
-                if language_open {
-                    let mut options: Vec<AnyElement> = Vec::new();
-                    for language in [
-                        NewNodeLanguage::Graph,
-                        NewNodeLanguage::Python,
-                        NewNodeLanguage::Rust,
-                    ] {
-                        let selected = state.language == language;
-                        options.push(
-                            div()
-                                .id(format!("new-node-language-option-{}", language.as_str()))
-                                .px_2()
-                                .py_1()
-                                .relative()
-                                .child(chamfer_surface(selected.then(|| rgb(0x263452)), None, 3.0))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(rgb(if selected { TEXT } else { 0xc4ccda }))
-                                .child(language.label())
-                                .on_click(cx.listener(
-                                    move |app, _: &gpui::ClickEvent, _window, cx| {
-                                        if app.new_node_submitting {
-                                            return;
-                                        }
-                                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                            state.set_language(language);
-                                        }
-                                        if language != NewNodeLanguage::Graph {
-                                            app.spawn_new_node_version_detection(language, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
-                                .into_any_element(),
-                        );
                     }
-                    language_section = language_section.child(
-                        div()
-                            .w(px(126.0))
-                            .p_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(PANEL_ALT)),
-                                Some((1.0, rgb(BORDER))),
-                                4.0,
-                            ))
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .children(options),
+
+                    // Identity row (Node name + language).
+                    let name_field = self.new_node_text_field(
+                        "new-node-name".into(),
+                        &state.name,
+                        active == NewNodeFocus::Name,
+                        "add_one",
+                        NewNodeFocus::Name,
+                        cx,
                     );
-                }
-                body = body.child(
-                    div()
+                    let language_open = state.language_picker_open;
+                    let language_combo = div()
+                        .id("new-node-language-combo")
+                        .min_w(px(126.0))
+                        .px_2()
+                        .py_1()
+                        .relative()
                         .flex()
-                        .gap_3()
-                        .items_end()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(chamfer_surface(
+                            Some(rgb(CANVAS)),
+                            Some((1.0, rgb(if language_open { ACCENT } else { BORDER }))),
+                            4.0,
+                        ))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                            if app.new_node_submitting {
+                                return;
+                            }
+                            if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
+                                state.language_picker_open = !state.language_picker_open;
+                                cx.notify();
+                            }
+                        }))
                         .child(
                             div()
-                                .flex_1()
+                                .text_size(px(11.0))
+                                .text_color(rgb(TEXT))
+                                .child(state.language.label()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(rgb(MUTED))
+                                .child(if language_open { "▴" } else { "▾" }),
+                        );
+                    let mut language_section = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Language"),
+                        )
+                        .child(language_combo);
+                    if language_open {
+                        let mut options: Vec<AnyElement> = Vec::new();
+                        for language in [
+                            NewNodeLanguage::Graph,
+                            NewNodeLanguage::Python,
+                            NewNodeLanguage::Rust,
+                        ] {
+                            let selected = state.language == language;
+                            options.push(
+                                div()
+                                    .id(format!("new-node-language-option-{}", language.as_str()))
+                                    .px_2()
+                                    .py_1()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        selected.then(|| rgb(0x263452)),
+                                        None,
+                                        3.0,
+                                    ))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(if selected { TEXT } else { 0xc4ccda }))
+                                    .child(language.label())
+                                    .on_click(cx.listener(
+                                        move |app, _: &gpui::ClickEvent, _window, cx| {
+                                            if app.new_node_submitting {
+                                                return;
+                                            }
+                                            if let Some(Modal::NewNode(state)) = app.modal.as_mut()
+                                            {
+                                                state.set_language(language);
+                                            }
+                                            if language != NewNodeLanguage::Graph {
+                                                app.spawn_new_node_version_detection(language, cx);
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        language_section = language_section.child(
+                            div()
+                                .w(px(126.0))
+                                .p_1()
+                                .relative()
+                                .child(chamfer_surface(
+                                    Some(rgb(PANEL_ALT)),
+                                    Some((1.0, rgb(BORDER))),
+                                    4.0,
+                                ))
                                 .flex()
                                 .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(MUTED))
-                                        .child("Node name"),
-                                )
-                                .child(name_field),
-                        )
-                        .child(language_section),
-                );
-                body = body.child(self.new_node_checkbox(
-                    "new-node-abstract".into(),
-                    "Abstract node (under construction, runnable via mocked outputs)",
-                    state.is_abstract,
-                    !submitting,
-                    cx,
-                    |app, _cx| {
-                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                            state.is_abstract = !state.is_abstract;
-                            if state.is_abstract {
-                                state.agent_enabled = false;
-                                state.contract_expanded = false;
-                            }
-                            state.error = None;
-                        }
-                    },
-                ));
-                if state.is_abstract {
+                                .gap_0p5()
+                                .children(options),
+                        );
+                    }
                     body = body.child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .items_end()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("Node name"),
+                                    )
+                                    .child(name_field),
+                            )
+                            .child(language_section),
+                    );
+                    body = body.child(self.new_node_checkbox(
+                        "new-node-abstract".into(),
+                        "Abstract node (under construction, runnable via mocked outputs)",
+                        state.is_abstract,
+                        !submitting,
+                        cx,
+                        |app, _cx| {
+                            if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
+                                state.is_abstract = !state.is_abstract;
+                                if state.is_abstract {
+                                    state.agent_enabled = false;
+                                    state.contract_expanded = false;
+                                }
+                                state.error = None;
+                            }
+                        },
+                    ));
+                    if state.is_abstract {
+                        body = body.child(
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(MUTED))
                             .child("Abstract nodes are tagged in .saber and can be toggled in the inspector. Output mocks are optional JSON values; missing mocks use the type default."),
                     );
-                }
+                    }
 
-                if state.language != NewNodeLanguage::Graph
-                    && state.agent_enabled
-                    && !state.is_abstract
-                {
-                    let status_row = if connection_configured {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .relative()
-                                    .child(chamfer_surface(
-                                        Some(rgb(0x1d3328)),
-                                        Some((1.0, rgb(OK))),
-                                        4.0,
-                                    ))
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(OK))
-                                    .child("OpenCode configured"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .font_family("monospace")
-                                    .text_color(rgb(MUTED))
-                                    .child(connection_executable.clone()),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
+                    if state.language != NewNodeLanguage::Graph
+                        && state.agent_enabled
+                        && !state.is_abstract
+                    {
+                        let status_row = if connection_configured {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .relative()
+                                        .child(chamfer_surface(
+                                            Some(rgb(0x1d3328)),
+                                            Some((1.0, rgb(OK))),
+                                            4.0,
+                                        ))
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(OK))
+                                        .child("OpenCode configured"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_family("monospace")
+                                        .text_color(rgb(MUTED))
+                                        .child(connection_executable.clone()),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -3051,227 +3145,231 @@ impl SaberApp {
                                 },
                             ))
                             .into_any_element()
-                    };
-                    let prompt_field = self.new_node_multiline_field(
+                        };
+                        let prompt_field = self.new_node_multiline_field(
                         "new-node-prompt",
                         &state.prompt,
                         active == NewNodeFocus::Prompt,
                         "Describe what this node should do. The IDE adds Saber's file, contract, test, and permission instructions.",
                         cx,
                     );
-                    let autonomous_note = if state.autonomous {
-                        "Fully autonomous: one-shot, no interactive questions."
-                    } else {
-                        "Interactive: OpenCode may ask clarifying questions in the session."
-                    };
-                    let permission_note = if !state.contract_expanded {
-                        format!(
-                            "The agent can edit only the scaffolded {}.saber, script, and sibling .tests. The existing .saber catalog is read-only; your fragment is merged on first compilation. Shell and outside-project access are denied.",
-                            if state.name.value.trim().is_empty() {
-                                "<node>"
-                            } else {
-                                state.name.value.trim()
-                            }
-                        )
-                    } else {
-                        format!(
-                            "The agent can edit only {} and the sibling .tests. Shell and outside-project access are denied. .saber is populated automatically from this contract and is protected.",
-                            if state.script_file.value.trim().is_empty() {
-                                format!("<script>{}", state.language.extension())
-                            } else {
-                                state.script_file.value.trim().to_string()
-                            }
-                        )
-                    };
-                    body = body
-                        .child(status_row)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(MUTED))
-                                        .child("Prompt"),
-                                )
-                                .child(prompt_field),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(self.new_node_checkbox(
-                                    "new-node-autonomous".into(),
-                                    "Build autonomously (one-shot, no interactive questions)",
-                                    state.autonomous,
-                                    !submitting,
-                                    cx,
-                                    |app, _cx| {
-                                        if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                            state.autonomous = !state.autonomous;
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(rgb(MUTED))
-                                        .child(autonomous_note),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .p_2()
-                                .relative()
-                                .child(chamfer_surface(
-                                    Some(rgb(PANEL_ALT)),
-                                    Some((1.0, rgb(BORDER))),
-                                    4.0,
-                                ))
-                                .text_size(px(10.0))
-                                .text_color(rgb(MUTED))
-                                .child(permission_note),
-                        )
-                        .child(
-                            div()
-                                .id("new-node-contract-fold")
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-                                    if app.new_node_submitting {
-                                        return;
-                                    }
-                                    if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                        state.contract_expanded = !state.contract_expanded;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(div().text_size(px(10.0)).text_color(rgb(ACCENT)).child(
-                                    if state.contract_expanded {
-                                        "▾"
-                                    } else {
-                                        "▸"
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(TEXT))
-                                        .child("Define node contract manually"),
-                                ),
-                        );
-                }
+                        let autonomous_note = if state.autonomous {
+                            "Fully autonomous: one-shot, no interactive questions."
+                        } else {
+                            "Interactive: OpenCode may ask clarifying questions in the session."
+                        };
+                        let permission_note = if !state.contract_expanded {
+                            format!(
+                                "The agent can edit only the scaffolded {}.saber, script, and sibling .tests. The existing .saber catalog is read-only; your fragment is merged on first compilation. Shell and outside-project access are denied.",
+                                if state.name.value.trim().is_empty() {
+                                    "<node>"
+                                } else {
+                                    state.name.value.trim()
+                                }
+                            )
+                        } else {
+                            format!(
+                                "The agent can edit only {} and the sibling .tests. Shell and outside-project access are denied. .saber is populated automatically from this contract and is protected.",
+                                if state.script_file.value.trim().is_empty() {
+                                    format!("<script>{}", state.language.extension())
+                                } else {
+                                    state.script_file.value.trim().to_string()
+                                }
+                            )
+                        };
+                        body = body
+                            .child(status_row)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("Prompt"),
+                                    )
+                                    .child(prompt_field),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(self.new_node_checkbox(
+                                        "new-node-autonomous".into(),
+                                        "Build autonomously (one-shot, no interactive questions)",
+                                        state.autonomous,
+                                        !submitting,
+                                        cx,
+                                        |app, _cx| {
+                                            if let Some(Modal::NewNode(state)) = app.modal.as_mut()
+                                            {
+                                                state.autonomous = !state.autonomous;
+                                            }
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(MUTED))
+                                            .child(autonomous_note),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .p_2()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        Some(rgb(PANEL_ALT)),
+                                        Some((1.0, rgb(BORDER))),
+                                        4.0,
+                                    ))
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(permission_note),
+                            )
+                            .child(
+                                div()
+                                    .id("new-node-contract-fold")
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(
+                                        |app, _: &gpui::ClickEvent, _window, cx| {
+                                            if app.new_node_submitting {
+                                                return;
+                                            }
+                                            if let Some(Modal::NewNode(state)) = app.modal.as_mut()
+                                            {
+                                                state.contract_expanded = !state.contract_expanded;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .child(div().text_size(px(10.0)).text_color(rgb(ACCENT)).child(
+                                        if state.contract_expanded {
+                                            "▾"
+                                        } else {
+                                            "▸"
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(TEXT))
+                                            .child("Define node contract manually"),
+                                    ),
+                            );
+                    }
 
-                if contract_visible {
-                    let script_placeholder = match state.language {
-                        NewNodeLanguage::Graph => "add_one.excalidraw",
-                        NewNodeLanguage::Rust => "add_one.rs",
-                        NewNodeLanguage::Python => "add_one.py",
-                    };
-                    let script_field = self.new_node_text_field(
-                        "new-node-script-file".into(),
-                        &state.script_file,
-                        active == NewNodeFocus::ScriptFile,
-                        script_placeholder,
-                        NewNodeFocus::ScriptFile,
-                        cx,
-                    );
-                    let mut contract = div().flex().flex_col().gap_2();
-                    if state.is_abstract {
-                        let comment_field = self.new_node_text_field(
-                            "new-node-comment".into(),
-                            &state.comment,
-                            active == NewNodeFocus::Comment,
-                            "optional comment…",
-                            NewNodeFocus::Comment,
+                    if contract_visible {
+                        let script_placeholder = match state.language {
+                            NewNodeLanguage::Graph => "add_one.excalidraw",
+                            NewNodeLanguage::Rust => "add_one.rs",
+                            NewNodeLanguage::Python => "add_one.py",
+                        };
+                        let script_field = self.new_node_text_field(
+                            "new-node-script-file".into(),
+                            &state.script_file,
+                            active == NewNodeFocus::ScriptFile,
+                            script_placeholder,
+                            NewNodeFocus::ScriptFile,
                             cx,
                         );
-                        contract = contract.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(MUTED))
-                                        .child("Comment"),
-                                )
-                                .child(comment_field),
-                        );
-                    }
-                    if state.language == NewNodeLanguage::Graph {
-                        contract = contract.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(MUTED))
-                                        .child("Graph file"),
-                                )
-                                .child(script_field),
-                        );
-                    } else {
-                        let version_field = self.new_node_text_field(
-                            "new-node-language-version".into(),
-                            &state.language_version,
-                            active == NewNodeFocus::LanguageVersion,
-                            "3.14",
-                            NewNodeFocus::LanguageVersion,
-                            cx,
-                        );
-                        contract = contract.child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(MUTED))
-                                                .child("Script file"),
-                                        )
-                                        .child(script_field),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(150.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(MUTED))
-                                                .child("Language version"),
-                                        )
-                                        .child(version_field),
-                                ),
-                        );
-                    }
-                    if state.language == NewNodeLanguage::Rust {
-                        contract = contract.child(
+                        let mut contract = div().flex().flex_col().gap_2();
+                        if state.is_abstract {
+                            let comment_field = self.new_node_text_field(
+                                "new-node-comment".into(),
+                                &state.comment,
+                                active == NewNodeFocus::Comment,
+                                "optional comment…",
+                                NewNodeFocus::Comment,
+                                cx,
+                            );
+                            contract = contract.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("Comment"),
+                                    )
+                                    .child(comment_field),
+                            );
+                        }
+                        if state.language == NewNodeLanguage::Graph {
+                            contract = contract.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED))
+                                            .child("Graph file"),
+                                    )
+                                    .child(script_field),
+                            );
+                        } else {
+                            let version_field = self.new_node_text_field(
+                                "new-node-language-version".into(),
+                                &state.language_version,
+                                active == NewNodeFocus::LanguageVersion,
+                                "3.14",
+                                NewNodeFocus::LanguageVersion,
+                                cx,
+                            );
+                            contract = contract.child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(MUTED))
+                                                    .child("Script file"),
+                                            )
+                                            .child(script_field),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(150.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(MUTED))
+                                                    .child("Language version"),
+                                            )
+                                            .child(version_field),
+                                    ),
+                            );
+                        }
+                        if state.language == NewNodeLanguage::Rust {
+                            contract = contract.child(
                             div()
                                 .text_size(px(10.0))
                                 .text_color(rgb(MUTED))
                                 .child("Rust scripts are synchronous functions named after the node. Pin types use bool, int, float, string, bytes, any, list<T>, and map<string, T>."),
                         );
-                    }
-                    if state.language == NewNodeLanguage::Graph {
-                        contract = contract.child(
+                        }
+                        if state.language == NewNodeLanguage::Graph {
+                            contract = contract.child(
                             div()
                                 .flex()
                                 .flex_col()
@@ -3327,788 +3425,406 @@ impl SaberApp {
                                         }),
                                 ),
                         );
-                    } else {
-                        contract = contract.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(MUTED))
-                                        .child("Exec pins"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_4()
-                                        .child(self.new_node_checkbox(
-                                            "new-node-exec-in".into(),
-                                            "Exec input",
-                                            state.exec_in,
-                                            !submitting,
-                                            cx,
-                                            |app, _cx| {
-                                                if let Some(Modal::NewNode(state)) =
-                                                    app.modal.as_mut()
-                                                {
-                                                    let value = !state.exec_in;
-                                                    state.set_exec_in(value);
-                                                }
-                                            },
-                                        ))
-                                        .child(self.new_node_checkbox(
-                                            "new-node-exec-out".into(),
-                                            "Exec output",
-                                            state.exec_out,
-                                            !submitting,
-                                            cx,
-                                            |app, _cx| {
-                                                if let Some(Modal::NewNode(state)) =
-                                                    app.modal.as_mut()
-                                                {
-                                                    let value = !state.exec_out;
-                                                    state.set_exec_out(value);
-                                                }
-                                            },
-                                        )),
-                                ),
-                        );
-                    }
-                    for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
-                        let pins = if outputs {
-                            &state.outputs
                         } else {
-                            &state.inputs
-                        };
-                        let mut section = div().flex().flex_col().gap_1().child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(MUTED))
-                                .child(label),
-                        );
-                        for (index, pin) in pins.iter().enumerate() {
-                            let name_target = if outputs {
-                                NewNodeFocus::OutputName(index)
+                            contract = contract.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(MUTED))
+                                            .child("Exec pins"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_4()
+                                            .child(self.new_node_checkbox(
+                                                "new-node-exec-in".into(),
+                                                "Exec input",
+                                                state.exec_in,
+                                                !submitting,
+                                                cx,
+                                                |app, _cx| {
+                                                    if let Some(Modal::NewNode(state)) =
+                                                        app.modal.as_mut()
+                                                    {
+                                                        let value = !state.exec_in;
+                                                        state.set_exec_in(value);
+                                                    }
+                                                },
+                                            ))
+                                            .child(self.new_node_checkbox(
+                                                "new-node-exec-out".into(),
+                                                "Exec output",
+                                                state.exec_out,
+                                                !submitting,
+                                                cx,
+                                                |app, _cx| {
+                                                    if let Some(Modal::NewNode(state)) =
+                                                        app.modal.as_mut()
+                                                    {
+                                                        let value = !state.exec_out;
+                                                        state.set_exec_out(value);
+                                                    }
+                                                },
+                                            )),
+                                    ),
+                            );
+                        }
+                        for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
+                            let pins = if outputs {
+                                &state.outputs
                             } else {
-                                NewNodeFocus::InputName(index)
+                                &state.inputs
                             };
-                            let type_target = if outputs {
-                                NewNodeFocus::OutputType(index)
-                            } else {
-                                NewNodeFocus::InputType(index)
-                            };
-                            let name_id = format!(
-                                "new-node-{}-name-{index}",
-                                if outputs { "output" } else { "input" }
+                            let mut section = div().flex().flex_col().gap_1().child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child(label),
                             );
-                            let type_id = format!(
-                                "new-node-{}-type-{index}",
-                                if outputs { "output" } else { "input" }
-                            );
-                            let name_is_active = active == name_target;
-                            let type_is_active = active == type_target;
-                            let name_input = self.new_node_text_field(
-                                name_id,
-                                &pin.name,
-                                name_is_active,
-                                "name",
-                                name_target,
-                                cx,
-                            );
-                            let type_input = self.new_node_text_field(
-                                type_id,
-                                &pin.data_type,
-                                type_is_active,
-                                "int",
-                                type_target,
-                                cx,
-                            );
-                            let remove_label = "×";
-                            let mut row = div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().child(name_input))
-                                .child(
-                                    div()
-                                        .w(px(if outputs && state.is_abstract {
-                                            140.0
-                                        } else {
-                                            190.0
-                                        }))
-                                        .child(type_input),
+                            for (index, pin) in pins.iter().enumerate() {
+                                let name_target = if outputs {
+                                    NewNodeFocus::OutputName(index)
+                                } else {
+                                    NewNodeFocus::InputName(index)
+                                };
+                                let type_target = if outputs {
+                                    NewNodeFocus::OutputType(index)
+                                } else {
+                                    NewNodeFocus::InputType(index)
+                                };
+                                let name_id = format!(
+                                    "new-node-{}-name-{index}",
+                                    if outputs { "output" } else { "input" }
                                 );
-                            if outputs && state.is_abstract {
-                                let mock_target = NewNodeFocus::OutputMock(index);
-                                let mock_input = self.new_node_text_field(
-                                    format!("new-node-output-mock-{index}"),
-                                    &pin.mock,
-                                    active == mock_target,
-                                    "mock JSON (optional)",
-                                    mock_target,
+                                let type_id = format!(
+                                    "new-node-{}-type-{index}",
+                                    if outputs { "output" } else { "input" }
+                                );
+                                let name_is_active = active == name_target;
+                                let type_is_active = active == type_target;
+                                let name_input = self.new_node_text_field(
+                                    name_id,
+                                    &pin.name,
+                                    name_is_active,
+                                    "name",
+                                    name_target,
                                     cx,
                                 );
-                                row = row.child(div().w(px(170.0)).child(mock_input));
+                                let type_input = self.new_node_text_field(
+                                    type_id,
+                                    &pin.data_type,
+                                    type_is_active,
+                                    "int",
+                                    type_target,
+                                    cx,
+                                );
+                                let remove_label = "×";
+                                let mut row = div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().child(name_input))
+                                    .child(
+                                        div()
+                                            .w(px(if outputs && state.is_abstract {
+                                                140.0
+                                            } else {
+                                                190.0
+                                            }))
+                                            .child(type_input),
+                                    );
+                                if outputs && state.is_abstract {
+                                    let mock_target = NewNodeFocus::OutputMock(index);
+                                    let mock_input = self.new_node_text_field(
+                                        format!("new-node-output-mock-{index}"),
+                                        &pin.mock,
+                                        active == mock_target,
+                                        "mock JSON (optional)",
+                                        mock_target,
+                                        cx,
+                                    );
+                                    row = row.child(div().w(px(170.0)).child(mock_input));
+                                }
+                                if !submitting {
+                                    row = row.child(self.small_button(
+                                        format!(
+                                            "new-node-remove-{}-{index}",
+                                            if outputs { "output" } else { "input" }
+                                        ),
+                                        remove_label.into(),
+                                        false,
+                                        cx,
+                                        move |app, _window, cx| {
+                                            if let Some(Modal::NewNode(state)) = app.modal.as_mut()
+                                            {
+                                                state.remove_pin(outputs, index);
+                                                state.error = None;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ));
+                                }
+                                section = section.child(row);
                             }
+                            let add_id = if outputs {
+                                "new-node-add-output"
+                            } else {
+                                "new-node-add-input"
+                            };
                             if !submitting {
-                                row = row.child(self.small_button(
-                                    format!(
-                                        "new-node-remove-{}-{index}",
-                                        if outputs { "output" } else { "input" }
-                                    ),
-                                    remove_label.into(),
+                                section = section.child(self.small_button(
+                                    add_id.into(),
+                                    if outputs {
+                                        "+ Add output".into()
+                                    } else {
+                                        "+ Add input".into()
+                                    },
                                     false,
                                     cx,
                                     move |app, _window, cx| {
                                         if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                            state.remove_pin(outputs, index);
+                                            state.add_pin(outputs);
                                             state.error = None;
                                             cx.notify();
                                         }
                                     },
                                 ));
                             }
-                            section = section.child(row);
+                            contract = contract.child(section);
                         }
-                        let add_id = if outputs {
-                            "new-node-add-output"
-                        } else {
-                            "new-node-add-input"
-                        };
-                        if !submitting {
-                            section = section.child(self.small_button(
-                                add_id.into(),
-                                if outputs {
-                                    "+ Add output".into()
-                                } else {
-                                    "+ Add input".into()
-                                },
-                                false,
+                        let mut error_section = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child("Error pins"),
+                            )
+                            .child(self.new_node_checkbox(
+                                "new-node-error-enabled".into(),
+                                "Add error exec + data output pins",
+                                state.error_enabled && error_pins_available,
+                                error_pins_available && !submitting,
                                 cx,
-                                move |app, _window, cx| {
+                                |app, _cx| {
                                     if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                        state.add_pin(outputs);
-                                        state.error = None;
-                                        cx.notify();
+                                        if state.error_pins_available() {
+                                            state.error_enabled = !state.error_enabled;
+                                        } else {
+                                            state.error_enabled = false;
+                                        }
                                     }
                                 },
                             ));
-                        }
-                        contract = contract.child(section);
-                    }
-                    let mut error_section = div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(MUTED))
-                                .child("Error pins"),
-                        )
-                        .child(self.new_node_checkbox(
-                            "new-node-error-enabled".into(),
-                            "Add error exec + data output pins",
-                            state.error_enabled && error_pins_available,
-                            error_pins_available && !submitting,
-                            cx,
-                            |app, _cx| {
-                                if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                                    if state.error_pins_available() {
-                                        state.error_enabled = !state.error_enabled;
+                        if !error_pins_available {
+                            error_section = error_section.child(
+                                div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                                    if state.language == NewNodeLanguage::Graph {
+                                        "Error pins require control mode."
                                     } else {
-                                        state.error_enabled = false;
-                                    }
-                                }
-                            },
-                        ));
-                    if !error_pins_available {
-                        error_section = error_section.child(
-                            div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
-                                if state.language == NewNodeLanguage::Graph {
-                                    "Error pins require control mode."
-                                } else {
-                                    "Error pins require at least one normal exec pin."
-                                },
-                            ),
-                        );
-                    }
-                    if state.error_enabled && error_pins_available {
-                        let error_name = self.new_node_text_field(
-                            "new-node-error-name".into(),
-                            &state.error_name,
-                            active == NewNodeFocus::ErrorName,
-                            "error",
-                            NewNodeFocus::ErrorName,
-                            cx,
-                        );
-                        let error_type = self.new_node_text_field(
-                            "new-node-error-type".into(),
-                            &state.error_type,
-                            active == NewNodeFocus::ErrorType,
-                            "string",
-                            NewNodeFocus::ErrorType,
-                            cx,
-                        );
-                        error_section = error_section.child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(MUTED))
-                                                .child("Error name"),
-                                        )
-                                        .child(error_name),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(MUTED))
-                                                .child("Error type"),
-                                        )
-                                        .child(error_type),
+                                        "Error pins require at least one normal exec pin."
+                                    },
                                 ),
-                        );
+                            );
+                        }
+                        if state.error_enabled && error_pins_available {
+                            let error_name = self.new_node_text_field(
+                                "new-node-error-name".into(),
+                                &state.error_name,
+                                active == NewNodeFocus::ErrorName,
+                                "error",
+                                NewNodeFocus::ErrorName,
+                                cx,
+                            );
+                            let error_type = self.new_node_text_field(
+                                "new-node-error-type".into(),
+                                &state.error_type,
+                                active == NewNodeFocus::ErrorType,
+                                "string",
+                                NewNodeFocus::ErrorType,
+                                cx,
+                            );
+                            error_section = error_section.child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(MUTED))
+                                                    .child("Error name"),
+                                            )
+                                            .child(error_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(MUTED))
+                                                    .child("Error type"),
+                                            )
+                                            .child(error_type),
+                                    ),
+                            );
+                        }
+                        contract = contract.child(error_section);
+                        if state.language != NewNodeLanguage::Graph && state.agent_enabled {
+                            body = body.child(
+                                div()
+                                    .p_2()
+                                    .relative()
+                                    .child(chamfer_surface(
+                                        Some(rgb(BG)),
+                                        Some((1.0, rgb(BORDER))),
+                                        4.0,
+                                    ))
+                                    .child(contract),
+                            );
+                        } else {
+                            body = body.child(contract);
+                        }
                     }
-                    contract = contract.child(error_section);
-                    if state.language != NewNodeLanguage::Graph && state.agent_enabled {
+
+                    if !live_errors.is_empty() {
                         body = body.child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
                                 .p_2()
                                 .relative()
                                 .child(chamfer_surface(
-                                    Some(rgb(BG)),
-                                    Some((1.0, rgb(BORDER))),
+                                    Some(rgb(0x2a1a1f)),
+                                    Some((1.0, rgb(ERROR))),
                                     4.0,
                                 ))
-                                .child(contract),
+                                .children(live_errors.iter().map(|error| {
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(ERROR))
+                                        .child(error.clone())
+                                        .into_any_element()
+                                })),
                         );
-                    } else {
-                        body = body.child(contract);
                     }
-                }
-
-                if !live_errors.is_empty() {
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_2()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(0x2a1a1f)),
-                                Some((1.0, rgb(ERROR))),
-                                4.0,
-                            ))
-                            .children(live_errors.iter().map(|error| {
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(ERROR))
-                                    .child(error.clone())
-                                    .into_any_element()
-                            })),
-                    );
-                }
-                if let Some(error) = state.error.clone() {
-                    body = body.child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(ERROR))
-                            .child(error),
-                    );
-                }
-
-                let has_validation_errors = !live_errors.is_empty();
-                let submit_disabled = submitting
-                    || has_validation_errors
-                    || (state.agent_enabled && !state.is_abstract && !connection_configured);
-                let submit_label = if submitting {
-                    if state.language != NewNodeLanguage::Graph && state.agent_enabled {
-                        if state.autonomous {
-                            "Starting build…"
-                        } else {
-                            "Starting session…"
-                        }
-                    } else {
-                        "Creating…"
+                    if let Some(error) = state.error.clone() {
+                        body = body.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(ERROR))
+                                .child(error),
+                        );
                     }
-                } else if state.language == NewNodeLanguage::Graph {
-                    if state.is_abstract {
-                        "Create Abstract Graph Node"
-                    } else {
-                        "Create Graph Node"
-                    }
-                } else if state.is_abstract {
-                    "Create Abstract Node"
-                } else if !state.agent_enabled {
-                    "Create Node"
-                } else if state.autonomous {
-                    "Create Node & Build"
-                } else {
-                    "Create Node & Open Session"
-                };
-                let cancel = self.new_node_action_button(
-                    "new-node-cancel",
-                    "Cancel",
-                    false,
-                    !submitting,
-                    cx,
-                    |app, window, cx| {
-                        if app.new_node_submitting {
-                            return;
-                        }
-                        app.modal = None;
-                        window.focus(&app.focus_handle, cx);
-                        cx.notify();
-                    },
-                );
-                let submit = self.new_node_action_button(
-                    "new-node-submit",
-                    submit_label,
-                    true,
-                    !submit_disabled,
-                    cx,
-                    |app, window, cx| {
-                        app.submit_new_node_modal(window, cx);
-                    },
-                );
-                let footer = div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(cancel)
-                    .child(submit);
 
-                let scroll = div()
-                    .id("new-node-modal-scroll")
-                    .max_h(px(390.0))
-                    .overflow_y_scroll()
-                    .pr_1()
-                    .child(body);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(scroll)
-                    .child(footer)
-                    .into_any_element()
-            }
-            Modal::EditAbstract(state) => self.render_abstract_edit_modal(state, cx),
-            Modal::ConfirmAbstractRegenerate(state) => {
-                self.render_confirm_abstract_modal(state, cx)
-            }
-            Modal::ConfirmLanguageSwitch(state) => self.render_confirm_language_switch(state, cx),
-            Modal::EditContract(state) => self.render_edit_contract_modal(state, cx),
-            Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
-            Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
-            Modal::Signal(state) => self.render_signal_modal(state, cx),
-            Modal::RenameCatalogNode(state) => self.render_rename_catalog_modal(state, cx),
-            Modal::RenameFile { path, name, error } => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT))
-                        .child("Rename File"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
-                        .child(path.clone()),
-                )
-                .child(self.render_modal_field_hinted("New file name", name, true))
-                .when_some(error.clone(), |column, error| {
-                    column.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(ERROR))
-                            .child(error),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                            app.modal = None;
-                            window.focus(&app.focus_handle, cx);
-                            cx.notify();
-                        }))
-                        .child(self.primary_button("Rename", cx, |app, window, cx| {
-                            app.submit_modal(window, cx);
-                        })),
-                )
-                .into_any_element(),
-            Modal::NodeSearch {
-                mode,
-                query,
-                selected,
-                ..
-            } => {
-                let (before, after) = render_field_parts(&query.value, query.cursor);
-                let item_count = match mode {
-                    SearchMode::Insert => palette_defs.len() + 1,
-                    SearchMode::Select => select_nodes.len(),
-                };
-                let insert_create_index = palette_defs.len();
-                let window_size = 12usize;
-                let start = if item_count <= window_size {
-                    0
-                } else {
-                    (*selected)
-                        .saturating_sub(window_size / 2)
-                        .min(item_count - window_size)
-                };
-                let end = (start + window_size).min(item_count);
-                let mut rows: Vec<AnyElement> = Vec::new();
-                if matches!(mode, SearchMode::Insert) && palette_defs.is_empty() {
-                    rows.push(
-                        div()
-                            .px_2()
-                            .py_2()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child("No matching nodes, built-ins, or catalogs")
-                            .into_any_element(),
-                    );
-                }
-                for index in start..end {
-                    let active = index == *selected;
-                    match mode {
-                        SearchMode::Insert if index == insert_create_index => {
-                            rows.push(
-                                div()
-                                    .id(format!("palette-item-{index}"))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(26.0))
-                                    .px_2()
-                                    .relative()
-                                    .child(chamfer_surface(
-                                        active.then(|| rgb(0x263452)),
-                                        None,
-                                        4.0,
-                                    ))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(
-                                        move |app, _: &gpui::ClickEvent, window, cx| {
-                                            app.choose_node_search_result(index, window, cx);
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .w(px(54.0))
-                                            .text_size(px(9.5))
-                                            .text_color(rgb(ACCENT))
-                                            .child("new"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(TEXT))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child("Create new node…"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(9.5))
-                                            .text_color(rgb(MUTED))
-                                            .child("abstract graph"),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                        SearchMode::Insert => {
-                            let definition = &palette_defs[index];
-                            let kind = format!("{:?}", definition.kind).to_lowercase();
-                            let meta = definition
-                                .language
-                                .clone()
-                                .or_else(|| definition.catalog_path.clone())
-                                .unwrap_or_else(|| "built-in".into());
-                            let has_issues = !definition.issues.is_empty();
-                            rows.push(
-                                div()
-                                    .id(format!("palette-item-{index}"))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(26.0))
-                                    .px_2()
-                                    .relative()
-                                    .child(chamfer_surface(
-                                        active.then(|| rgb(0x263452)),
-                                        None,
-                                        4.0,
-                                    ))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(
-                                        move |app, _: &gpui::ClickEvent, window, cx| {
-                                            app.choose_node_search_result(index, window, cx);
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .w(px(54.0))
-                                            .text_size(px(9.5))
-                                            .text_color(rgb(MUTED))
-                                            .child(kind),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(TEXT))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(definition.name.clone()),
-                                    )
-                                    .when(has_issues, |row| {
-                                        row.child(
-                                            div()
-                                                .text_size(px(10.0))
-                                                .text_color(rgb(WARNING))
-                                                .child("!"),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .max_w(px(150.0))
-                                            .text_size(px(9.5))
-                                            .text_color(rgb(MUTED))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(meta),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                        SearchMode::Select => {
-                            let (id, title) = &select_nodes[index];
-                            let selected_node_id = self
-                                .active_graph()
-                                .is_some_and(|graph| graph.selected_nodes.contains(id));
-                            let meta_label = if selected_node_id {
-                                "selected".to_string()
+                    let has_validation_errors = !live_errors.is_empty();
+                    let submit_disabled = submitting
+                        || has_validation_errors
+                        || (state.agent_enabled && !state.is_abstract && !connection_configured);
+                    let submit_label = if submitting {
+                        if state.language != NewNodeLanguage::Graph && state.agent_enabled {
+                            if state.autonomous {
+                                "Starting build…"
                             } else {
-                                id.clone()
-                            };
-                            rows.push(
-                                div()
-                                    .id(format!("palette-select-{index}"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .h(px(26.0))
-                                    .px_2()
-                                    .relative()
-                                    .child(chamfer_surface(
-                                        active.then(|| rgb(0x263452)),
-                                        None,
-                                        4.0,
-                                    ))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(
-                                        move |app, _: &gpui::ClickEvent, window, cx| {
-                                            app.choose_node_search_result(index, window, cx);
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(TEXT))
-                                            .child(title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(9.5))
-                                            .text_color(rgb(MUTED))
-                                            .child(meta_label),
-                                    )
-                                    .into_any_element(),
-                            );
+                                "Starting session…"
+                            }
+                        } else {
+                            "Creating…"
                         }
-                    }
-                }
-                if rows.is_empty() {
-                    rows.push(
-                        div()
-                            .px_2()
-                            .py_3()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child(match mode {
-                                SearchMode::Insert => "No matching nodes, built-ins, or catalogs",
-                                SearchMode::Select => "No matching graph nodes",
-                            })
-                            .into_any_element(),
-                    );
-                }
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(match mode {
-                                SearchMode::Insert => "Add node",
-                                SearchMode::Select => "Select graph node",
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((1.0, rgb(ACCENT))),
-                                4.0,
-                            ))
-                            .font_family(code_font_family())
-                            .text_size(px(12.0))
-                            .text_color(rgb(TEXT))
-                            .child(format!("{before}▌{after}")),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .max_h(px(324.0))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(rows),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
-                            .child(match mode {
-                                SearchMode::Insert => {
-                                    "↑↓ navigate · Enter insert at cursor position · Esc cancel"
-                                }
-                                SearchMode::Select => {
-                                    "↑↓ navigate · Enter select node · Esc cancel"
-                                }
-                            }),
-                    )
-                    .into_any_element()
-            }
-            Modal::Output { title, ok, lines } => {
-                let color = if *ok { OK } else { ERROR };
-                let status_label = if *ok { "succeeded" } else { "failed" };
-                let rows: Vec<AnyElement> = lines
-                    .iter()
-                    .take(24)
-                    .map(|line| {
-                        div()
-                            .font_family(code_font_family())
-                            .text_size(px(11.0))
-                            .text_color(rgb(0xc4ccda))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(line.clone())
-                            .into_any_element()
-                    })
-                    .collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(14.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .child(title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(color))
-                                    .child(status_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .max_h(px(360.0))
-                            .overflow_hidden()
-                            .p_2()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((1.0, rgb(BORDER))),
-                                4.0,
-                            ))
-                            .flex()
-                            .flex_col()
-                            .children(rows),
-                    )
-                    .child(div().flex().justify_end().child(self.primary_button(
-                        "Close",
+                    } else if state.language == NewNodeLanguage::Graph {
+                        if state.is_abstract {
+                            "Create Abstract Graph Node"
+                        } else {
+                            "Create Graph Node"
+                        }
+                    } else if state.is_abstract {
+                        "Create Abstract Node"
+                    } else if !state.agent_enabled {
+                        "Create Node"
+                    } else if state.autonomous {
+                        "Create Node & Build"
+                    } else {
+                        "Create Node & Open Session"
+                    };
+                    let cancel = self.new_node_action_button(
+                        "new-node-cancel",
+                        "Cancel",
+                        false,
+                        !submitting,
                         cx,
                         |app, window, cx| {
+                            if app.new_node_submitting {
+                                return;
+                            }
                             app.modal = None;
                             window.focus(&app.focus_handle, cx);
                             cx.notify();
                         },
-                    )))
-                    .into_any_element()
-            }
-            Modal::OpenInExcalidraw {
-                source_path,
-                snapshot_path,
-                browser_error,
-            } => {
-                let snapshot_to_copy = snapshot_path.clone();
-                let mut body = div()
+                    );
+                    let submit = self.new_node_action_button(
+                        "new-node-submit",
+                        submit_label,
+                        true,
+                        !submit_disabled,
+                        cx,
+                        |app, window, cx| {
+                            app.submit_new_node_modal(window, cx);
+                        },
+                    );
+                    let footer = div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(cancel)
+                        .child(submit);
+
+                    let scroll = div()
+                        .id("new-node-modal-scroll")
+                        .max_h(px(390.0))
+                        .overflow_y_scroll()
+                        .pr_1()
+                        .child(body);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(scroll)
+                        .child(footer)
+                        .into_any_element()
+                }
+                Modal::EditAbstract(state) => self.render_abstract_edit_modal(state, cx),
+                Modal::ConfirmAbstractRegenerate(state) => {
+                    self.render_confirm_abstract_modal(state, cx)
+                }
+                Modal::ConfirmLanguageSwitch(state) => {
+                    self.render_confirm_language_switch(state, cx)
+                }
+                Modal::EditContract(state) => self.render_edit_contract_modal(state, cx),
+                Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
+                Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
+                Modal::Signal(state) => self.render_signal_modal(state, cx),
+                Modal::RenameCatalogNode(state) => self.render_rename_catalog_modal(state, cx),
+                Modal::RenameFile { path, name, error } => div()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -4117,34 +3833,424 @@ impl SaberApp {
                             .text_size(px(14.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
-                            .child("Open in Excalidraw"),
+                            .child("Rename File"),
                     )
+                    .child(self.render_modal_filter_row(cx))
                     .child(
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(MUTED))
-                            .child(format!(
-                                "A standalone snapshot of {source_path} is ready for viewing:"
-                            )),
+                            .child(path.clone()),
                     )
+                    .child(self.render_modal_field_hinted("New file name", name, true))
+                    .when_some(error.clone(), |column, error| {
+                        column.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(ERROR))
+                                .child(error),
+                        )
+                    })
                     .child(
                         div()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((1.0, rgb(BORDER))),
-                                4.0,
-                            ))
-                            .font_family(code_font_family())
-                            .text_size(px(10.5))
-                            .text_color(rgb(0xc4ccda))
-                            .child(snapshot_path.clone()),
-                    );
-                if let Some(error) = browser_error {
-                    body = body.child(
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                                app.modal = None;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(self.primary_button("Rename", cx, |app, window, cx| {
+                                app.submit_modal(window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+                Modal::NodeSearch {
+                    mode,
+                    query,
+                    selected,
+                    ..
+                } => {
+                    let (before, after) = render_field_parts(&query.value, query.cursor);
+                    let item_count = match mode {
+                        SearchMode::Insert => palette_defs.len() + 1,
+                        SearchMode::Select => select_nodes.len(),
+                    };
+                    let insert_create_index = palette_defs.len();
+                    let window_size = 12usize;
+                    let start = if item_count <= window_size {
+                        0
+                    } else {
+                        (*selected)
+                            .saturating_sub(window_size / 2)
+                            .min(item_count - window_size)
+                    };
+                    let end = (start + window_size).min(item_count);
+                    let mut rows: Vec<AnyElement> = Vec::new();
+                    if matches!(mode, SearchMode::Insert) && palette_defs.is_empty() {
+                        rows.push(
+                            div()
+                                .px_2()
+                                .py_2()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child("No matching nodes, built-ins, or catalogs")
+                                .into_any_element(),
+                        );
+                    }
+                    for index in start..end {
+                        let active = index == *selected;
+                        match mode {
+                            SearchMode::Insert if index == insert_create_index => {
+                                rows.push(
+                                    div()
+                                        .id(format!("palette-item-{index}"))
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .h(px(26.0))
+                                        .px_2()
+                                        .relative()
+                                        .child(chamfer_surface(
+                                            active.then(|| rgb(0x263452)),
+                                            None,
+                                            4.0,
+                                        ))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            move |app, _: &gpui::ClickEvent, window, cx| {
+                                                app.choose_node_search_result(index, window, cx);
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .w(px(54.0))
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(ACCENT))
+                                                .child("new"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(TEXT))
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child("Create new node…"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(MUTED))
+                                                .child("abstract graph"),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                            SearchMode::Insert => {
+                                let definition = &palette_defs[index];
+                                let kind = format!("{:?}", definition.kind).to_lowercase();
+                                let meta = definition
+                                    .language
+                                    .clone()
+                                    .or_else(|| definition.catalog_path.clone())
+                                    .unwrap_or_else(|| "built-in".into());
+                                let has_issues = !definition.issues.is_empty();
+                                rows.push(
+                                    div()
+                                        .id(format!("palette-item-{index}"))
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .h(px(26.0))
+                                        .px_2()
+                                        .relative()
+                                        .child(chamfer_surface(
+                                            active.then(|| rgb(0x263452)),
+                                            None,
+                                            4.0,
+                                        ))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            move |app, _: &gpui::ClickEvent, window, cx| {
+                                                app.choose_node_search_result(index, window, cx);
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .w(px(54.0))
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(MUTED))
+                                                .child(kind),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(TEXT))
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(definition.name.clone()),
+                                        )
+                                        .when(has_issues, |row| {
+                                            row.child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(rgb(WARNING))
+                                                    .child("!"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .max_w(px(150.0))
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(MUTED))
+                                                .whitespace_nowrap()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .child(meta),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                            SearchMode::Select => {
+                                let (id, title) = &select_nodes[index];
+                                let selected_node_id = self
+                                    .active_graph()
+                                    .is_some_and(|graph| graph.selected_nodes.contains(id));
+                                let meta_label = if selected_node_id {
+                                    "selected".to_string()
+                                } else {
+                                    id.clone()
+                                };
+                                rows.push(
+                                    div()
+                                        .id(format!("palette-select-{index}"))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .h(px(26.0))
+                                        .px_2()
+                                        .relative()
+                                        .child(chamfer_surface(
+                                            active.then(|| rgb(0x263452)),
+                                            None,
+                                            4.0,
+                                        ))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(
+                                            move |app, _: &gpui::ClickEvent, window, cx| {
+                                                app.choose_node_search_result(index, window, cx);
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(TEXT))
+                                                .child(title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(MUTED))
+                                                .child(meta_label),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                        }
+                    }
+                    if rows.is_empty() {
+                        rows.push(
+                            div()
+                                .px_2()
+                                .py_3()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(match mode {
+                                    SearchMode::Insert => {
+                                        "No matching nodes, built-ins, or catalogs"
+                                    }
+                                    SearchMode::Select => "No matching graph nodes",
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(match mode {
+                                    SearchMode::Insert => "Add node",
+                                    SearchMode::Select => "Select graph node",
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .relative()
+                                .child(chamfer_surface(
+                                    Some(rgb(CANVAS)),
+                                    Some((1.0, rgb(ACCENT))),
+                                    4.0,
+                                ))
+                                .font_family(code_font_family())
+                                .text_size(px(12.0))
+                                .text_color(rgb(TEXT))
+                                .child(format!("{before}▌{after}")),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .max_h(px(324.0))
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .children(rows),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(MUTED))
+                                .child(match mode {
+                                    SearchMode::Insert => {
+                                        "↑↓ navigate · Enter insert at cursor position · Esc cancel"
+                                    }
+                                    SearchMode::Select => {
+                                        "↑↓ navigate · Enter select node · Esc cancel"
+                                    }
+                                }),
+                        )
+                        .into_any_element()
+                }
+                Modal::Output { title, ok, lines } => {
+                    let color = if *ok { OK } else { ERROR };
+                    let status_label = if *ok { "succeeded" } else { "failed" };
+                    let rows: Vec<AnyElement> = lines
+                        .iter()
+                        .take(24)
+                        .map(|line| {
+                            div()
+                                .font_family(code_font_family())
+                                .text_size(px(11.0))
+                                .text_color(rgb(0xc4ccda))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(line.clone())
+                                .into_any_element()
+                        })
+                        .collect();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT))
+                                        .child(title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(color))
+                                        .child(status_label),
+                                ),
+                        )
+                        .child(self.render_modal_filter_row(cx))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_h(px(360.0))
+                                .overflow_hidden()
+                                .p_2()
+                                .relative()
+                                .child(chamfer_surface(
+                                    Some(rgb(CANVAS)),
+                                    Some((1.0, rgb(BORDER))),
+                                    4.0,
+                                ))
+                                .flex()
+                                .flex_col()
+                                .children(rows),
+                        )
+                        .child(div().flex().justify_end().child(self.primary_button(
+                            "Close",
+                            cx,
+                            |app, window, cx| {
+                                app.modal = None;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            },
+                        )))
+                        .into_any_element()
+                }
+                Modal::OpenInExcalidraw {
+                    source_path,
+                    snapshot_path,
+                    browser_error,
+                } => {
+                    let snapshot_to_copy = snapshot_path.clone();
+                    let mut body = div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child("Open in Excalidraw"),
+                        )
+                        .child(self.render_modal_filter_row(cx))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(format!(
+                                    "A standalone snapshot of {source_path} is ready for viewing:"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .relative()
+                                .child(chamfer_surface(
+                                    Some(rgb(CANVAS)),
+                                    Some((1.0, rgb(BORDER))),
+                                    4.0,
+                                ))
+                                .font_family(code_font_family())
+                                .text_size(px(10.5))
+                                .text_color(rgb(0xc4ccda))
+                                .child(snapshot_path.clone()),
+                        );
+                    if let Some(error) = browser_error {
+                        body = body.child(
                         div()
                             .text_size(px(11.0))
                             .text_color(rgb(ERROR))
@@ -4152,15 +4258,15 @@ impl SaberApp {
                                 "Could not launch your browser: {error}. Open https://excalidraw.com/ manually."
                             )),
                     );
-                } else {
-                    body = body.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(OK))
-                            .child("Opened https://excalidraw.com/ in your browser."),
-                    );
-                }
-                body = body
+                    } else {
+                        body = body.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(OK))
+                                .child("Opened https://excalidraw.com/ in your browser."),
+                        );
+                    }
+                    body = body
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -4200,354 +4306,369 @@ impl SaberApp {
                                 cx.notify();
                             })),
                     );
-                body.into_any_element()
-            }
-            Modal::Settings => self.render_settings_modal(cx),
-            Modal::AgentSession {
-                title,
-                prompt,
-                editable_paths,
-                protected_paths,
-                focus,
-                autonomous,
-                target_title,
-                error,
-            } => {
-                let agent_input = |id: &'static str,
-                                   field: &TextField,
-                                   focused: bool,
-                                   placeholder: &'static str,
-                                   focus_target: AgentField| {
-                    input_box(
-                        id.to_string(),
-                        &field.value,
-                        field.cursor,
-                        focused,
-                        placeholder,
-                    )
-                    .on_click(cx.listener(
-                        move |app, _: &gpui::ClickEvent, _window, cx| {
-                            if let Some(Modal::AgentSession { focus, .. }) = app.modal.as_mut() {
-                                *focus = focus_target;
-                                cx.notify();
-                            }
-                            app.begin_modal_field_editing();
-                        },
-                    ))
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child("Start agent session"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(MUTED))
-                            .child(format!("Context: {target_title}")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Title"),
+                    body.into_any_element()
+                }
+                Modal::Settings => self.render_settings_modal(cx),
+                Modal::AgentSession {
+                    title,
+                    prompt,
+                    editable_paths,
+                    protected_paths,
+                    focus,
+                    autonomous,
+                    target_title,
+                    error,
+                } => {
+                    let modal_filter_row = self.render_modal_filter_row(cx);
+                    let agent_input =
+                        |id: &'static str,
+                         field: &TextField,
+                         focused: bool,
+                         placeholder: &'static str,
+                         focus_target: AgentField| {
+                            input_box(
+                                id.to_string(),
+                                &field.value,
+                                field.cursor,
+                                focused,
+                                placeholder,
                             )
-                            .child(agent_input(
-                                "agent-title",
-                                title,
-                                *focus == AgentField::Title,
-                                "session title",
-                                AgentField::Title,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Prompt"),
-                            )
-                            .child(agent_input(
-                                "agent-prompt",
-                                prompt,
-                                *focus == AgentField::Prompt,
-                                "describe the node or graph changes…",
-                                AgentField::Prompt,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Editable"),
-                            )
-                            .child(agent_input(
-                                "agent-editable-paths",
-                                editable_paths,
-                                *focus == AgentField::Editable,
-                                "comma-separated relative paths",
-                                AgentField::Editable,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(88.0))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(MUTED))
-                                    .child("Protected"),
-                            )
-                            .child(agent_input(
-                                "agent-protected-paths",
-                                protected_paths,
-                                *focus == AgentField::Protected,
-                                "comma-separated relative paths",
-                                AgentField::Protected,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(self.small_button(
-                                "agent-autonomous".into(),
-                                format!("Autonomous: {}", if *autonomous { "on" } else { "off" }),
-                                *autonomous,
-                                cx,
-                                |app, _window, cx| {
-                                    if let Some(Modal::AgentSession { autonomous, .. }) =
+                            .on_click(cx.listener(
+                                move |app, _: &gpui::ClickEvent, _window, cx| {
+                                    if let Some(Modal::AgentSession { focus, .. }) =
                                         app.modal.as_mut()
                                     {
-                                        *autonomous = !*autonomous;
+                                        *focus = focus_target;
                                         cx.notify();
                                     }
+                                    app.begin_modal_field_editing();
                                 },
                             ))
-                            .child(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
-                                if *autonomous {
-                                    "Fully autonomous: no questions; .env reads denied."
-                                } else {
-                                    "Interactive: agent may ask questions; .env reads ask."
-                                },
-                            )),
-                    )
-                    .when_some(error.clone(), |column, message| {
-                        column.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(ERROR))
-                                .child(message),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                                app.modal = None;
-                                window.focus(&app.focus_handle, cx);
-                                cx.notify();
-                            }))
-                            .child(self.primary_button("Start session", cx, |app, window, cx| {
-                                app.submit_modal(window, cx);
-                            })),
-                    )
-                    .into_any_element()
-            }
-            Modal::Sessions => {
-                let mut cards: Vec<AnyElement> = Vec::new();
-                if self.agent_sessions.is_empty() {
-                    cards.push(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child("No agent sessions yet.")
-                            .into_any_element(),
-                    );
-                }
-                for session in &self.agent_sessions {
-                    let (state_label, state_color) = match session.state {
-                        AgentSessionState::PromptSubmitted => ("prompt submitted", ACCENT),
-                        AgentSessionState::Waiting => ("waiting…", WARNING),
-                        AgentSessionState::Succeeded => ("succeeded", OK),
-                        AgentSessionState::Failed => ("failed", ERROR),
-                    };
-                    let mut actions = div().flex().gap_2();
-                    if let Some(url) = session.frontend_url.clone() {
-                        actions = actions.child(self.small_button(
-                            format!("session-open-{}", session.session_id),
-                            "Open".into(),
-                            false,
-                            cx,
-                            move |app, _window, cx| {
-                                match saber_host::workspace::open_external_url(&url) {
-                                    Ok(()) => app.status = format!("Opened {url}"),
-                                    Err(error) => {
-                                        app.status = format!("Could not open session URL: {error}")
-                                    }
-                                }
-                                cx.notify();
-                            },
-                        ));
-                    }
-                    let wait_id = session.session_id.clone();
-                    actions = actions.child(self.small_button(
-                        format!("session-wait-{}", session.session_id),
-                        "Wait".into(),
-                        false,
-                        cx,
-                        move |app, _window, cx| {
-                            app.wait_agent_session(wait_id.clone(), cx);
-                        },
-                    ));
-                    let remove_id = session.session_id.clone();
-                    actions = actions.child(self.small_button(
-                        format!("session-remove-{}", session.session_id),
-                        "Remove".into(),
-                        false,
-                        cx,
-                        move |app, _window, cx| {
-                            app.agent_sessions
-                                .retain(|candidate| candidate.session_id != remove_id);
-                            cx.notify();
-                        },
-                    ));
-                    let mut card = div()
+                        };
+                    div()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .p_2()
-                        .relative()
-                        .child(chamfer_surface(
-                            Some(rgb(CANVAS)),
-                            Some((1.0, rgb(BORDER))),
-                            5.0,
-                        ))
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child("Start agent session"),
+                        )
+                        .child(modal_filter_row)
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child(format!("Context: {target_title}")),
+                        )
                         .child(
                             div()
                                 .flex()
-                                .justify_between()
+                                .items_center()
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(TEXT))
-                                        .child(session.title.clone()),
+                                        .w(px(88.0))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Title"),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(state_color))
-                                        .child(state_label),
-                                ),
+                                .child(agent_input(
+                                    "agent-title",
+                                    title,
+                                    *focus == AgentField::Title,
+                                    "session title",
+                                    AgentField::Title,
+                                )),
                         )
                         .child(
                             div()
-                                .text_size(px(10.0))
-                                .font_family(code_font_family())
-                                .text_color(rgb(MUTED))
-                                .child(format!("session: {}", session.session_id)),
-                        );
-                    if let Some(server_url) = session.server_url.clone() {
-                        card = card.child(
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(88.0))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Prompt"),
+                                )
+                                .child(agent_input(
+                                    "agent-prompt",
+                                    prompt,
+                                    *focus == AgentField::Prompt,
+                                    "describe the node or graph changes…",
+                                    AgentField::Prompt,
+                                )),
+                        )
+                        .child(
                             div()
-                                .text_size(px(9.5))
-                                .text_color(rgb(MUTED))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(format!("server: {server_url}")),
-                        );
-                    }
-                    if let Some(message) = session.message.clone() {
-                        card = card.child(
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(88.0))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Editable"),
+                                )
+                                .child(agent_input(
+                                    "agent-editable-paths",
+                                    editable_paths,
+                                    *focus == AgentField::Editable,
+                                    "comma-separated relative paths",
+                                    AgentField::Editable,
+                                )),
+                        )
+                        .child(
                             div()
-                                .text_size(px(10.0))
-                                .text_color(rgb(ERROR))
-                                .child(message),
-                        );
-                    }
-                    if let Some(outcome) = session.outcome.clone() {
-                        card = card.child(
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(88.0))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Protected"),
+                                )
+                                .child(agent_input(
+                                    "agent-protected-paths",
+                                    protected_paths,
+                                    *focus == AgentField::Protected,
+                                    "comma-separated relative paths",
+                                    AgentField::Protected,
+                                )),
+                        )
+                        .child(
                             div()
-                                .text_size(px(10.0))
-                                .text_color(rgb(MUTED))
-                                .child(format!("outcome: {outcome}")),
-                        );
-                    }
-                    if let Some(url) = session.frontend_url.clone() {
-                        card = card.child(
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(self.small_button(
+                                    "agent-autonomous".into(),
+                                    format!(
+                                        "Autonomous: {}",
+                                        if *autonomous { "on" } else { "off" }
+                                    ),
+                                    *autonomous,
+                                    cx,
+                                    |app, _window, cx| {
+                                        if let Some(Modal::AgentSession { autonomous, .. }) =
+                                            app.modal.as_mut()
+                                        {
+                                            *autonomous = !*autonomous;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .child(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                                    if *autonomous {
+                                        "Fully autonomous: no questions; .env reads denied."
+                                    } else {
+                                        "Interactive: agent may ask questions; .env reads ask."
+                                    },
+                                )),
+                        )
+                        .when_some(error.clone(), |column, message| {
+                            column.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(ERROR))
+                                    .child(message),
+                            )
+                        })
+                        .child(
                             div()
-                                .text_size(px(9.5))
-                                .text_color(rgb(MUTED))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(url),
-                        );
-                    }
-                    cards.push(card.child(actions).into_any_element());
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                                    app.modal = None;
+                                    window.focus(&app.focus_handle, cx);
+                                    cx.notify();
+                                }))
+                                .child(self.primary_button(
+                                    "Start session",
+                                    cx,
+                                    |app, window, cx| {
+                                        app.submit_modal(window, cx);
+                                    },
+                                )),
+                        )
+                        .into_any_element()
                 }
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(format!("Agent Sessions ({})", self.agent_sessions.len())),
-                    )
-                    .child(
-                        div()
+                Modal::Sessions => {
+                    let mut cards: Vec<AnyElement> = Vec::new();
+                    if self.agent_sessions.is_empty() {
+                        cards.push(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child("No agent sessions yet.")
+                                .into_any_element(),
+                        );
+                    }
+                    for session in &self.agent_sessions {
+                        let (state_label, state_color) = match session.state {
+                            AgentSessionState::PromptSubmitted => ("prompt submitted", ACCENT),
+                            AgentSessionState::Waiting => ("waiting…", WARNING),
+                            AgentSessionState::Succeeded => ("succeeded", OK),
+                            AgentSessionState::Failed => ("failed", ERROR),
+                        };
+                        let mut actions = div().flex().gap_2();
+                        if let Some(url) = session.frontend_url.clone() {
+                            actions = actions.child(self.small_button(
+                                format!("session-open-{}", session.session_id),
+                                "Open".into(),
+                                false,
+                                cx,
+                                move |app, _window, cx| {
+                                    match saber_host::workspace::open_external_url(&url) {
+                                        Ok(()) => app.status = format!("Opened {url}"),
+                                        Err(error) => {
+                                            app.status =
+                                                format!("Could not open session URL: {error}")
+                                        }
+                                    }
+                                    cx.notify();
+                                },
+                            ));
+                        }
+                        let wait_id = session.session_id.clone();
+                        actions = actions.child(self.small_button(
+                            format!("session-wait-{}", session.session_id),
+                            "Wait".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                app.wait_agent_session(wait_id.clone(), cx);
+                            },
+                        ));
+                        let remove_id = session.session_id.clone();
+                        actions = actions.child(self.small_button(
+                            format!("session-remove-{}", session.session_id),
+                            "Remove".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                app.agent_sessions
+                                    .retain(|candidate| candidate.session_id != remove_id);
+                                cx.notify();
+                            },
+                        ));
+                        let mut card = div()
                             .flex()
                             .flex_col()
-                            .gap_2()
-                            .max_h(px(380.0))
-                            .overflow_hidden()
-                            .children(cards),
-                    )
-                    .child(div().flex().justify_end().child(self.primary_button(
-                        "Close",
-                        cx,
-                        |app, window, cx| {
-                            app.modal = None;
-                            window.focus(&app.focus_handle, cx);
-                            cx.notify();
-                        },
-                    )))
-                    .into_any_element()
+                            .gap_1()
+                            .p_2()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, rgb(BORDER))),
+                                5.0,
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(TEXT))
+                                            .child(session.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(state_color))
+                                            .child(state_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_family(code_font_family())
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("session: {}", session.session_id)),
+                            );
+                        if let Some(server_url) = session.server_url.clone() {
+                            card = card.child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(format!("server: {server_url}")),
+                            );
+                        }
+                        if let Some(message) = session.message.clone() {
+                            card = card.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(ERROR))
+                                    .child(message),
+                            );
+                        }
+                        if let Some(outcome) = session.outcome.clone() {
+                            card = card.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("outcome: {outcome}")),
+                            );
+                        }
+                        if let Some(url) = session.frontend_url.clone() {
+                            card = card.child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(url),
+                            );
+                        }
+                        cards.push(card.child(actions).into_any_element());
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(format!("Agent Sessions ({})", self.agent_sessions.len())),
+                        )
+                        .child(self.render_modal_filter_row(cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .max_h(px(380.0))
+                                .overflow_hidden()
+                                .children(cards),
+                        )
+                        .child(div().flex().justify_end().child(self.primary_button(
+                            "Close",
+                            cx,
+                            |app, window, cx| {
+                                app.modal = None;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            },
+                        )))
+                        .into_any_element()
+                }
             }
         };
 
@@ -4587,14 +4708,7 @@ impl SaberApp {
                         8.0,
                     ))
                     .shadow_lg()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .child(self.render_modal_hint_bar(cx))
-                            .child(card),
-                    ),
+                    .child(div().flex().flex_col().w_full().child(card)),
             )
             .into_any_element()
     }

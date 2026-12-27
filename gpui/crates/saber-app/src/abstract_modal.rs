@@ -1430,6 +1430,7 @@ impl SaberApp {
                         state.definition.name
                     )),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(
                 div()
                     .text_size(px(10.5))
@@ -1485,6 +1486,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("Regenerate abstract stub"),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(
                 div()
                     .text_size(px(12.0))
@@ -1592,6 +1594,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("Switch node language"),
             )
+            .child(self.render_modal_filter_row(cx))
             .child(
                 div()
                     .text_size(px(12.0))

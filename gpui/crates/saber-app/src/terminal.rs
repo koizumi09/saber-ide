@@ -1086,7 +1086,7 @@ impl SaberApp {
                     .relative()
                     .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
                     .on_hover(hover_listener(cx, "terminal-new-shell"))
-                    .when_some(self.hint_badge("terminal-new-shell"), |el, badge| {
+                    .when_some(self.hint_button_badge("terminal-new-shell"), |el, badge| {
                         el.child(badge)
                     })
                     .text_size(px(11.0))
@@ -1106,7 +1106,7 @@ impl SaberApp {
                     .relative()
                     .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
                     .on_hover(hover_listener(cx, "terminal-hide"))
-                    .when_some(self.hint_badge("terminal-hide"), |el, badge| {
+                    .when_some(self.hint_button_badge("terminal-hide"), |el, badge| {
                         el.child(badge)
                     })
                     .text_size(px(10.0))

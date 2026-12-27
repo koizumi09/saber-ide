@@ -15,7 +15,6 @@ pub(crate) fn hint_badge_element(number: u8) -> AnyElement {
         .border_1()
         .border_color(rgb(0x0c0f15))
         .bg(rgb(ACCENT))
-        .opacity(0.6)
         .text_size(px(8.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(0x0c0f15))
@@ -23,12 +22,33 @@ pub(crate) fn hint_badge_element(number: u8) -> AnyElement {
         .into_any_element()
 }
 
-/// Overlay badge for filled buttons where the regular accent badge would blend into the fill.
-pub(crate) fn hint_badge_contrast_element(number: u8) -> AnyElement {
+/// Button corner badge that pokes halfway outside the button's top-right edge.
+pub(crate) fn hint_button_badge_element(number: u8) -> AnyElement {
     div()
         .absolute()
-        .top(px(1.0))
-        .right(px(1.0))
+        .top(px(-7.0))
+        .right(px(-7.0))
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(0x0c0f15))
+        .bg(rgb(ACCENT))
+        .text_size(px(8.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(0x0c0f15))
+        .child(number.to_string())
+        .into_any_element()
+}
+
+pub(crate) fn hint_button_badge_contrast_element(number: u8) -> AnyElement {
+    div()
+        .absolute()
+        .top(px(-7.0))
+        .right(px(-7.0))
         .w(px(14.0))
         .h(px(14.0))
         .flex()
@@ -38,7 +58,6 @@ pub(crate) fn hint_badge_contrast_element(number: u8) -> AnyElement {
         .border_1()
         .border_color(rgb(ACCENT))
         .bg(rgb(0x0c0f15))
-        .opacity(0.6)
         .text_size(px(8.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(ACCENT))
@@ -59,11 +78,48 @@ pub(crate) fn hint_slot_badge_element(number: u8) -> AnyElement {
         .border_1()
         .border_color(rgb(0x0c0f15))
         .bg(rgb(ACCENT))
-        .opacity(0.6)
         .text_size(px(8.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(0x0c0f15))
         .child(number.to_string())
+        .into_any_element()
+}
+
+pub(crate) fn hint_key_badge_element(key: &str) -> AnyElement {
+    div()
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(0x0c0f15))
+        .bg(rgb(ACCENT))
+        .text_size(px(8.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(0x0c0f15))
+        .child(key.to_string())
+        .into_any_element()
+}
+
+fn hint_hud_key_badge(key: &str) -> AnyElement {
+    div()
+        .w(px(18.0))
+        .h(px(18.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(0x0c0f15))
+        .bg(rgb(ACCENT))
+        .text_size(px(9.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(0x0c0f15))
+        .child(key.to_string())
         .into_any_element()
 }
 
@@ -102,7 +158,6 @@ fn hint_number_badge(number: u8) -> AnyElement {
         .border_1()
         .border_color(rgb(0x0c0f15))
         .bg(rgb(ACCENT))
-        .opacity(0.6)
         .text_size(px(9.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(0x0c0f15))
@@ -154,7 +209,7 @@ impl SaberApp {
                     cx.notify();
                 }),
             )
-            .child(hint_number_badge(1))
+            .child(hint_hud_key_badge("s"))
             .child(
                 div()
                     .flex_1()
@@ -296,7 +351,7 @@ impl SaberApp {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .when(show_slot, |slot| slot.child(hint_slot_badge_element(1))),
+                    .when(show_slot, |slot| slot.child(hint_key_badge_element("s"))),
             )
             .into_any_element()
     }
@@ -310,7 +365,7 @@ impl SaberApp {
         let mut column = div().flex().flex_col().gap_1();
 
         let mode_line = match mode {
-            HintMode::Armed => "Press 2–9 to act · 1 filter · Tab cycles group · Esc closes",
+            HintMode::Armed => "Press 1–9 to act · s filter · Tab cycles group · Esc closes",
             HintMode::EditingFilter => "Type to filter · Esc returns to hints",
             HintMode::EditingField => "Editing field · Esc returns to hints",
         };
@@ -528,30 +583,142 @@ impl SaberApp {
         column.into_any_element()
     }
 
-    pub(crate) fn render_modal_hint_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self
-            .hint_session
-            .as_ref()
-            .is_some_and(|session| session.surface == HintSurface::Modal)
-        {
+    pub(crate) fn render_modal_filter_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(session) = self.hint_session.as_ref() else {
+            return div().into_any_element();
+        };
+        if session.surface != HintSurface::Modal {
             return div().into_any_element();
         }
+        let editing = session.mode == HintMode::EditingFilter;
+        let input = input_box(
+            "modal-filter".to_string(),
+            &session.query.value,
+            session.query.cursor,
+            editing,
+            "Filter dialog actions…",
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                if let Some(session) = app.hint_session.as_mut() {
+                    session.mode = HintMode::EditingFilter;
+                    session.active_group = None;
+                    session.group_cursor = 0;
+                }
+                window.focus(&app.focus_handle, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
         div()
-            .id("modal-hint-bar")
             .w_full()
-            .mb_2()
-            .p_2()
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(rgb(ACCENT))
-            .bg(rgb(PANEL_ALT))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
-                    cx.stop_propagation();
-                }),
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .w(px(13.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .child(material_icon("search", 13.0, rgb(MUTED))),
             )
-            .child(self.render_hint_panel(true, cx))
+            .child(input)
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(hint_key_badge_element("s")),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_modal_filter_results(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(session) = self.hint_session.as_ref() else {
+            return div().into_any_element();
+        };
+        if session.surface != HintSurface::Modal {
+            return div().into_any_element();
+        }
+        let entries = self.hint_display_entries(session);
+        if entries.is_empty() {
+            return div()
+                .px_1()
+                .py_2()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child("No dialog actions match this filter")
+                .into_any_element();
+        }
+        let selected = session.result_selected.min(entries.len().saturating_sub(1));
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, entry) in entries.iter().take(9).enumerate() {
+            let is_selected = index == selected;
+            let entry_for_click = entry.clone();
+            rows.push(
+                div()
+                    .id(format!("modal-filter-entry-{}", entry.key))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(rgb(if is_selected { ACCENT } else { BORDER }))
+                    .bg(rgb(if is_selected { 0x263452 } else { PANEL_ALT }))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x263046)))
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                        window.focus(&app.focus_handle, cx);
+                        app.activate_hint_display(&entry_for_click, window, cx);
+                    }))
+                    .child(hint_slot_badge_element(entry.number))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(TEXT))
+                                    .child(entry.label.clone()),
+                            )
+                            .when_some(entry.detail.clone(), |column, detail| {
+                                column.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(MUTED))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child(format!("FILTERED ACTIONS ({})", rows.len())),
+            )
+            .children(rows)
             .into_any_element()
     }
 

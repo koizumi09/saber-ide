@@ -75,7 +75,7 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
-        let badge = self.hint_badge(&format!("action-{label}"));
+        let badge = self.hint_button_badge(&format!("action-{label}"));
         div()
             .id(format!("action-{label}"))
             .px_3()
@@ -109,7 +109,7 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
-        let badge = self.hint_badge(&id);
+        let badge = self.hint_button_badge(&id);
         let hover_id = id.clone();
         let fill = if hovered {
             rgb(0x263046)

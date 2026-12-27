@@ -1149,7 +1149,7 @@ impl SaberApp {
             };
             return entries
                 .into_iter()
-                .take(8)
+                .take(9)
                 .enumerate()
                 .map(|(index, entry)| {
                     let (action, group_items) = match entry.kind {
@@ -1157,7 +1157,7 @@ impl SaberApp {
                         HintEntryKind::Group { items } => (None, Some(items)),
                     };
                     DisplayHint {
-                        number: index as u8 + 2,
+                        number: index as u8 + 1,
                         key: entry.key,
                         label: entry.label,
                         detail: entry.detail,
@@ -1172,7 +1172,7 @@ impl SaberApp {
         if query.trim().is_empty() {
             return entries
                 .into_iter()
-                .take(8)
+                .take(9)
                 .enumerate()
                 .map(|(index, entry)| {
                     let (action, group_items) = match entry.kind {
@@ -1180,7 +1180,7 @@ impl SaberApp {
                         HintEntryKind::Group { items } => (None, Some(items)),
                     };
                     DisplayHint {
-                        number: index as u8 + 2,
+                        number: index as u8 + 1,
                         key: entry.key,
                         label: entry.label,
                         detail: entry.detail,
@@ -1196,7 +1196,7 @@ impl SaberApp {
                 HintEntryKind::Action(action) => {
                     if hint_matches(query, &entry.label, entry.detail.as_deref(), &entry.key) {
                         display.push(DisplayHint {
-                            number: display.len() as u8 + 2,
+                            number: display.len() as u8 + 1,
                             key: entry.key,
                             label: entry.label,
                             detail: entry.detail,
@@ -1209,7 +1209,7 @@ impl SaberApp {
                     for item in items {
                         if hint_matches(query, &item.label, item.detail.as_deref(), &item.key) {
                             display.push(DisplayHint {
-                                number: display.len() as u8 + 2,
+                                number: display.len() as u8 + 1,
                                 key: item.key,
                                 label: item.label,
                                 detail: item.detail,
@@ -1220,7 +1220,7 @@ impl SaberApp {
                     }
                 }
             }
-            if display.len() == 8 {
+            if display.len() == 9 {
                 break;
             }
         }
@@ -1256,9 +1256,14 @@ impl SaberApp {
         Some(hint_ui::hint_badge_element(number))
     }
 
+    pub(crate) fn hint_button_badge(&self, key: &str) -> Option<AnyElement> {
+        let number = self.active_hint_number(key)?;
+        Some(hint_ui::hint_button_badge_element(number))
+    }
+
     pub(crate) fn hint_badge_contrast(&self, key: &str) -> Option<AnyElement> {
         let number = self.active_hint_number(key)?;
-        Some(hint_ui::hint_badge_contrast_element(number))
+        Some(hint_ui::hint_button_badge_contrast_element(number))
     }
 
     pub(crate) fn hint_badge_slot(&self, key: &str) -> Option<AnyElement> {
@@ -1284,9 +1289,9 @@ impl SaberApp {
         let index = self
             .filtered_section_entries(surface, query)
             .into_iter()
-            .take(8)
+            .take(9)
             .position(|entry| entry.key == key)?;
-        Some(hint_ui::hint_slot_badge_element(index as u8 + 2))
+        Some(hint_ui::hint_slot_badge_element(index as u8 + 1))
     }
 
     pub(crate) fn arm_hint_surface(&mut self, surface: HintSurface, cx: &mut Context<Self>) {
@@ -1650,6 +1655,21 @@ impl SaberApp {
             return true;
         }
 
+        if key == "s" && !ctrl && !alt {
+            if let Some(surface) = self.hint_session.as_ref().map(|session| session.surface) {
+                if surface.is_named_filter() {
+                    self.focus_section_filter(surface, cx);
+                } else if let Some(session) = self.hint_session.as_mut() {
+                    session.mode = HintMode::EditingFilter;
+                    session.active_group = None;
+                    session.group_cursor = 0;
+                    session.result_selected = 0;
+                    cx.notify();
+                }
+            }
+            return true;
+        }
+
         if let Some(digit) = key
             .chars()
             .next()
@@ -1657,32 +1677,9 @@ impl SaberApp {
             .and_then(|ch| ch.to_digit(10))
             .filter(|digit| (1..=9).contains(digit))
         {
-            if digit == 1 {
-                let surface = self.hint_session.as_ref().map(|session| session.surface);
-                let filter_query = surface
-                    .and_then(|surface| self.named_section_filter(surface))
-                    .map(|filter| filter.query.clone());
-                if let Some(session) = self.hint_session.as_mut() {
-                    session.mode = HintMode::EditingFilter;
-                    session.active_group = None;
-                    session.group_cursor = 0;
-                    session.result_selected = 0;
-                    if let Some(query) = filter_query {
-                        session.query = query;
-                    }
-                }
-                if let Some(surface) = surface
-                    && surface.is_named_filter()
-                    && let Some(filter) = self.named_section_filter_mut(surface)
-                {
-                    filter.focused = true;
-                }
-                cx.notify();
-                return true;
-            }
             let selected = self.hint_session.as_ref().and_then(|session| {
                 let display = self.hint_display_entries(session);
-                display.get((digit - 2) as usize).cloned()
+                display.get((digit - 1) as usize).cloned()
             });
             if let Some(entry) = selected {
                 if let Some(items) = entry.group_items {

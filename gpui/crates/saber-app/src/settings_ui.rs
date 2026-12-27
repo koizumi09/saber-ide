@@ -717,6 +717,7 @@ impl SaberApp {
             .flex_col()
             .gap_3()
             .child(header)
+            .child(self.render_modal_filter_row(cx))
             .child(tabs)
             .child(
                 div()

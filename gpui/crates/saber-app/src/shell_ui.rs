@@ -400,7 +400,7 @@ impl SaberApp {
     {
         let id = format!("top-{label}");
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
-        let badge = self.hint_badge(&id);
+        let badge = self.hint_button_badge(&id);
         let hover_id = id.clone();
         let fill = if hovered || active {
             Some(rgb(if hovered { 0x263046 } else { PANEL_ALT }))
@@ -445,7 +445,7 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id);
-        let badge = self.hint_badge(id);
+        let badge = self.hint_button_badge(id);
         div()
             .id(id)
             .flex()
@@ -889,7 +889,7 @@ impl SaberApp {
                 add_id,
                 "add",
                 "New Variable",
-                108.0,
+                124.0,
                 cx,
                 move |app, window, cx| {
                     app.open_new_variable_modal(category, window, cx);
@@ -995,7 +995,7 @@ impl SaberApp {
                 "add-signal".into(),
                 "add",
                 "New Signal",
-                104.0,
+                112.0,
                 cx,
                 |app, window, cx| {
                     app.open_new_signal_modal(window, cx);
@@ -1272,7 +1272,7 @@ impl SaberApp {
                                     add_id,
                                     "add",
                                     "New Variable",
-                                    108.0,
+                                    124.0,
                                     cx,
                                     move |app, window, cx| {
                                         app.open_new_variable_modal(category, window, cx);

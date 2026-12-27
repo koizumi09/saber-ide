@@ -758,6 +758,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child(format!("Rename Node '{}'", state.old_name)),
             )
+            .child(self.render_modal_filter_row(cx))
             .children(rows)
             .into_any_element()
     }
