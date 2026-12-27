@@ -1762,7 +1762,13 @@ impl SaberApp {
             let path_for_select = tab.path.clone();
             let path_for_close = tab.path.clone();
             let dirty = tab.is_dirty();
-            let kind_label = if tab.is_graph() { "graph" } else { "text" };
+            let kind_label = match &tab.body {
+                TabBody::Graph(_) => "graph",
+                TabBody::Catalog(_) => "catalog",
+                TabBody::Signals(_) => "signals",
+                TabBody::Tests(_) => "tests",
+                TabBody::Text(_) => "text",
+            };
             let parent = parent_directory(&tab.path);
             let label = basename(&tab.path);
             let mut label_row = div()

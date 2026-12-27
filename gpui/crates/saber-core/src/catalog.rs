@@ -780,6 +780,139 @@ fn parse_node_definition(
     definition
 }
 
+/// Parsed contents of one `.saber` catalog or fragment document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogDocumentParse {
+    pub nodes: Vec<NodeDefinition>,
+    pub issues: Vec<CatalogIssue>,
+}
+
+fn parse_catalog_raw(
+    path: &str,
+    is_fragment: bool,
+    text: &str,
+    file_set: &HashSet<String>,
+    existing_paths: &HashSet<String>,
+) -> CatalogDocumentParse {
+    let mut issues: Vec<CatalogIssue> = Vec::new();
+    let mut nodes: Vec<NodeDefinition> = Vec::new();
+    let directory = parent_directory(path);
+    let data: Value = match serde_json::from_str(text) {
+        Ok(data) => data,
+        Err(error) => {
+            issues.push(CatalogIssue {
+                catalog_path: path.to_string(),
+                directory,
+                message: format!("invalid JSON: {error}"),
+                severity: Severity::Error,
+            });
+            return CatalogDocumentParse { nodes, issues };
+        }
+    };
+    let Some(top) = data.as_object() else {
+        issues.push(CatalogIssue {
+            catalog_path: path.to_string(),
+            directory,
+            message: "catalog must be a JSON object".into(),
+            severity: Severity::Error,
+        });
+        return CatalogDocumentParse { nodes, issues };
+    };
+    for key in top.keys() {
+        if key != "nodes" {
+            issues.push(CatalogIssue {
+                catalog_path: path.to_string(),
+                directory: directory.clone(),
+                message: format!("catalog has unknown field '{key}'"),
+                severity: Severity::Error,
+            });
+        }
+    }
+    let Some(entries) = top.get("nodes").and_then(Value::as_object) else {
+        issues.push(CatalogIssue {
+            catalog_path: path.to_string(),
+            directory,
+            message: "catalog.nodes must be an object".into(),
+            severity: Severity::Error,
+        });
+        return CatalogDocumentParse { nodes, issues };
+    };
+    if is_fragment {
+        let stem = basename(path)
+            .strip_suffix(".saber")
+            .unwrap_or_default()
+            .to_string();
+        if entries.len() != 1 {
+            issues.push(CatalogIssue {
+                catalog_path: path.to_string(),
+                directory,
+                message: format!(
+                    "fragment must contain exactly one node, found {}",
+                    entries.len()
+                ),
+                severity: Severity::Error,
+            });
+            return CatalogDocumentParse { nodes, issues };
+        }
+        let (node_name, raw_entry) = entries.iter().next().expect("one entry");
+        if node_name != &stem {
+            issues.push(CatalogIssue {
+                catalog_path: path.to_string(),
+                directory,
+                message: format!(
+                    "fragment node name '{node_name}' must match file name '{stem}.saber'"
+                ),
+                severity: Severity::Error,
+            });
+            return CatalogDocumentParse { nodes, issues };
+        }
+        let mut definition =
+            parse_node_definition(node_name, raw_entry, path, file_set, existing_paths);
+        let sibling_catalog = if directory.is_empty() {
+            SABER_FILE.to_string()
+        } else {
+            format!("{directory}/{SABER_FILE}")
+        };
+        definition.catalog_path = Some(sibling_catalog);
+        definition.fragment_path = Some(path.to_string());
+        nodes.push(definition);
+        return CatalogDocumentParse { nodes, issues };
+    }
+    for (node_name, raw_entry) in entries {
+        nodes.push(parse_node_definition(
+            node_name,
+            raw_entry,
+            path,
+            file_set,
+            existing_paths,
+        ));
+    }
+    CatalogDocumentParse { nodes, issues }
+}
+
+/// Parse one `.saber` catalog or fragment document against the project's file list.
+///
+/// Node definitions are returned in document order. No filesystem access is performed;
+/// `entries` supplies the known project paths used for relative-path validation.
+pub fn parse_catalog_document(
+    catalog_path: &str,
+    text: &str,
+    entries: &[FileEntry],
+) -> CatalogDocumentParse {
+    let existing_paths: HashSet<String> = entries
+        .iter()
+        .map(|entry| entry.relative_path.clone())
+        .collect();
+    let file_set: HashSet<String> = entries
+        .iter()
+        .filter(|entry| entry.kind == FileKind::File)
+        .map(|entry| entry.relative_path.clone())
+        .collect();
+    let file_name = basename(catalog_path);
+    let is_fragment = file_name != SABER_FILE && file_name.ends_with(".saber");
+    parse_catalog_raw(catalog_path, is_fragment, text, &file_set, &existing_paths)
+}
+
 /// Load the pure project model from a scanned workspace file list.
 ///
 /// `read_text` is supplied by the host (filesystem or test fixture). Compile
@@ -846,96 +979,9 @@ where
                 continue;
             }
         };
-        let data: Value = match serde_json::from_str(&text) {
-            Ok(data) => data,
-            Err(error) => {
-                catalog_issues.push(CatalogIssue {
-                    catalog_path: path.clone(),
-                    directory,
-                    message: format!("invalid JSON: {error}"),
-                    severity: Severity::Error,
-                });
-                continue;
-            }
-        };
-        let Some(top) = data.as_object() else {
-            catalog_issues.push(CatalogIssue {
-                catalog_path: path.clone(),
-                directory,
-                message: "catalog must be a JSON object".into(),
-                severity: Severity::Error,
-            });
-            continue;
-        };
-        for key in top.keys() {
-            if key != "nodes" {
-                catalog_issues.push(CatalogIssue {
-                    catalog_path: path.clone(),
-                    directory: directory.clone(),
-                    message: format!("catalog has unknown field '{key}'"),
-                    severity: Severity::Error,
-                });
-            }
-        }
-        let Some(entries) = top.get("nodes").and_then(Value::as_object) else {
-            catalog_issues.push(CatalogIssue {
-                catalog_path: path.clone(),
-                directory,
-                message: "catalog.nodes must be an object".into(),
-                severity: Severity::Error,
-            });
-            continue;
-        };
-        if is_fragment {
-            let stem = basename(&path)
-                .strip_suffix(".saber")
-                .unwrap_or_default()
-                .to_string();
-            if entries.len() != 1 {
-                catalog_issues.push(CatalogIssue {
-                    catalog_path: path.clone(),
-                    directory,
-                    message: format!(
-                        "fragment must contain exactly one node, found {}",
-                        entries.len()
-                    ),
-                    severity: Severity::Error,
-                });
-                continue;
-            }
-            let (node_name, raw_entry) = entries.iter().next().expect("one entry");
-            if node_name != &stem {
-                catalog_issues.push(CatalogIssue {
-                    catalog_path: path.clone(),
-                    directory,
-                    message: format!(
-                        "fragment node name '{node_name}' must match file name '{stem}.saber'"
-                    ),
-                    severity: Severity::Error,
-                });
-                continue;
-            }
-            let mut definition =
-                parse_node_definition(node_name, raw_entry, &path, &file_set, &existing_paths);
-            let sibling_catalog = if directory.is_empty() {
-                SABER_FILE.to_string()
-            } else {
-                format!("{directory}/{SABER_FILE}")
-            };
-            definition.catalog_path = Some(sibling_catalog);
-            definition.fragment_path = Some(path);
-            nodes.push(definition);
-            continue;
-        }
-        for (node_name, raw_entry) in entries {
-            nodes.push(parse_node_definition(
-                node_name,
-                raw_entry,
-                &path,
-                &file_set,
-                &existing_paths,
-            ));
-        }
+        let parsed = parse_catalog_raw(&path, is_fragment, &text, &file_set, &existing_paths);
+        catalog_issues.extend(parsed.issues);
+        nodes.extend(parsed.nodes);
     }
 
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1187,5 +1233,50 @@ mod tests {
                 .iter()
                 .any(|issue| issue.message.contains("unknown node 'ghost'"))
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog_document_parse_tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_catalog_preserving_document_order() {
+        let entries = vec![
+            FileEntry {
+                relative_path: "scripts/math.py".into(),
+                name: "math.py".into(),
+                kind: FileKind::File,
+            },
+            FileEntry {
+                relative_path: ".saber".into(),
+                name: ".saber".into(),
+                kind: FileKind::File,
+            },
+        ];
+        let raw = r#"{
+  "nodes": {
+    "zeta": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [],
+      "outputs": []
+    },
+    "alpha": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [],
+      "outputs": []
+    }
+  }
+}"#;
+        let parsed = parse_catalog_document(".saber", raw, &entries);
+        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        let names: Vec<&str> = parsed.nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, vec!["zeta", "alpha"]);
     }
 }

@@ -2947,6 +2947,109 @@ pub fn serialize_canvas_graph(graph: &CanvasGraph) -> Value {
     })
 }
 
+/// Collect the titles of graph nodes in an Excalidraw document in document order.
+pub fn excalidraw_node_titles(raw: &str) -> Result<Vec<String>, String> {
+    let value: Value =
+        serde_json::from_str(raw).map_err(|error| format!("Invalid Excalidraw JSON: {error}"))?;
+    let elements = parse_excalidraw_scene(&value)?;
+    let extracted = extract_spatial(&elements);
+    let Some(spatial) = extracted.spatial else {
+        let messages: Vec<String> = extracted
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        return Err(if messages.is_empty() {
+            "Could not extract graph nodes from Excalidraw document".into()
+        } else {
+            messages.join("; ")
+        });
+    };
+    Ok(spatial.nodes.into_iter().map(|node| node.title).collect())
+}
+
+/// Rename every graph node whose title matches `old_title`, updating its bound
+/// title text element(s). Non-node text (comments, labels) is left untouched.
+pub fn rename_excalidraw_node_title(
+    raw: &str,
+    old_title: &str,
+    new_title: &str,
+) -> Result<Option<(String, usize)>, String> {
+    if old_title == new_title {
+        return Ok(None);
+    }
+    let mut value: Value =
+        serde_json::from_str(raw).map_err(|error| format!("Invalid Excalidraw JSON: {error}"))?;
+    let elements = parse_excalidraw_scene(&value)?;
+    let extracted = extract_spatial(&elements);
+    let Some(spatial) = extracted.spatial else {
+        let messages: Vec<String> = extracted
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        return Err(if messages.is_empty() {
+            "Could not extract graph nodes from Excalidraw document".into()
+        } else {
+            messages.join("; ")
+        });
+    };
+    let matching_ids: HashSet<String> = spatial
+        .nodes
+        .iter()
+        .filter(|node| node.title.trim() == old_title)
+        .map(|node| node.id.clone())
+        .collect();
+    if matching_ids.is_empty() {
+        return Ok(None);
+    }
+    let mut title_text_ids: HashSet<String> = HashSet::new();
+    for shape in elements.iter().filter_map(|element| match element {
+        SceneElement::Shape(shape)
+            if shape.shape_type == ShapeType::Rectangle && matching_ids.contains(&shape.id) =>
+        {
+            Some(shape)
+        }
+        _ => None,
+    }) {
+        for bound in &shape.bound_elements {
+            if bound.r#type != "text" {
+                continue;
+            }
+            if let Some(SceneElement::Text(text)) = elements.iter().find(|element| match element {
+                SceneElement::Text(text) => text.id == bound.id,
+                _ => false,
+            }) && text.container_id.as_deref() == Some(shape.id.as_str())
+                && !text.text.trim().starts_with(CONFIG_TEXT_PREFIX)
+            {
+                title_text_ids.insert(text.id.clone());
+            }
+        }
+    }
+    let Some(raw_elements) = value.get_mut("elements").and_then(Value::as_array_mut) else {
+        return Err("Excalidraw document has no elements array".into());
+    };
+    for element in raw_elements {
+        let Some(obj) = element.as_object_mut() else {
+            continue;
+        };
+        let Some(id) = obj.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !title_text_ids.contains(id) || obj.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        obj.insert("text".into(), Value::String(new_title.to_string()));
+        obj.insert("originalText".into(), Value::String(new_title.to_string()));
+    }
+    let renamed_nodes = matching_ids.len();
+    let serialized = serde_json::to_string_pretty(&value)
+        .map_err(|error| format!("Could not serialize Excalidraw JSON: {error}"))?;
+    Ok(Some((format!("{serialized}\n"), renamed_nodes)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

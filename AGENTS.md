@@ -83,6 +83,8 @@ Keep code split by concern; add new behavior to the matching module instead of g
 - `terminal.rs` — terminal dock (real PTYs, tabs, ANSI scrollback via `vt100`, one-shot Run sessions); keep it dark and isolated from theme remapping.
 - `theme.rs`, `fonts.rs`, `widgets.rs`, `icons.rs` — shared rendering/theming/icons/font helpers.
 - `text_buffer.rs`, `text_editor.rs` — editor buffers, syntax highlighting, selection, find/replace.
+- `catalog_editor.rs`, `catalog_ui.rs`, `catalog_rename.rs` — visual `.saber` catalog editor (canvas-style node cards, drag reorder, Visual/JSON toggle, validation) and node rename with reference preview/update across `.tests`, graphs, script functions and fragment/script files.
+- `sidecar.rs`, `signals_editor.rs`, `tests_editor.rs` — shared visual/raw JSON sidecar state plus visual editors for `.signals` and `.tests` with validation, add/remove/edit flows, and Visual/JSON toggles.
 - Unit tests live in `src/tests.rs`.
 
 Core invariants and gotchas:
@@ -91,6 +93,7 @@ Core invariants and gotchas:
 - **Graph persistence** stays compatible with legacy files: `.excalidraw` + `.saber`/`.tests`/`.vars`/`.signals` sidecars; preserve legacy import normalization (variable pin labels, `var_set` output pin synthesis, etc.).
 - **Variables:** `var`/`var_set` nodes are persisted; Python variable initial values use Python literals, Rust/agnostic use JSON/canonical; queues use getter entries only. Node pin types use the canonical type picker with resources (`queue`, `callable`, `job`) hidden on script pins.
 - **Abstract nodes** are marked `"abstract": true` in `.saber`; output pins carry `mock` values; runtime/failures and contract validation must stay in sync with the compiler repo.
+- **Sidecar editors:** `.saber`, `.tests`, and `.signals` open in visual editors by default with a per-tab Visual/JSON toggle; invalid JSON or malformed top-level shape opens in raw JSON mode. Saves preserve node order where applicable (node catalogs require `serde_json` `preserve_order`) and refresh the project model/open graph definitions/diagnostics. Renaming a catalog node previews and optionally updates `.tests` keys, graph node titles, script function declarations, script/fragment filenames.
 - **Run behavior:** Run opens a fresh PTY terminal tab visibly executing `saber run <relative graph>`. Structured run records/trace remain available in CLI/Tauri-free backend paths; terminal output is plain until a side-channel is added.
 - **Minimal dependencies.** Prefer GPUI (`gpui` + `gpui_platform`) and small purpose-built widgets over large component toolkits. Add dependencies deliberately and document non-obvious ones here.
 - **Linux first.** Target Wayland and X11 (`gpui_platform` features `wayland`, `x11`); use the existing XWayland/Xvfb setup for automated visual checks.

@@ -3361,6 +3361,7 @@ impl SaberApp {
             Modal::UseGraphNode(state) => self.render_use_graph_node_modal(state, cx),
             Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
             Modal::Signal(state) => self.render_signal_modal(state, cx),
+            Modal::RenameCatalogNode(state) => self.render_rename_catalog_modal(state, cx),
             Modal::RenameFile { path, name, error } => div()
                 .flex()
                 .flex_col()
@@ -4097,6 +4098,8 @@ impl SaberApp {
             620.0
         } else if matches!(self.modal, Some(Modal::Signal(_))) {
             580.0
+        } else if matches!(self.modal, Some(Modal::RenameCatalogNode(_))) {
+            620.0
         } else {
             520.0
         };

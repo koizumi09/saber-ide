@@ -647,6 +647,20 @@ impl SaberApp {
                         state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
                     }
                 },
+                Modal::RenameCatalogNode(state) => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    _ => {
+                        apply_text_field_key(
+                            &mut state.new_name,
+                            &key,
+                            keystroke.key_char.as_deref(),
+                            ctrl,
+                            alt,
+                        );
+                        state.error = None;
+                    }
+                },
                 Modal::NewVariable(state) => match key.as_str() {
                     "escape" => {
                         if state.type_picker_open {
@@ -839,19 +853,44 @@ impl SaberApp {
             return;
         }
 
-        if matches!(
-            self.active_tab(),
-            Some(OpenTab {
-                body: TabBody::Text(_),
-                ..
-            })
-        ) {
+        let text_tab = self.active_tab().is_some_and(|tab| {
+            matches!(tab.body, TabBody::Text(_))
+                || matches!(&tab.body, TabBody::Catalog(state) if state.mode == CatalogViewMode::Raw)
+                || matches!(&tab.body, TabBody::Signals(state) if state.document.mode == CatalogViewMode::Raw)
+                || matches!(&tab.body, TabBody::Tests(state) if state.document.mode == CatalogViewMode::Raw)
+        });
+        if text_tab {
             if self.active_text().is_some_and(|text| text.find.is_some()) {
                 self.handle_text_find_key(event, cx);
             } else {
                 self.handle_text_editor_key(event, cx);
             }
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        let catalog_tab = self
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.body, TabBody::Catalog(_)));
+        if catalog_tab {
+            self.handle_catalog_key(event, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let signals_tab = self
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.body, TabBody::Signals(_)));
+        if signals_tab {
+            self.handle_signals_key(event, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let tests_tab = self
+            .active_tab()
+            .is_some_and(|tab| matches!(tab.body, TabBody::Tests(_)));
+        if tests_tab {
+            self.handle_tests_key(event, cx);
             cx.stop_propagation();
             return;
         }

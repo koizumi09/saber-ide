@@ -1093,6 +1093,56 @@ impl SaberApp {
                     return;
                 }
             }
+        } else if path.ends_with(".signals") {
+            match read_text_file(&root, path) {
+                Ok(content) => OpenTab {
+                    path: path.to_string(),
+                    body: TabBody::Signals(SignalsState::new(path, &content)),
+                    load_error: None,
+                },
+                Err(error) => {
+                    self.status = format!("Could not open '{path}': {error}");
+                    cx.notify();
+                    return;
+                }
+            }
+        } else if path.ends_with(".tests") {
+            match read_text_file(&root, path) {
+                Ok(content) => OpenTab {
+                    path: path.to_string(),
+                    body: TabBody::Tests(TestsState::new(path, &content)),
+                    load_error: None,
+                },
+                Err(error) => {
+                    self.status = format!("Could not open '{path}': {error}");
+                    cx.notify();
+                    return;
+                }
+            }
+        } else if path.ends_with(".saber") {
+            match read_text_file(&root, path) {
+                Ok(content) => {
+                    let mut state = CatalogState::new(path, &content);
+                    if state.mode == CatalogViewMode::Visual {
+                        let entries = self
+                            .project
+                            .as_ref()
+                            .map(|project| project.model.entries.clone())
+                            .unwrap_or_default();
+                        state.revalidate(&entries);
+                    }
+                    OpenTab {
+                        path: path.to_string(),
+                        body: TabBody::Catalog(state),
+                        load_error: None,
+                    }
+                }
+                Err(error) => {
+                    self.status = format!("Could not open '{path}': {error}");
+                    cx.notify();
+                    return;
+                }
+            }
         } else {
             match read_text_file(&root, path) {
                 Ok(content) => OpenTab {
@@ -1172,6 +1222,27 @@ impl SaberApp {
         let Some(root) = self.project_root() else {
             return Err("No project open".into());
         };
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.path == path && matches!(tab.body, TabBody::Catalog(_)))
+        {
+            return self.save_catalog_tab(path);
+        }
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.path == path && matches!(tab.body, TabBody::Signals(_)))
+        {
+            return self.save_signals_tab(path);
+        }
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.path == path && matches!(tab.body, TabBody::Tests(_)))
+        {
+            return self.save_tests_tab(path);
+        }
         let graph_content = Self::find_graph_state(&self.tabs, path).map(|graph| {
             let value = serialize_canvas_graph(&graph.graph);
             serde_json::to_string_pretty(&value)
@@ -1186,6 +1257,12 @@ impl SaberApp {
                     serde_json::to_string_pretty(&value)
                         .map_err(|error| format!("cannot serialize graph: {error}"))?
                 }
+                TabBody::Catalog(state) => match state.mode {
+                    CatalogViewMode::Visual => state.serialized_doc(),
+                    CatalogViewMode::Raw => state.raw.content.clone(),
+                },
+                TabBody::Signals(state) => state.document.current_content(),
+                TabBody::Tests(state) => state.document.current_content(),
             }
         } else {
             return Ok(());
