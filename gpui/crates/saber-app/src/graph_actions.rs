@@ -1168,6 +1168,142 @@ impl SaberApp {
         cx.notify();
     }
 
+    fn excalidraw_snapshot_path(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        let root = self
+            .project_root()
+            .ok_or_else(|| "No project open".to_string())?;
+        let stem = basename(path)
+            .trim_end_matches(".excalidraw")
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .take(48)
+            .collect::<String>();
+        let stem = if stem.is_empty() {
+            "graph".to_string()
+        } else {
+            stem
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&root, &mut hasher);
+        std::hash::Hash::hash(&path, &mut hasher);
+        let suffix = std::hash::Hasher::finish(&hasher) as u32;
+        let snapshot_root = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(std::env::temp_dir)
+            .join("saber-ide-excalidraw");
+        Ok(snapshot_root.join(format!("{stem}-{suffix:08x}.excalidraw")))
+    }
+
+    pub(crate) fn excalidraw_snapshot_json(&self, path: &str) -> Result<String, String> {
+        if !path.ends_with(".excalidraw") {
+            return Err(format!("'{path}' is not an Excalidraw graph file"));
+        }
+        if let Some(graph) = Self::find_graph_state(&self.tabs, path) {
+            let value = serialize_canvas_graph(&graph.graph);
+            return serde_json::to_string_pretty(&value)
+                .map_err(|error| format!("cannot serialize graph: {error}"));
+        }
+        let root = self
+            .project_root()
+            .ok_or_else(|| "No project open".to_string())?;
+        let text = read_text_file(&root, path)?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| format!("Invalid Excalidraw JSON: {error}"))?;
+        if value.get("type").and_then(serde_json::Value::as_str) != Some("excalidraw") {
+            return Err(format!("'{path}' is not an Excalidraw scene"));
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn write_excalidraw_snapshot(&self, path: &str) -> Result<(String, String), String> {
+        let content = self.excalidraw_snapshot_json(path)?;
+        let snapshot_path = self.excalidraw_snapshot_path(path)?;
+        if let Some(parent) = snapshot_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "cannot create snapshot directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        std::fs::write(&snapshot_path, &content).map_err(|error| {
+            format!(
+                "cannot write Excalidraw snapshot {}: {error}",
+                snapshot_path.display()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ =
+                std::fs::set_permissions(&snapshot_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok((snapshot_path.to_string_lossy().to_string(), content))
+    }
+
+    pub(crate) fn open_in_excalidraw_with<F>(
+        &mut self,
+        path: &str,
+        open_url: F,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(&str) -> Result<(), String>,
+    {
+        self.menu_open = false;
+        self.context_menu = None;
+        self.canvas_context_menu = None;
+        self.sidebar_context_menu = None;
+        self.sidebar_file_menu = None;
+        self.terminal.focused = false;
+        match self.write_excalidraw_snapshot(path) {
+            Ok((snapshot_path, _)) => {
+                let browser_error = open_url("https://excalidraw.com/").err();
+                self.status = match &browser_error {
+                    Some(error) => {
+                        format!("Excalidraw snapshot ready, but could not open browser: {error}")
+                    }
+                    None => format!("Opened Excalidraw snapshot for {path}"),
+                };
+                self.modal = Some(Modal::OpenInExcalidraw {
+                    source_path: path.to_string(),
+                    snapshot_path,
+                    browser_error,
+                });
+            }
+            Err(error) => {
+                self.status = format!("Could not open in Excalidraw: {error}");
+                self.modal = Some(Modal::Output {
+                    title: "Open in Excalidraw".into(),
+                    ok: false,
+                    lines: vec![error],
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_in_excalidraw(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_excalidraw_with(path, saber_host::workspace::open_external_url, cx);
+        window.focus(&self.focus_handle, cx);
+    }
+
     pub(crate) fn save_tab(&mut self, path: &str) -> Result<(), String> {
         let Some(root) = self.project_root() else {
             return Err("No project open".into());

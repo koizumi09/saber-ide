@@ -428,6 +428,7 @@ impl SaberApp {
             }
             Modal::Settings
             | Modal::Output { .. }
+            | Modal::OpenInExcalidraw { .. }
             | Modal::NodeSearch { .. }
             | Modal::NewNode(_)
             | Modal::EditAbstract(_)

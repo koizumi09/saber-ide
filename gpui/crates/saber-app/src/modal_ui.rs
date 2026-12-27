@@ -3740,6 +3740,106 @@ impl SaberApp {
                     )))
                     .into_any_element()
             }
+            Modal::OpenInExcalidraw {
+                source_path,
+                snapshot_path,
+                browser_error,
+            } => {
+                let snapshot_to_copy = snapshot_path.clone();
+                let mut body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child("Open in Excalidraw"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "A standalone snapshot of {source_path} is ready for viewing:"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, rgb(BORDER))),
+                                4.0,
+                            ))
+                            .font_family(code_font_family())
+                            .text_size(px(10.5))
+                            .text_color(rgb(0xc4ccda))
+                            .child(snapshot_path.clone()),
+                    );
+                if let Some(error) = browser_error {
+                    body = body.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(ERROR))
+                            .child(format!(
+                                "Could not launch your browser: {error}. Open https://excalidraw.com/ manually."
+                            )),
+                    );
+                } else {
+                    body = body.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(OK))
+                            .child("Opened https://excalidraw.com/ in your browser."),
+                    );
+                }
+                body = body
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0xc4ccda))
+                            .child("In Excalidraw, choose File → Open and select the snapshot, or drag and drop it onto the canvas."),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(0x3a2d17)),
+                                Some((1.0, rgb(WARNING))),
+                                4.0,
+                            ))
+                            .text_size(px(10.5))
+                            .text_color(rgb(0xf0c36b))
+                            .child("Excalidraw does not understand Saber nodes, pins, wires, or sidecars. Edits made there are not synchronized back and may not re-import correctly; the project graph is untouched."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(self.secondary_button("Copy Path", cx, move |app, _window, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    snapshot_to_copy.clone(),
+                                ));
+                                app.status = "Copied snapshot path to clipboard".into();
+                                cx.notify();
+                            }))
+                            .child(self.primary_button("Close", cx, |app, window, cx| {
+                                app.modal = None;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            })),
+                    );
+                body.into_any_element()
+            }
             Modal::Settings => self.render_settings_modal(cx),
             Modal::AgentSession {
                 title,

@@ -441,7 +441,7 @@ impl SaberApp {
                         close_modal = true;
                     }
                 }
-                Modal::Output { .. } => {
+                Modal::Output { .. } | Modal::OpenInExcalidraw { .. } => {
                     if key == "escape" || key == "enter" {
                         close_modal = true;
                     }

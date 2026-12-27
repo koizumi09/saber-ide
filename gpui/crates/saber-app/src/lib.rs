@@ -609,6 +609,11 @@ enum Modal {
         ok: bool,
         lines: Vec<String>,
     },
+    OpenInExcalidraw {
+        source_path: String,
+        snapshot_path: String,
+        browser_error: Option<String>,
+    },
     NodeSearch {
         mode: SearchMode,
         query: TextField,

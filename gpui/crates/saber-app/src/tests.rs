@@ -3895,3 +3895,145 @@ async fn insert_search_popover_stays_inside_canvas_bounds(cx: &mut TestAppContex
         assert!(screen.y + 360.0 <= origin.y + size.y + 0.5);
     });
 }
+
+#[gpui::test]
+async fn open_in_excalidraw_snapshots_in_memory_graph_and_opens_browser(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("excalidraw-memory");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+    let initial_nodes = app.read_with(cx, |app, _| app.active_graph().unwrap().graph.nodes.len());
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("literal");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.graph.nodes.len(), initial_nodes + 1);
+        assert!(graph.dirty);
+    });
+
+    let opened_url = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    let opened_url_check = opened_url.clone();
+    app.update(cx, |app, cx| {
+        app.open_in_excalidraw_with(
+            "reference.excalidraw",
+            |url| {
+                *opened_url_check.borrow_mut() = Some(url.to_string());
+                Ok(())
+            },
+            cx,
+        );
+    });
+    assert_eq!(
+        opened_url.borrow().as_deref(),
+        Some("https://excalidraw.com/")
+    );
+    let snapshot_path = app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::OpenInExcalidraw {
+            source_path,
+            snapshot_path,
+            browser_error,
+        }) => {
+            assert_eq!(source_path, "reference.excalidraw");
+            assert!(browser_error.is_none());
+            assert_eq!(
+                app.status,
+                "Opened Excalidraw snapshot for reference.excalidraw"
+            );
+            snapshot_path.clone()
+        }
+        _ => panic!("expected OpenInExcalidraw modal"),
+    });
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&snapshot_path).unwrap()).unwrap();
+    assert_eq!(snapshot["type"], "excalidraw");
+    assert_eq!(snapshot["version"], 2);
+    assert!(
+        snapshot["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|element| element["text"] == "literal"),
+        "snapshot should include the unsaved in-memory node"
+    );
+    app.read_with(cx, |app, _| {
+        assert!(app.active_graph().unwrap().dirty);
+    });
+
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+    });
+    let _ = std::fs::remove_file(&snapshot_path);
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn open_in_excalidraw_uses_disk_graph_and_reports_browser_and_parse_errors(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("excalidraw-disk");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, cx| {
+        app.open_in_excalidraw_with(
+            "branch.excalidraw",
+            |_| Err("browser unavailable".into()),
+            cx,
+        );
+    });
+    let snapshot_path = app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::OpenInExcalidraw {
+            snapshot_path,
+            browser_error,
+            ..
+        }) => {
+            assert_eq!(browser_error.as_deref(), Some("browser unavailable"));
+            assert!(app.status.contains("could not open browser"));
+            snapshot_path.clone()
+        }
+        _ => panic!("expected OpenInExcalidraw modal"),
+    });
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&snapshot_path).unwrap()).unwrap();
+    let disk: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(temp_root.join("branch.excalidraw")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(snapshot, disk);
+    app.read_with(cx, |app, _| {
+        assert!(app.tabs.is_empty());
+    });
+    let _ = std::fs::remove_file(&snapshot_path);
+
+    std::fs::write(temp_root.join("broken.excalidraw"), "{not json").unwrap();
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let opened_check = opened.clone();
+    app.update(cx, |app, cx| {
+        app.open_in_excalidraw_with(
+            "broken.excalidraw",
+            |_| {
+                opened_check.set(true);
+                Ok(())
+            },
+            cx,
+        );
+    });
+    assert!(!opened.get());
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::Output { title, ok, lines }) => {
+            assert_eq!(title, "Open in Excalidraw");
+            assert!(!ok);
+            assert!(lines[0].contains("Invalid Excalidraw JSON"));
+        }
+        _ => panic!("expected failure output modal"),
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

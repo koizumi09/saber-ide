@@ -513,6 +513,13 @@ impl SaberApp {
         items.push(self.menu_item("New Script Node…", cx, |app, window, cx| {
             app.open_new_script_modal(window, cx);
         }));
+        if let Some(path) = self.active_graph().map(|graph| graph.path.clone()) {
+            items.push(
+                self.menu_item("Open in Excalidraw", cx, move |app, window, cx| {
+                    app.open_in_excalidraw(&path, window, cx);
+                }),
+            );
+        }
         items.push(
             self.menu_item("Start Agent Session…", cx, |app, window, cx| {
                 app.open_agent_modal(window, cx);
@@ -703,6 +710,17 @@ impl SaberApp {
                     },
                 ));
             }
+        }
+        if is_graph {
+            let open_path = menu.path.clone();
+            items.push(self.context_menu_item(
+                "sidebar-ctx-open-excalidraw",
+                "Open in Excalidraw",
+                cx,
+                move |app, window, cx| {
+                    app.open_in_excalidraw(&open_path, window, cx);
+                },
+            ));
         }
         items.push(self.context_menu_item(
             "sidebar-ctx-rename",
