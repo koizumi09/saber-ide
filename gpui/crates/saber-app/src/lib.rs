@@ -52,16 +52,18 @@ pub(crate) use variable_modal::{
     GENERAL_VARIABLE_TYPES, NewVariableState, VariableCategory, VariableField,
 };
 mod widgets;
+mod window_chrome;
 
 #[cfg(test)]
 mod tests;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, DragMoveEvent, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    PathPromptOptions, Pixels, Point, QuitMode, Render, Rgba, ScrollDelta, ScrollEvent,
-    ScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, point, px, size,
+    AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DragMoveEvent,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, PathPromptOptions, Pixels, Point, QuitMode, Render, Rgba, ScrollDelta,
+    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowDecorations,
+    WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
 use icons::material_icon;
@@ -2033,7 +2035,18 @@ impl Render for SaberApp {
             .child(workspace)
             .child(self.render_inspector(cx));
 
-        div()
+        let client_tiling = match window.window_decorations() {
+            Decorations::Client { tiling } => Some(tiling),
+            Decorations::Server => None,
+        };
+        window.set_client_inset(px(if client_tiling.is_some() {
+            window_chrome::CLIENT_FRAME_BORDER
+        } else {
+            0.0
+        }));
+        let titlebar = client_tiling.map(|tiling| self.render_window_titlebar(window, tiling, cx));
+
+        let shell = div()
             .relative()
             .size_full()
             .flex()
@@ -2079,14 +2092,19 @@ impl Render for SaberApp {
             )
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
+            .when_some(titlebar, |root, titlebar| root.child(titlebar))
             .child(self.render_top_bar(cx))
             .child(body)
             .child(self.render_terminal_dock(window, cx))
             .child(self.render_sidebar_context_menu(cx))
             .when(self.menu_open, |root| root.child(self.render_file_menu(cx)))
             .child(self.render_modal(cx))
-            .child(self.render_section_hint_overlay(cx))
-            .into_any_element()
+            .child(self.render_section_hint_overlay(cx));
+
+        match client_tiling {
+            Some(tiling) => self.render_client_frame(shell.into_any_element(), tiling, cx),
+            None => shell.into_any_element(),
+        }
     }
 }
 
@@ -2106,6 +2124,12 @@ pub fn run() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_decorations: Some(WindowDecorations::Client),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Saber IDE".into()),
+                        ..Default::default()
+                    }),
+                    app_id: Some("saber-ide".into()),
                     ..Default::default()
                 },
                 move |window, cx| {
