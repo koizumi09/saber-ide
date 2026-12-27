@@ -4879,6 +4879,40 @@ fn loaded_keybindings_receive_new_default_actions() {
 }
 
 #[gpui::test]
+async fn switching_hint_sections_resets_the_previous_filter(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("hint-switch-reset");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("alt-s");
+    cx.simulate_input("explorer");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("s");
+    cx.simulate_input("branch");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.explorer_filter.query.value, "branch");
+        assert!(app.explorer_filter.focused);
+    });
+
+    // Switching to another section resets Explorer and restores its normal list.
+    cx.simulate_keystrokes("alt-s");
+    cx.simulate_input("nodes");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().surface,
+            HintSurface::Nodes
+        );
+        assert!(app.explorer_filter.query.value.is_empty());
+        assert!(!app.explorer_filter.focused);
+        assert_eq!(app.explorer_filter.selected, 0);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
 async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
     cx: &mut TestAppContext,
 ) {
@@ -4955,8 +4989,10 @@ async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
     cx.simulate_keystrokes("escape");
     app.read_with(cx, |app, _| {
         assert!(app.hint_session.is_none());
-        assert_eq!(app.explorer_filter.query.value, "branch");
+        // Leaving the section resets its filter and restores the normal view.
+        assert!(app.explorer_filter.query.value.is_empty());
         assert!(!app.explorer_filter.focused);
+        assert_eq!(app.explorer_filter.selected, 0);
     });
 
     // Nodes filter also works outside hint mode, with arrow selection + Enter.

@@ -141,8 +141,8 @@ pub(crate) fn section_highlight_frame() -> AnyElement {
         .left(px(0.0))
         .right(px(0.0))
         .bottom(px(0.0))
-        .border_2()
-        .border_color(rgb(ACCENT))
+        .border_1()
+        .border_color(rgba(0x7c9cffb3))
         .into_any_element()
 }
 
@@ -413,7 +413,7 @@ impl SaberApp {
         } else {
             let mut rows: Vec<AnyElement> = Vec::new();
             let filter_selected = session.has_filter().then_some(session.result_selected);
-            for (entry_index, entry) in entries.iter().take(8).enumerate() {
+            for (entry_index, entry) in entries.iter().take(9).enumerate() {
                 let hovered = self.hovered_control.as_deref() == Some(entry.key.as_str());
                 let is_group = entry.group_items.is_some();
                 let selected = filter_selected == Some(entry_index);

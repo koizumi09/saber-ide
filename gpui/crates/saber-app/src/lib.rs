@@ -2046,9 +2046,6 @@ impl Render for SaberApp {
                 MouseButton::Left,
                 cx.listener(|app, _: &MouseDownEvent, window, cx| {
                     window.focus(&app.focus_handle, cx);
-                    if app.blur_section_filters() {
-                        cx.notify();
-                    }
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()

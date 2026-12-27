@@ -841,7 +841,38 @@ impl SaberApp {
         }
     }
 
+    fn reset_section_filter(&mut self, surface: HintSurface) -> bool {
+        let Some(filter) = self.named_section_filter_mut(surface) else {
+            return false;
+        };
+        let changed = !filter.query.value.is_empty() || filter.focused || filter.selected != 0;
+        if changed {
+            *filter = SectionFilter::new();
+        }
+        changed
+    }
+
+    /// Reset named-section filters when their section loses focus.
+    pub(crate) fn reset_section_filters_except(&mut self, keep: Option<HintSurface>) -> bool {
+        let mut changed = false;
+        for surface in [
+            HintSurface::Explorer,
+            HintSurface::Nodes,
+            HintSurface::Variables,
+            HintSurface::Inspector,
+        ] {
+            if Some(surface) != keep {
+                changed |= self.reset_section_filter(surface);
+            }
+        }
+        changed
+    }
+
     pub(crate) fn blur_section_filters(&mut self) -> bool {
+        self.reset_section_filters_except(None)
+    }
+
+    fn defocus_section_filters(&mut self) -> bool {
         let mut changed = false;
         for surface in [
             HintSurface::Explorer,
@@ -878,21 +909,10 @@ impl SaberApp {
         if !surface.is_named_filter() {
             return;
         }
-        for other in [
-            HintSurface::Explorer,
-            HintSurface::Nodes,
-            HintSurface::Variables,
-            HintSurface::Inspector,
-        ] {
-            if other != surface
-                && let Some(filter) = self.named_section_filter_mut(other)
-            {
-                filter.focused = false;
-                filter.selected = 0;
-            }
-        }
+        self.reset_section_filters_except(Some(surface));
         if let Some(filter) = self.named_section_filter_mut(surface) {
             filter.focused = true;
+            filter.selected = 0;
         }
         let query = self
             .named_section_filter(surface)
@@ -1310,10 +1330,25 @@ impl SaberApp {
             return;
         }
         let editing_field = surface == HintSurface::Inspector && self.inspector_contract_focused;
-        let filter_query = self
+        let session_same = self
+            .hint_session
+            .as_ref()
+            .is_some_and(|session| session.surface == surface);
+        let filter_active_here = self
             .named_section_filter(surface)
-            .map(|filter| filter.query.clone());
-        self.blur_section_filters();
+            .is_some_and(|filter| filter.focused || !filter.query.value.trim().is_empty());
+        let preserve_target = session_same || filter_active_here;
+        self.reset_section_filters_except(preserve_target.then_some(surface));
+        let filter_query = preserve_target
+            .then(|| {
+                self.named_section_filter(surface)
+                    .map(|filter| filter.query.clone())
+            })
+            .flatten();
+        if preserve_target && let Some(filter) = self.named_section_filter_mut(surface) {
+            filter.focused = false;
+            filter.selected = 0;
+        }
         match self.hint_session.as_mut() {
             Some(session) if session.surface == surface => {
                 session.mode = if editing_field {
@@ -1397,7 +1432,11 @@ impl SaberApp {
             cx.notify();
             return;
         }
-        self.blur_section_filters();
+        self.defocus_section_filters();
+        if let Some(session) = self.hint_session.as_mut() {
+            session.mode = HintMode::Armed;
+            session.active_group = None;
+        }
         self.section_palette = Some(SectionPalette::new());
         cx.notify();
     }
@@ -1406,17 +1445,27 @@ impl SaberApp {
         if !surface.available(self) || surface.is_modal() {
             return;
         }
-        let preserved = self
+        let session_same = self
             .hint_session
             .as_ref()
-            .filter(|session| session.surface == surface)
-            .map(|session| session.query.clone());
-        let filter_query = self
+            .is_some_and(|session| session.surface == surface);
+        let filter_active_here = self
             .named_section_filter(surface)
-            .map(|filter| filter.query.clone());
-        self.blur_section_filters();
+            .is_some_and(|filter| filter.focused || !filter.query.value.trim().is_empty());
+        let preserve_target = session_same || filter_active_here;
+        self.reset_section_filters_except(preserve_target.then_some(surface));
+        let filter_query = preserve_target
+            .then(|| {
+                self.named_section_filter(surface)
+                    .map(|filter| filter.query.clone())
+            })
+            .flatten();
+        if preserve_target && let Some(filter) = self.named_section_filter_mut(surface) {
+            filter.focused = false;
+            filter.selected = 0;
+        }
         let mut session = HintSession::new(surface);
-        if let Some(query) = preserved.or(filter_query) {
+        if let Some(query) = filter_query {
             session.query = query;
         }
         self.hint_session = Some(session);
