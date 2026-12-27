@@ -112,7 +112,8 @@ use saber_core::node_edit::{
     add_break_tuple_output, add_exec_pin, add_return_output, add_start_input,
     remove_break_tuple_output, remove_exec_pin, remove_pin, select_event_signal,
     set_callable_frozen, set_event_mode, set_event_name, set_pin_label, set_pin_type,
-    sync_callable_reference, sync_event_node, sync_variable_node, update_literal_value,
+    sync_callable_reference, sync_event_node, sync_node_from_definition, sync_variable_node,
+    update_literal_value,
 };
 use saber_core::order::default_node_order;
 use saber_core::scaffold::{

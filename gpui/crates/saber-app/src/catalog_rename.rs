@@ -24,12 +24,18 @@ pub(crate) struct ScriptFileRename {
     pub old_path: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct GraphFileRename {
+    pub old_path: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeRenameReferences {
     pub tests_path: Option<String>,
     pub graph_refs: Vec<GraphRenameRef>,
     pub script_function: Option<ScriptRenameRef>,
     pub script_file: Option<ScriptFileRename>,
+    pub graph_file: Option<GraphFileRename>,
     pub fragment_path: Option<String>,
     pub warnings: Vec<String>,
 }
@@ -44,6 +50,7 @@ pub(crate) struct RenameCatalogNodeState {
     pub include_graphs: bool,
     pub include_script_function: bool,
     pub include_script_file: bool,
+    pub include_graph_file: bool,
     pub error: Option<String>,
 }
 
@@ -149,66 +156,96 @@ impl SaberApp {
         refs_list.sort_by(|a, b| a.path.cmp(&b.path));
         refs.graph_refs = refs_list;
 
-        // Script function + optional script file rename.
-        let node_meta = self
+        // Script function + optional script/graph file renames.
+        let active_meta = self
             .active_catalog()
             .filter(|state| state.path == catalog_path)
-            .and_then(|state| state.node_value(old_name).cloned())
-            .or_else(|| {
-                self.project.as_ref().and_then(|project| {
-                    project
-                        .model
-                        .nodes
-                        .iter()
-                        .find(|node| {
-                            node.name == old_name
-                                && (node.catalog_path.as_deref() == Some(catalog_path)
-                                    || node.fragment_path.as_deref() == Some(catalog_path))
-                        })
-                        .map(|node| serde_json::to_value(node).unwrap_or(json!({})))
+            .and_then(|state| state.node_value(old_name).cloned());
+        let model_definition = self.project.as_ref().and_then(|project| {
+            project
+                .model
+                .nodes
+                .iter()
+                .find(|node| {
+                    node.name == old_name
+                        && (node.catalog_path.as_deref() == Some(catalog_path)
+                            || node.fragment_path.as_deref() == Some(catalog_path))
                 })
-            });
-        let language = node_meta
-            .as_ref()
-            .and_then(|meta| meta.get("language"))
-            .and_then(Value::as_str)
-            .unwrap_or("python")
-            .to_string();
-        let script_raw = node_meta
-            .as_ref()
-            .and_then(|meta| meta.get("script"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        if !script_raw.is_empty() {
-            let directory = saber_core::catalog::parent_directory(catalog_path);
-            let resolved = saber_core::catalog::resolve_relative(&directory, &script_raw);
-            if let Ok(content) = read_text_file(&root, &resolved)
+                .cloned()
+        });
+        let directory = saber_core::catalog::parent_directory(catalog_path);
+        let (language, script_path, graph_path, is_graph) = if let Some(meta) = active_meta.as_ref()
+        {
+            let is_graph = super::catalog_editor::node_is_graph(meta);
+            let language = super::catalog_editor::node_language(meta).to_string();
+            let resolve_meta_path = |field: &str| {
+                meta.get(field)
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| saber_core::catalog::resolve_relative(&directory, value))
+            };
+            (
+                language,
+                resolve_meta_path("script"),
+                resolve_meta_path("graph"),
+                is_graph,
+            )
+        } else if let Some(definition) = model_definition.as_ref() {
+            (
+                definition
+                    .language
+                    .clone()
+                    .unwrap_or_else(|| "python".into()),
+                definition.script.clone(),
+                definition.graph.clone(),
+                definition.kind == NodeKind::Graph,
+            )
+        } else {
+            ("python".to_string(), None, None, false)
+        };
+        let is_self_definition = |node: &&NodeDefinition| {
+            node.name == old_name
+                && (node.catalog_path.as_deref() == Some(catalog_path)
+                    || node.fragment_path.as_deref() == Some(catalog_path))
+        };
+        if !is_graph && let Some(resolved) = script_path.as_deref() {
+            if let Ok(content) = read_text_file(&root, resolved)
                 && let Some(found) = script_function_reference(&content, &language, old_name)
             {
                 refs.script_function = Some(ScriptRenameRef {
-                    path: resolved.clone(),
+                    path: resolved.to_string(),
                     language: language.clone(),
                     line: found.line,
                     line_text: found.text,
                 });
             }
             let expected_base = saber_core::scaffold::default_script_file_name(old_name, &language);
-            let script_base = saber_core::catalog::basename(&script_raw);
+            let script_base = saber_core::catalog::basename(resolved);
             if script_base == expected_base {
                 let shared = self.project.as_ref().is_some_and(|project| {
                     project.model.nodes.iter().any(|node| {
-                        node.script.as_deref() == Some(resolved.as_str())
-                            && !(node.name == old_name
-                                && (node.catalog_path.as_deref() == Some(catalog_path)
-                                    || node.fragment_path.as_deref() == Some(catalog_path)))
+                        node.script.as_deref() == Some(resolved) && !is_self_definition(&node)
                     })
                 });
                 if !shared {
-                    let extension = if language == "rust" { ".rs" } else { ".py" };
-                    let _ = extension;
                     refs.script_file = Some(ScriptFileRename {
-                        old_path: resolved.clone(),
+                        old_path: resolved.to_string(),
+                    });
+                }
+            }
+        }
+        if is_graph && let Some(resolved) = graph_path.as_deref() {
+            let expected_base = format!("{old_name}.excalidraw");
+            let graph_base = saber_core::catalog::basename(resolved);
+            if graph_base == expected_base {
+                let shared = self.project.as_ref().is_some_and(|project| {
+                    project.model.nodes.iter().any(|node| {
+                        node.graph.as_deref() == Some(resolved) && !is_self_definition(&node)
+                    })
+                });
+                if !shared {
+                    refs.graph_file = Some(GraphFileRename {
+                        old_path: resolved.to_string(),
                     });
                 }
             }
@@ -236,13 +273,14 @@ impl SaberApp {
             include_graphs,
             include_script_function,
             include_script_file: false,
+            include_graph_file: false,
             error: None,
         };
         self.modal = Some(Modal::RenameCatalogNode(Box::new(state)));
         cx.notify();
     }
 
-    fn rename_validation_error(&self, state: &RenameCatalogNodeState) -> Option<String> {
+    pub(crate) fn rename_validation_error(&self, state: &RenameCatalogNodeState) -> Option<String> {
         let new_name = state.new_name.value.trim();
         if new_name.is_empty() {
             return Some("New node name is required.".into());
@@ -259,26 +297,41 @@ impl SaberApp {
         {
             return Some(format!("'{new_name}' is reserved for a built-in node."));
         }
-        let Some(meta) = self
+        let active_catalog = self
             .active_catalog()
-            .filter(|catalog| catalog.path == state.catalog_path)
-            .and_then(|catalog| catalog.node_value(&state.old_name))
-        else {
+            .filter(|catalog| catalog.path == state.catalog_path);
+        let model_definition = self.project.as_ref().and_then(|project| {
+            project.model.nodes.iter().find(|node| {
+                node.name == state.old_name
+                    && (node.catalog_path.as_deref() == Some(state.catalog_path.as_str())
+                        || node.fragment_path.as_deref() == Some(state.catalog_path.as_str()))
+            })
+        });
+        let (is_graph, language) = if let Some(meta) =
+            active_catalog.and_then(|catalog| catalog.node_value(&state.old_name))
+        {
+            (
+                super::catalog_editor::node_is_graph(meta),
+                super::catalog_editor::node_language(meta).to_string(),
+            )
+        } else if let Some(definition) = model_definition {
+            (
+                definition.kind == NodeKind::Graph,
+                definition
+                    .language
+                    .clone()
+                    .unwrap_or_else(|| "python".into()),
+            )
+        } else {
             return Some("The node no longer exists in this catalog.".into());
         };
-        let is_graph = super::catalog_editor::node_is_graph(meta);
-        if !is_graph {
-            let language = super::catalog_editor::node_language(meta);
-            if saber_core::scaffold::is_language_keyword(language, new_name) {
-                return Some(format!(
-                    "'{new_name}' is a {} keyword.",
-                    if language == "rust" { "Rust" } else { "Python" }
-                ));
-            }
+        if !is_graph && saber_core::scaffold::is_language_keyword(&language, new_name) {
+            return Some(format!(
+                "'{new_name}' is a {} keyword.",
+                if language == "rust" { "Rust" } else { "Python" }
+            ));
         }
-        if let Some(catalog) = self
-            .active_catalog()
-            .filter(|catalog| catalog.path == state.catalog_path)
+        if let Some(catalog) = active_catalog
             && catalog
                 .node_names()
                 .iter()
@@ -331,15 +384,98 @@ impl SaberApp {
         cx.notify();
     }
 
-    fn update_clean_text_tab(&mut self, path: &str, content: &str) {
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path)
-            && let TabBody::Text(text) = &mut tab.body
-            && text.content == text.saved_content
+    pub(crate) fn apply_inline_node_rename(
+        &mut self,
+        catalog_path: &str,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<(), String> {
+        let references = self.scan_node_rename_references(catalog_path, old_name);
+        let state = RenameCatalogNodeState {
+            catalog_path: catalog_path.to_string(),
+            old_name: old_name.to_string(),
+            new_name: TextField::new(new_name),
+            include_tests: references.tests_path.is_some(),
+            include_graphs: !references.graph_refs.is_empty(),
+            include_script_function: references.script_function.is_some(),
+            include_script_file: references.script_file.is_some(),
+            include_graph_file: references.graph_file.is_some(),
+            references,
+            error: None,
+        };
+        if let Some(error) = self.rename_validation_error(&state) {
+            return Err(error);
+        }
+        self.apply_node_rename(&state).map(|_| ())
+    }
+
+    pub(crate) fn update_clean_text_tab(&mut self, path: &str, content: &str) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+            match &mut tab.body {
+                TabBody::Text(text) if text.content == text.saved_content => {
+                    text.content = content.to_string();
+                    text.saved_content = content.to_string();
+                    text.cursor = text.cursor.min(text.content.len());
+                    text.anchor = text.anchor.min(text.content.len());
+                }
+                TabBody::Tests(tests) if !tests.document.is_dirty() => {
+                    if let Ok(doc) = crate::sidecar::parse_tests_visual_document(content) {
+                        tests.document.raw.content = content.to_string();
+                        tests.document.raw.saved_content = content.to_string();
+                        tests.document.doc = doc.clone();
+                        tests.document.saved_doc = Some(doc);
+                    }
+                }
+                TabBody::Signals(signals) if !signals.document.is_dirty() => {
+                    if let Ok(doc) = crate::sidecar::parse_signals_visual_document(content) {
+                        signals.document.raw.content = content.to_string();
+                        signals.document.raw.saved_content = content.to_string();
+                        signals.document.doc = doc.clone();
+                        signals.document.saved_doc = Some(doc);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn ensure_rename_target_available(
+        root: &str,
+        entries: &[FileEntry],
+        target: &str,
+        old_path: &str,
+    ) -> Result<(), String> {
+        if target == old_path {
+            return Ok(());
+        }
+        if entries
+            .iter()
+            .any(|entry| entry.kind == FileKind::File && entry.relative_path == target)
+            || std::path::Path::new(root).join(target).exists()
         {
-            text.content = content.to_string();
-            text.saved_content = content.to_string();
-            text.cursor = text.cursor.min(text.content.len());
-            text.anchor = text.anchor.min(text.content.len());
+            return Err(format!("Rename target '{target}' already exists."));
+        }
+        Ok(())
+    }
+
+    fn relative_to_catalog_dir(catalog_path: &str, target: &str) -> String {
+        let directory = saber_core::catalog::parent_directory(catalog_path);
+        if directory.is_empty() {
+            target.to_string()
+        } else {
+            target
+                .strip_prefix(&format!("{directory}/"))
+                .unwrap_or(target)
+                .to_string()
+        }
+    }
+
+    fn rename_graph_state_paths(state: &mut GraphState, old_path: &str, new_path: &str) {
+        if state.path == old_path {
+            state.path = new_path.to_string();
+        }
+        for overlay in &mut state.overlays {
+            Self::rename_graph_state_paths(overlay, old_path, new_path);
         }
     }
 
@@ -370,64 +506,107 @@ impl SaberApp {
             .clone()
             .unwrap_or_else(|| catalog_path.clone());
 
-        // 1. Rename the key in the catalog document (preserving order).
-        let doc: Value;
+        let new_script_path = if state.include_script_file
+            && let Some(rename) = state.references.script_file.as_ref()
         {
-            let Some(catalog) = self.active_catalog_mut().filter(|c| c.path == catalog_path) else {
-                return Err("The catalog tab is no longer open.".into());
+            let parent = saber_core::catalog::parent_directory(&rename.old_path);
+            let extension = if rename.old_path.ends_with(".rs") {
+                ".rs"
+            } else {
+                ".py"
             };
-            let current_doc = catalog.doc.clone();
-            let serialized = serde_json::to_string_pretty(&current_doc)
-                .map_err(|error| format!("Could not serialize catalog: {error}"))?;
-            let renamed_text = saber_core::abstract_node::rename_catalog_node_entry(
-                &serialized,
-                &old_name,
-                &new_name,
-            )?;
-            let mut parsed: Value = serde_json::from_str(&renamed_text)
-                .map_err(|error| format!("Could not parse renamed catalog: {error}"))?;
-            if state.include_script_file
-                && let Some(rename) = state.references.script_file.as_ref()
-            {
-                let parent = saber_core::catalog::parent_directory(&rename.old_path);
-                let new_base = format!(
-                    "{}{}",
-                    new_name,
-                    if rename.old_path.ends_with(".rs") {
-                        ".rs"
-                    } else {
-                        ".py"
-                    }
-                );
-                let new_script_path = saber_core::catalog::resolve_relative(&parent, &new_base);
-                let catalog_dir = saber_core::catalog::parent_directory(&catalog_path);
-                let relative_script = if catalog_dir.is_empty() {
-                    new_script_path.clone()
-                } else if let Some(rest) = new_script_path.strip_prefix(&format!("{catalog_dir}/"))
-                {
-                    rest.to_string()
-                } else {
-                    new_script_path.clone()
-                };
-                if let Some(entry) = parsed
-                    .get_mut("nodes")
-                    .and_then(Value::as_object_mut)
-                    .and_then(|nodes| nodes.get_mut(&new_name))
-                    .and_then(Value::as_object_mut)
-                {
-                    entry.insert("script".into(), Value::String(relative_script));
+            let target =
+                saber_core::catalog::resolve_relative(&parent, &format!("{new_name}{extension}"));
+            Self::ensure_rename_target_available(&root, &entries, &target, &rename.old_path)?;
+            Some((rename.old_path.clone(), target))
+        } else {
+            None
+        };
+        let new_graph_path = if state.include_graph_file
+            && let Some(rename) = state.references.graph_file.as_ref()
+        {
+            let parent = saber_core::catalog::parent_directory(&rename.old_path);
+            let target =
+                saber_core::catalog::resolve_relative(&parent, &format!("{new_name}.excalidraw"));
+            Self::ensure_rename_target_available(&root, &entries, &target, &rename.old_path)?;
+            for suffix in [".vars", ".signals", ".tests"] {
+                let old_sidecar = sidecar_path(&rename.old_path, suffix);
+                let new_sidecar = sidecar_path(&target, suffix);
+                if read_text_file(&root, &old_sidecar).is_ok() {
+                    Self::ensure_rename_target_available(
+                        &root,
+                        &entries,
+                        &new_sidecar,
+                        &old_sidecar,
+                    )?;
                 }
             }
-            doc = parsed.clone();
-            catalog.doc = parsed;
-            catalog.path = final_catalog_path.clone();
-            catalog.load_error = None;
-            catalog.focus = None;
+            Some((rename.old_path.clone(), target))
+        } else {
+            None
+        };
+        if is_fragment && final_catalog_path != catalog_path {
+            Self::ensure_rename_target_available(
+                &root,
+                &entries,
+                &final_catalog_path,
+                &catalog_path,
+            )?;
+        }
+
+        // 1. Rename the key in the catalog document (preserving order).
+        let catalog_doc = self
+            .tabs
+            .iter()
+            .find_map(|tab| match &tab.body {
+                TabBody::Catalog(catalog) if catalog.path == catalog_path => {
+                    Some(catalog.doc.clone())
+                }
+                _ => None,
+            })
+            .map(Ok)
+            .unwrap_or_else(|| {
+                read_text_file(&root, &catalog_path).and_then(|text| {
+                    serde_json::from_str::<Value>(&text)
+                        .map_err(|error| format!("Invalid {catalog_path} JSON: {error}"))
+                })
+            })?;
+        let serialized = serde_json::to_string_pretty(&catalog_doc)
+            .map_err(|error| format!("Could not serialize catalog: {error}"))?;
+        let renamed_text = saber_core::abstract_node::rename_catalog_node_entry(
+            &serialized,
+            &old_name,
+            &new_name,
+        )?;
+        let mut doc: Value = serde_json::from_str(&renamed_text)
+            .map_err(|error| format!("Could not parse renamed catalog: {error}"))?;
+        if let Some((old_path, new_path)) = new_script_path.as_ref() {
+            let relative = Self::relative_to_catalog_dir(&catalog_path, new_path);
+            if let Some(entry) = doc
+                .get_mut("nodes")
+                .and_then(Value::as_object_mut)
+                .and_then(|nodes| nodes.get_mut(&new_name))
+                .and_then(Value::as_object_mut)
+            {
+                entry.insert("script".into(), Value::String(relative));
+            }
+            let _ = old_path;
+        }
+        if let Some((old_path, new_path)) = new_graph_path.as_ref() {
+            let relative = Self::relative_to_catalog_dir(&catalog_path, new_path);
+            if let Some(entry) = doc
+                .get_mut("nodes")
+                .and_then(Value::as_object_mut)
+                .and_then(|nodes| nodes.get_mut(&new_name))
+                .and_then(Value::as_object_mut)
+            {
+                entry.insert("graph".into(), Value::String(relative));
+            }
+            let _ = old_path;
         }
         let catalog_content = serde_json::to_string_pretty(&doc)
             .map_err(|error| format!("Could not serialize catalog: {error}"))?
             + "\n";
-        // Write catalog file (and rename fragment file if needed).
         if is_fragment && final_catalog_path != catalog_path {
             write_text_file(&root, &final_catalog_path, &catalog_content)?;
             delete_file(&root, &catalog_path)?;
@@ -439,13 +618,21 @@ impl SaberApp {
         } else {
             write_text_file(&root, &catalog_path, &catalog_content)?;
         }
-        if let Some(catalog) = self.active_catalog_mut() {
-            catalog.saved_doc = Some(doc.clone());
-            catalog.raw.content = catalog_content.clone();
-            catalog.raw.saved_content = catalog_content.clone();
-            catalog.raw.cursor = catalog.raw.content.len();
-            catalog.raw.anchor = catalog.raw.cursor;
-            catalog.revalidate(&entries);
+        for tab in &mut self.tabs {
+            if let TabBody::Catalog(catalog) = &mut tab.body
+                && (catalog.path == final_catalog_path || catalog.path == catalog_path)
+            {
+                catalog.path = final_catalog_path.clone();
+                catalog.doc = doc.clone();
+                catalog.saved_doc = Some(doc.clone());
+                catalog.load_error = None;
+                catalog.focus = None;
+                catalog.raw.content = catalog_content.clone();
+                catalog.raw.saved_content = catalog_content.clone();
+                catalog.raw.cursor = catalog.raw.content.len();
+                catalog.raw.anchor = catalog.raw.cursor;
+                catalog.revalidate(&entries);
+            }
         }
 
         let mut updated_count = 0usize;
@@ -474,44 +661,74 @@ impl SaberApp {
             }
         }
         // 4. Optional script file rename.
-        if state.include_script_file
-            && let Some(rename) = state.references.script_file.as_ref()
+        if let Some((old_path, new_path)) = new_script_path.as_ref()
+            && new_path != old_path
         {
-            let parent = saber_core::catalog::parent_directory(&rename.old_path);
-            let new_base = format!(
-                "{}{}",
-                new_name,
-                if rename.old_path.ends_with(".rs") {
-                    ".rs"
-                } else {
-                    ".py"
+            rename_file(&root, old_path, new_path)?;
+            for tab in &mut self.tabs {
+                if tab.path == *old_path {
+                    tab.path = new_path.clone();
                 }
-            );
-            let new_path = saber_core::catalog::resolve_relative(&parent, &new_base);
-            if new_path != rename.old_path {
-                rename_file(&root, &rename.old_path, &new_path)?;
-                for tab in &mut self.tabs {
-                    if tab.path == rename.old_path {
-                        tab.path = new_path.clone();
+            }
+            updated_count += 1;
+        }
+        // 5. Optional graph file rename and sidecar moves.
+        if let Some((old_path, new_path)) = new_graph_path.as_ref()
+            && new_path != old_path
+        {
+            rename_file(&root, old_path, new_path)?;
+            for suffix in [".vars", ".signals", ".tests"] {
+                let old_sidecar = sidecar_path(old_path, suffix);
+                let new_sidecar = sidecar_path(new_path, suffix);
+                if read_text_file(&root, &old_sidecar).is_ok() {
+                    rename_file(&root, &old_sidecar, &new_sidecar)?;
+                    for tab in &mut self.tabs {
+                        if tab.path == old_sidecar {
+                            tab.path = new_sidecar.clone();
+                        }
                     }
                 }
-                updated_count += 1;
             }
+            for tab in &mut self.tabs {
+                if tab.path == *old_path {
+                    tab.path = new_path.clone();
+                }
+                if let TabBody::Graph(graph) = &mut tab.body {
+                    Self::rename_graph_state_paths(graph, old_path, new_path);
+                }
+            }
+            updated_count += 1;
         }
-        // 5. Graph titles on disk.
+        // 6. Graph titles on disk.
         if state.include_graphs {
+            let renamed_graph_paths: HashMap<String, String> = new_graph_path
+                .iter()
+                .flat_map(|(old_path, new_path)| {
+                    std::iter::once((old_path.clone(), new_path.clone())).chain(
+                        [".vars", ".signals"].into_iter().map(|suffix| {
+                            (
+                                sidecar_path(old_path, suffix),
+                                sidecar_path(new_path, suffix),
+                            )
+                        }),
+                    )
+                })
+                .collect();
             for graph_ref in &state.references.graph_refs {
-                if let Ok(raw) = read_text_file(&root, &graph_ref.path)
+                let path = renamed_graph_paths
+                    .get(&graph_ref.path)
+                    .cloned()
+                    .unwrap_or_else(|| graph_ref.path.clone());
+                if let Ok(raw) = read_text_file(&root, &path)
                     && let Some((updated, count)) =
                         rename_excalidraw_node_title(&raw, &old_name, &new_name)?
                     && count > 0
                     && updated != raw
                 {
-                    write_text_file(&root, &graph_ref.path, &updated)?;
+                    write_text_file(&root, &path, &updated)?;
                     updated_count += 1;
                 }
             }
-            // Update open graph tabs in memory as well.
             for tab in &mut self.tabs {
                 if let TabBody::Graph(graph) = &mut tab.body {
                     updated_count += rename_graph_titles(graph, &old_name, &new_name);
@@ -522,11 +739,25 @@ impl SaberApp {
         if let Err(error) = self.reload_project_model_only() {
             return Err(format!("Renamed node but project rescan failed: {error}"));
         }
-        if let Some(catalog) = self.active_catalog_mut() {
-            catalog.path = final_catalog_path.clone();
-            catalog.revalidate(&entries);
-        }
+        self.reload_clean_catalog_tab(&final_catalog_path);
         self.refresh_open_graph_definitions();
+        if let Some(current) = &self.inspected_node
+            && current.name == old_name
+            && let Some(updated) = self
+                .project
+                .as_ref()
+                .and_then(|project| {
+                    project
+                        .model
+                        .nodes
+                        .iter()
+                        .find(|candidate| candidate.name == new_name)
+                })
+                .cloned()
+        {
+            self.inspected_node = Some(updated);
+        }
+        self.refresh_inspector_abstract_edit_from_project();
         let _ = json!({});
         Ok(format!(
             "Renamed '{old_name}' to '{new_name}' and updated {updated_count} reference(s)"

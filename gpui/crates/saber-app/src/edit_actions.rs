@@ -168,10 +168,7 @@ impl SaberApp {
         if new_name.is_empty() {
             return Err("Node name is required".into());
         }
-        let root = self
-            .project_root()
-            .ok_or_else(|| "No project open".to_string())?;
-        let project_model = self
+        let model = self
             .project
             .as_ref()
             .ok_or_else(|| "No project open".to_string())?
@@ -188,80 +185,19 @@ impl SaberApp {
         if definition.kind == NodeKind::Builtin {
             return Err("Built-in nodes cannot be renamed".into());
         }
-        if project_model
+        if model
             .builtins
             .iter()
             .any(|builtin| builtin.name == new_name)
-            || project_model
-                .nodes
-                .iter()
-                .any(|candidate| candidate.name == new_name && candidate.name != definition.name)
         {
-            return Err(format!("A node named '{new_name}' already exists"));
+            return Err(format!("'{new_name}' is reserved for a built-in node"));
         }
         let catalog_path = definition
-            .catalog_path
+            .fragment_path
             .clone()
+            .or_else(|| definition.catalog_path.clone())
             .unwrap_or_else(|| catalog_path_for_directory(&definition.directory));
-        let catalog_text = read_text_file(&root, &catalog_path)?;
-        let updated = saber_core::abstract_node::rename_catalog_node_entry(
-            &catalog_text,
-            &definition.name,
-            new_name,
-        )?;
-        write_text_file(&root, &catalog_path, &updated)?;
-        if let Err(error) = self.reload_project_model_only() {
-            let _ = write_text_file(&root, &catalog_path, &catalog_text);
-            let _ = self.reload_project_model_only();
-            return Err(format!("Could not rescan project after rename: {error}"));
-        }
-        let old_definition_name = definition.name.clone();
-        for tab in &mut self.tabs {
-            if let TabBody::Graph(root_state) = &mut tab.body {
-                Self::rename_graph_nodes_in_state(
-                    root_state,
-                    &old_definition_name,
-                    &catalog_path,
-                    new_name,
-                );
-            }
-        }
-        self.refresh_open_graph_definitions();
-        Ok(())
-    }
-
-    fn rename_graph_nodes_in_state(
-        state: &mut GraphState,
-        old_name: &str,
-        catalog_path: &str,
-        new_name: &str,
-    ) -> bool {
-        let mut changed = false;
-        for node in &mut state.graph.nodes {
-            if node.title != old_name {
-                continue;
-            }
-            let matches_definition = node.definition.as_ref().is_some_and(|definition| {
-                definition.kind != NodeKind::Builtin
-                    && definition.name == old_name
-                    && definition
-                        .catalog_path
-                        .as_deref()
-                        .is_some_and(|path| path == catalog_path)
-            });
-            if matches_definition {
-                node.title = new_name.to_string();
-                changed = true;
-            }
-        }
-        for overlay in &mut state.overlays {
-            changed |= Self::rename_graph_nodes_in_state(overlay, old_name, catalog_path, new_name);
-        }
-        if changed {
-            state.history.checkpoint(state.graph.clone(), None);
-            state.dirty = state.history.is_dirty();
-        }
-        changed
+        self.apply_inline_node_rename(&catalog_path, &definition.name, new_name)
     }
 
     pub(crate) fn begin_comment_edit(&mut self, comment_id: &str, cx: &mut Context<Self>) {

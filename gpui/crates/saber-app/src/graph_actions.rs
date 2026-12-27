@@ -108,13 +108,25 @@ impl SaberApp {
             self.delete_comment(&comment_id, cx);
             return;
         }
-        let (removed_nodes, removed_wires) = {
+        let (removed_nodes, removed_wires, removed_definitions) = {
             let Some(graph) = self.active_graph_mut() else {
                 return;
             };
             graph.sync_selection();
             let node_ids: HashSet<String> = graph.selected_nodes.iter().cloned().collect();
             let selected_wire = graph.selected_wire.clone();
+            let removed_definitions: Vec<NodeDefinition> = graph
+                .graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node_ids.contains(&node.id)
+                        && node.definition.as_ref().is_some_and(|definition| {
+                            definition.abstract_node && definition.kind != NodeKind::Builtin
+                        })
+                })
+                .filter_map(|node| node.definition.clone())
+                .collect();
             let before_nodes = graph.graph.nodes.len();
             let before_wires = graph.graph.wires.len();
             graph
@@ -130,7 +142,7 @@ impl SaberApp {
             let removed_nodes = before_nodes - graph.graph.nodes.len();
             let removed_wires = before_wires - graph.graph.wires.len();
             graph.clear_selection();
-            (removed_nodes, removed_wires)
+            (removed_nodes, removed_wires, removed_definitions)
         };
         if removed_nodes == 0 && removed_wires == 0 {
             self.status = "Select a node or wire to delete".into();
@@ -138,6 +150,7 @@ impl SaberApp {
             return;
         }
         self.commit_active_graph(None);
+        let cleaned = self.cleanup_unused_abstract_nodes(removed_definitions);
         self.status = format!(
             "Deleted {} node{} and {} wire{}",
             removed_nodes,
@@ -145,6 +158,13 @@ impl SaberApp {
             removed_wires,
             if removed_wires == 1 { "" } else { "s" },
         );
+        if !cleaned.is_empty() {
+            self.status.push_str(&format!(
+                " · Removed unused abstract node{}: {}",
+                if cleaned.len() == 1 { "" } else { "s" },
+                cleaned.join(", ")
+            ));
+        }
         cx.notify();
     }
 

@@ -356,6 +356,38 @@ pub fn contract_pin_input_from_text(
     })
 }
 
+/// Default generated implementation files for the abstract node's current
+/// contract, used both for regeneration and for detecting unmodified stubs.
+pub fn default_abstract_stub_files(
+    definition: &NodeDefinition,
+) -> Result<Vec<(String, String)>, String> {
+    let contract = contract_from_definition(definition);
+    regenerate_abstract_stub_files(definition, &contract)
+}
+
+/// Remove a node entry from catalog JSON text, preserving remaining order.
+pub fn remove_catalog_node_entry(existing_text: &str, node_name: &str) -> Result<String, String> {
+    let parsed: Value = serde_json::from_str(existing_text)
+        .map_err(|error| format!("Existing catalog is not valid JSON: {error}"))?;
+    let Some(catalog) = parsed.as_object() else {
+        return Err("Existing catalog must be a JSON object.".into());
+    };
+    let Some(nodes) = catalog.get("nodes").and_then(Value::as_object) else {
+        return Err("Existing catalog.nodes must be an object.".into());
+    };
+    if !nodes.contains_key(node_name) {
+        return Err(format!("Node '{node_name}' was not found in the catalog."));
+    }
+    let mut updated = catalog.clone();
+    let mut updated_nodes = nodes.clone();
+    updated_nodes.remove(node_name);
+    updated.insert("nodes".into(), Value::Object(updated_nodes));
+    Ok(format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(updated)).unwrap_or_default()
+    ))
+}
+
 /// Build the replacement file contents for an abstract node stub.
 /// Returns `(relative_path, content)` pairs. Existing script/graph implementation
 /// files are rewritten from the contract.

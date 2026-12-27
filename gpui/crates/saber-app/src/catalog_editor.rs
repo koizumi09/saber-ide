@@ -1131,6 +1131,36 @@ impl SaberApp {
 }
 
 impl SaberApp {
+    pub(crate) fn reload_clean_catalog_tab(&mut self, path: &str) -> bool {
+        let Some(root) = self.project_root() else {
+            return false;
+        };
+        let Ok(content) = read_text_file(&root, path) else {
+            return false;
+        };
+        let entries = self
+            .project
+            .as_ref()
+            .map(|project| project.model.entries.clone())
+            .unwrap_or_default();
+        for tab in &mut self.tabs {
+            if tab.path != path {
+                continue;
+            }
+            let TabBody::Catalog(state) = &mut tab.body else {
+                continue;
+            };
+            if state.is_dirty() {
+                return false;
+            }
+            let mut next = CatalogState::new(path, &content);
+            next.revalidate(&entries);
+            *state = next;
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn save_catalog_tab(&mut self, path: &str) -> Result<(), String> {
         let Some(root) = self.project_root() else {
             return Err("No project open".into());

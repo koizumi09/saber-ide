@@ -919,8 +919,31 @@ impl SaberApp {
             }
         }
 
-        let _ = self.reload_project_model_only();
+        let generated_paths: Vec<String> = files.iter().map(|(path, _)| path.clone()).collect();
+        if let Err(error) = self.reload_project_model_only() {
+            return Err(format!(
+                "Regenerated files but project rescan failed: {error}"
+            ));
+        }
+        self.refresh_open_generated_files(&files);
+        let updated_definition = self.project.as_ref().and_then(|project| {
+            project
+                .model
+                .nodes
+                .iter()
+                .find(|candidate| {
+                    candidate.name == definition.name
+                        && candidate.directory == definition.directory
+                        && candidate.catalog_path == definition.catalog_path
+                })
+                .cloned()
+        });
+        if let Some(updated_definition) = updated_definition {
+            self.sync_definition_instances_in_open_graphs(&updated_definition);
+        }
+        self.reload_clean_catalog_tab(&catalog_path);
         self.refresh_open_graph_definitions();
+        let _ = generated_paths;
         if let Some(current) = &self.inspected_node {
             self.inspected_node = self
                 .project
@@ -956,6 +979,176 @@ impl SaberApp {
         };
         cx.notify();
         Ok(())
+    }
+
+    fn refresh_open_generated_files(&mut self, files: &[(String, String)]) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(model) = self.project.as_ref().map(|project| project.model.clone()) else {
+            return;
+        };
+        for (path, content) in files {
+            if path.ends_with(".excalidraw") {
+                let Some(raw) = serde_json::from_str::<serde_json::Value>(content).ok() else {
+                    continue;
+                };
+                let mut location: Option<(usize, Option<usize>)> = None;
+                for (tab_index, tab) in self.tabs.iter().enumerate() {
+                    let TabBody::Graph(state) = &tab.body else {
+                        continue;
+                    };
+                    if state.path == *path {
+                        location = Some((tab_index, None));
+                        break;
+                    }
+                    if let Some(overlay_index) = state.overlays.iter().position(|o| o.path == *path)
+                    {
+                        location = Some((tab_index, Some(overlay_index)));
+                        break;
+                    }
+                }
+                let Some((tab_index, overlay_index)) = location else {
+                    continue;
+                };
+                let mut replacement = build_graph_state_from_raw(&root, &model, path, raw);
+                self.tabs[tab_index].load_error = None;
+                let TabBody::Graph(state) = &mut self.tabs[tab_index].body else {
+                    continue;
+                };
+                if let Some(overlay_index) = overlay_index {
+                    if let Some(old) = state.overlays.get(overlay_index) {
+                        replacement.viewport = old.viewport;
+                        replacement.overlay_node_id = old.overlay_node_id.clone();
+                        replacement.overlay_node_name = old.overlay_node_name.clone();
+                    }
+                    if let Some(overlay) = state.overlays.get_mut(overlay_index) {
+                        *overlay = replacement;
+                    }
+                } else {
+                    replacement.viewport = state.viewport;
+                    *state = replacement;
+                }
+                continue;
+            }
+            for tab in &mut self.tabs {
+                if tab.path != *path {
+                    continue;
+                }
+                match &mut tab.body {
+                    TabBody::Text(text) => {
+                        text.content = content.clone();
+                        text.saved_content = content.clone();
+                        text.cursor = text.cursor.min(text.content.len());
+                        text.anchor = text.anchor.min(text.content.len());
+                        tab.load_error = None;
+                    }
+                    TabBody::Tests(tests) => {
+                        tests.document.raw.content = content.clone();
+                        tests.document.raw.saved_content = content.clone();
+                        if let Ok(doc) = crate::sidecar::parse_tests_visual_document(content) {
+                            tests.document.doc = doc.clone();
+                            tests.document.saved_doc = Some(doc);
+                        }
+                    }
+                    TabBody::Signals(signals) => {
+                        signals.document.raw.content = content.clone();
+                        signals.document.raw.saved_content = content.clone();
+                        if let Ok(doc) = crate::sidecar::parse_signals_visual_document(content) {
+                            signals.document.doc = doc.clone();
+                            signals.document.saved_doc = Some(doc);
+                        }
+                    }
+                    TabBody::Catalog(_) | TabBody::Graph(_) => {}
+                }
+            }
+        }
+    }
+
+    fn sync_definition_instances_in_open_graphs(&mut self, definition: &NodeDefinition) {
+        fn sync_state(state: &mut GraphState, definition: &NodeDefinition) {
+            let indices: Vec<usize> = state
+                .graph
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, node)| {
+                    if node.kind == CanvasNodeKind::Builtin {
+                        return None;
+                    }
+                    let matches = node.definition.as_ref().is_some_and(|candidate| {
+                        candidate.kind != NodeKind::Builtin
+                            && candidate.name == definition.name
+                            && candidate.catalog_path == definition.catalog_path
+                    });
+                    matches.then_some(index)
+                })
+                .collect();
+            if indices.is_empty() {
+                for overlay in &mut state.overlays {
+                    sync_state(overlay, definition);
+                }
+                return;
+            }
+            let mut changed = false;
+            let mut removed_pins: HashSet<String> = HashSet::new();
+            for index in indices {
+                let base = state.graph.clone();
+                let (node_changed, removed) = sync_node_from_definition(
+                    &mut state.graph.nodes[index],
+                    definition,
+                    |prefix| new_entity_id(&base, prefix),
+                );
+                changed |= node_changed;
+                removed_pins.extend(removed);
+            }
+            if !removed_pins.is_empty() {
+                let before = state.graph.wires.len();
+                state.graph.wires.retain(|wire| {
+                    !removed_pins.contains(&wire.source_pin_id)
+                        && !removed_pins.contains(&wire.target_pin_id)
+                });
+                changed |= state.graph.wires.len() != before;
+            }
+            if changed {
+                let pins: HashMap<String, (PinKind, bool, Option<String>)> = state
+                    .graph
+                    .nodes
+                    .iter()
+                    .flat_map(|node| {
+                        node.pins.iter().map(|pin| {
+                            (
+                                pin.id.clone(),
+                                (pin.kind, pin.is_error, pin.data_type.clone()),
+                            )
+                        })
+                    })
+                    .collect();
+                for wire in &mut state.graph.wires {
+                    if let Some((kind, is_error, data_type)) = pins.get(&wire.source_pin_id) {
+                        wire.kind = *kind;
+                        wire.is_error = *is_error;
+                        wire.data_type = data_type.clone();
+                    }
+                    if let Some((kind, is_error, data_type)) = pins.get(&wire.target_pin_id) {
+                        wire.kind = *kind;
+                        wire.is_error = *is_error;
+                        wire.data_type = data_type.clone();
+                    }
+                }
+                let snapshot = state.graph.clone();
+                state.history.checkpoint(snapshot, None);
+                state.dirty = state.history.is_dirty();
+            }
+            for overlay in &mut state.overlays {
+                sync_state(overlay, definition);
+            }
+        }
+        for tab in &mut self.tabs {
+            if let TabBody::Graph(state) = &mut tab.body {
+                sync_state(state, definition);
+            }
+        }
     }
 
     pub(crate) fn render_abstract_contract_form(
@@ -1734,6 +1927,295 @@ impl SaberApp {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn cleanup_unused_abstract_nodes(
+        &mut self,
+        candidates: Vec<NodeDefinition>,
+    ) -> Vec<String> {
+        let Some(root) = self.project_root() else {
+            return Vec::new();
+        };
+        let Some(model) = self.project.as_ref().map(|project| project.model.clone()) else {
+            return Vec::new();
+        };
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        // Build the complete graph title index from open graph states (which
+        // include unsaved edits) plus project graph files not currently open.
+        let mut graph_titles: HashMap<String, Vec<String>> = HashMap::new();
+        fn collect_state(state: &GraphState, out: &mut HashMap<String, Vec<String>>) {
+            let entry = out.entry(state.path.clone()).or_default();
+            entry.extend(
+                state
+                    .graph
+                    .nodes
+                    .iter()
+                    .map(|node| node.title.trim().to_string()),
+            );
+            for overlay in &state.overlays {
+                collect_state(overlay, out);
+            }
+        }
+        for tab in &self.tabs {
+            if let TabBody::Graph(root_state) = &tab.body {
+                collect_state(root_state, &mut graph_titles);
+            }
+        }
+        for entry in &model.graph_files {
+            if graph_titles.contains_key(&entry.relative_path) {
+                continue;
+            }
+            let Ok(raw) = read_text_file(&root, &entry.relative_path) else {
+                continue;
+            };
+            let Ok(titles) = saber_core::node_rename::excalidraw_node_titles(&raw) else {
+                // If any project graph cannot be parsed, stay conservative and
+                // avoid deleting definitions that may still be referenced.
+                return Vec::new();
+            };
+            graph_titles.insert(
+                entry.relative_path.clone(),
+                titles
+                    .into_iter()
+                    .map(|title| title.trim().to_string())
+                    .collect(),
+            );
+        }
+
+        fn state_path_dirty(state: &GraphState, path: &str) -> bool {
+            if state.path == path && state.dirty {
+                return true;
+            }
+            state
+                .overlays
+                .iter()
+                .any(|overlay| state_path_dirty(overlay, path))
+        }
+        let path_has_dirty_open_tab = |app: &SaberApp, path: &str| -> bool {
+            app.tabs.iter().any(|tab| {
+                if tab.path == path && tab.is_dirty() {
+                    return true;
+                }
+                matches!(&tab.body, TabBody::Graph(state) if state_path_dirty(state, path))
+            })
+        };
+        let normalise =
+            |content: &str| -> String { content.replace("\r\n", "\n").trim_end().to_string() };
+        let mut cleaned = Vec::new();
+        for candidate in candidates {
+            if !candidate.abstract_node || candidate.kind == NodeKind::Builtin {
+                continue;
+            }
+            let Some(definition) = model
+                .nodes
+                .iter()
+                .find(|node| {
+                    node.name == candidate.name
+                        && node.directory == candidate.directory
+                        && node.catalog_path == candidate.catalog_path
+                        && node.fragment_path == candidate.fragment_path
+                })
+                .cloned()
+            else {
+                continue;
+            };
+            let name = definition.name.clone();
+            let referenced = graph_titles
+                .values()
+                .any(|titles| titles.iter().any(|title| title == &name));
+            if referenced {
+                continue;
+            }
+            if !definition.files.is_empty() {
+                continue;
+            }
+            let Ok(default_files) =
+                saber_core::abstract_node::default_abstract_stub_files(&definition)
+            else {
+                continue;
+            };
+            let own_paths: HashSet<String> =
+                default_files.iter().map(|(path, _)| path.clone()).collect();
+            let shared_with_other_node = model.nodes.iter().any(|other| {
+                !(other.name == definition.name
+                    && other.directory == definition.directory
+                    && other.catalog_path == definition.catalog_path
+                    && other.fragment_path == definition.fragment_path)
+                    && (other
+                        .script
+                        .as_deref()
+                        .is_some_and(|path| own_paths.contains(path))
+                        || other
+                            .graph
+                            .as_deref()
+                            .is_some_and(|path| own_paths.contains(path)))
+            });
+            if shared_with_other_node {
+                continue;
+            }
+            let mut unmodified = true;
+            for (path, expected) in &default_files {
+                if path.ends_with(".excalidraw") {
+                    let vars_path = sidecar_path(path, ".vars");
+                    let expected_vars = default_files
+                        .iter()
+                        .find(|(candidate, _)| candidate == &vars_path)
+                        .map(|(_, content)| content.as_str());
+                    let vars = parse_graph_vars_detailed(expected_vars).variables;
+                    let Ok(actual_raw) = read_text_file(&root, path).and_then(|text| {
+                        serde_json::from_str::<serde_json::Value>(&text)
+                            .map_err(|error| error.to_string())
+                    }) else {
+                        unmodified = false;
+                        break;
+                    };
+                    let Ok(expected_raw) = serde_json::from_str::<serde_json::Value>(expected)
+                    else {
+                        unmodified = false;
+                        break;
+                    };
+                    let actual_graph =
+                        import_excalidraw_graph(&actual_raw, Some(&model), &[], &vars);
+                    let expected_graph =
+                        import_excalidraw_graph(&expected_raw, Some(&model), &[], &vars);
+                    if !actual_graph.diagnostics.is_empty()
+                        || !expected_graph.diagnostics.is_empty()
+                        || actual_graph.graph != expected_graph.graph
+                    {
+                        unmodified = false;
+                        break;
+                    }
+                } else {
+                    match read_text_file(&root, path) {
+                        Ok(actual) if normalise(&actual) == normalise(expected) => {}
+                        _ => {
+                            unmodified = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !unmodified {
+                continue;
+            }
+            let mut extra_removals: Vec<String> = Vec::new();
+            if definition.kind == NodeKind::Graph
+                && let Some(graph_path) = definition.graph.as_deref()
+            {
+                let signals_path = sidecar_path(graph_path, ".signals");
+                if let Ok(raw) = read_text_file(&root, &signals_path) {
+                    let parsed = parse_graph_signals_detailed(Some(&raw));
+                    if !parsed.signals.is_empty() {
+                        continue;
+                    }
+                    extra_removals.push(signals_path);
+                }
+                let tests_sidecar = sidecar_path(graph_path, ".tests");
+                if read_text_file(&root, &tests_sidecar).is_ok() {
+                    extra_removals.push(tests_sidecar);
+                }
+            }
+            let catalog_path = definition
+                .fragment_path
+                .clone()
+                .or_else(|| definition.catalog_path.clone())
+                .unwrap_or_else(|| catalog_path_for_directory(&definition.directory));
+            let sibling_catalog = definition
+                .catalog_path
+                .clone()
+                .unwrap_or_else(|| catalog_path_for_directory(&definition.directory));
+            let tests_path = tests_path_for_catalog(&sibling_catalog);
+            let mut touched_paths = own_paths.clone();
+            touched_paths.extend(extra_removals.iter().cloned());
+            touched_paths.insert(catalog_path.clone());
+            touched_paths.insert(tests_path.clone());
+            if touched_paths
+                .iter()
+                .any(|path| path_has_dirty_open_tab(self, path))
+            {
+                continue;
+            }
+
+            // Update or remove the catalog entry/fragment.
+            let catalog_result = if definition.fragment_path.is_some() {
+                delete_file(&root, &catalog_path)
+            } else {
+                read_text_file(&root, &catalog_path).and_then(|raw| {
+                    let updated =
+                        saber_core::abstract_node::remove_catalog_node_entry(&raw, &name)?;
+                    let parsed: serde_json::Value = serde_json::from_str(&updated)
+                        .map_err(|error| format!("Invalid updated catalog JSON: {error}"))?;
+                    let empty = parsed
+                        .get("nodes")
+                        .and_then(serde_json::Value::as_object)
+                        .is_none_or(|nodes| nodes.is_empty());
+                    if empty {
+                        delete_file(&root, &catalog_path)
+                    } else {
+                        write_text_file(&root, &catalog_path, &updated)
+                    }
+                })
+            };
+            if let Err(error) = catalog_result {
+                self.status = format!(
+                    "Could not remove unused abstract node '{}': {error}",
+                    definition.name
+                );
+                continue;
+            }
+
+            // Remove the node's test key (and the sidecar when it becomes empty).
+            let mut tests_removed = false;
+            if let Ok(raw) = read_text_file(&root, &tests_path)
+                && let Ok(Some((updated, empty))) =
+                    saber_core::tests_file::remove_tests_node_entry(&raw, &name)
+            {
+                if empty {
+                    if delete_file(&root, &tests_path).is_ok() {
+                        tests_removed = true;
+                    }
+                } else if write_text_file(&root, &tests_path, &updated).is_ok() {
+                    self.update_clean_text_tab(&tests_path, &updated);
+                }
+            }
+
+            let mut removed_files: Vec<String> = Vec::new();
+            for (path, _) in &default_files {
+                if delete_file(&root, path).is_ok() {
+                    removed_files.push(path.clone());
+                }
+            }
+            for path in &extra_removals {
+                if delete_file(&root, path).is_ok() {
+                    removed_files.push(path.clone());
+                }
+            }
+            for path in &removed_files {
+                while self.tabs.iter().any(|tab| tab.path == *path) {
+                    self.close_tab_now(path);
+                }
+            }
+            if tests_removed || definition.fragment_path.is_some() {
+                while self.tabs.iter().any(|tab| tab.path == tests_path) {
+                    self.close_tab_now(&tests_path);
+                }
+                while self.tabs.iter().any(|tab| tab.path == catalog_path) {
+                    self.close_tab_now(&catalog_path);
+                }
+            } else {
+                self.reload_clean_catalog_tab(&catalog_path);
+            }
+            cleaned.push(name);
+        }
+        if !cleaned.is_empty() {
+            if let Err(error) = self.reload_project_model_only() {
+                self.status = format!("Cleanup rescan failed: {error}");
+            }
+            self.refresh_open_graph_definitions();
+        }
+        cleaned
     }
 
     pub(crate) fn abstract_file_paths(&self) -> HashSet<String> {

@@ -136,8 +136,8 @@ async fn palette_create_new_node_quick_adds_abstract_graph_at_cursor(cx: &mut Te
         assert_eq!(parsed["nodes"]["node_1"]["graph"], "node_1.excalidraw");
     });
 
-    // Typing replaces the generated placeholder name, and Enter commits the
-    // rename in the catalog while keeping the existing graph files.
+    // Typing replaces the generated placeholder name; Enter propagates the
+    // rename through the catalog, graph files, sidecars, and open tabs.
     cx.simulate_input("fetch_data");
     cx.simulate_keystrokes("enter");
     app.read_with(cx, |app, _| {
@@ -149,17 +149,20 @@ async fn palette_create_new_node_quick_adds_abstract_graph_at_cursor(cx: &mut Te
         assert_eq!(node.title, "fetch_data");
         let definition = node.definition.as_ref().expect("definition");
         assert_eq!(definition.name, "fetch_data");
-        assert_eq!(definition.graph.as_deref(), Some("node_1.excalidraw"));
+        assert_eq!(definition.graph.as_deref(), Some("fetch_data.excalidraw"));
         let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
         assert!(parsed["nodes"].get("node_1").is_none());
         assert_eq!(parsed["nodes"]["fetch_data"]["abstract"], true);
-        assert_eq!(parsed["nodes"]["fetch_data"]["graph"], "node_1.excalidraw");
-        assert!(
-            std::path::Path::new(&root)
-                .join("node_1.excalidraw")
-                .is_file()
+        assert_eq!(
+            parsed["nodes"]["fetch_data"]["graph"],
+            "fetch_data.excalidraw"
         );
+        let root_path = std::path::Path::new(&root);
+        assert!(root_path.join("fetch_data.excalidraw").is_file());
+        assert!(root_path.join("fetch_data.vars").is_file());
+        assert!(!root_path.join("node_1.excalidraw").exists());
+        assert!(!root_path.join("node_1.vars").exists());
     });
 
     // Escape cancels an inline rename without touching the catalog.
@@ -172,11 +175,11 @@ async fn palette_create_new_node_quick_adds_abstract_graph_at_cursor(cx: &mut Te
         assert!(app.active_graph().unwrap().node_title_edit.is_none());
         let graph = app.active_graph().unwrap();
         let selected = graph.selected_node.clone().expect("selected");
-        assert_eq!(graph.graph.node(&selected).unwrap().title, "node_2");
+        assert_eq!(graph.graph.node(&selected).unwrap().title, "node_1");
         let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
         assert!(parsed["nodes"].get("cancelled").is_none());
-        assert_eq!(parsed["nodes"]["node_2"]["abstract"], true);
+        assert_eq!(parsed["nodes"]["node_1"]["abstract"], true);
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }
@@ -1733,6 +1736,369 @@ async fn abstract_node_creation_contract_editing_toggle_and_stub_regeneration(
         let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
         assert_eq!(parsed["nodes"]["placeholder"]["abstract"], true);
         assert!(app.abstract_file_paths().contains("placeholder.py"));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn inline_rename_script_node_updates_catalog_tests_graphs_and_script_file(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("inline-script-rename");
+    let root = temp_root.to_string_lossy().to_string();
+    let root_path = std::path::PathBuf::from(&root);
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        let mut state = NewNodeState::new(String::new(), Some(Vec2::new(1000.0, 600.0)));
+        state.agent_enabled = false;
+        state.is_abstract = true;
+        state.name = TextField::new("trim_text");
+        state.sync_script_from_name();
+        state.outputs[0].name = TextField::new("value");
+        state.outputs[0].data_type = TextField::new("string");
+        state.outputs[0].mock = TextField::new("\"ok\"");
+        assert!(
+            state
+                .validation_errors(&app.project.as_ref().unwrap().model)
+                .is_empty()
+        );
+        app.modal = Some(Modal::NewNode(state));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _cx| {
+        let ref_index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.path == "reference.excalidraw")
+            .expect("reference tab");
+        app.active_tab = Some(ref_index);
+    });
+    app.update(cx, |app, _| {
+        assert!(root_path.join("trim_text.py").is_file());
+        assert!(root_path.join(".tests").is_file());
+        assert!(app.active_graph().unwrap().selected_node.is_some());
+    });
+    app.update(cx, |app, _| app.save_tab("reference.excalidraw").unwrap());
+    let selected = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.begin_node_title_edit(&selected, true, cx);
+        if let Some(graph) = app.active_graph_mut()
+            && let Some(edit) = graph.node_title_edit.as_mut()
+        {
+            edit.field = TextField::new("clean_text");
+        }
+        app.finish_node_title_edit(true, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.status
+                .contains("Renamed node 'trim_text' to 'clean_text'")
+                || app.status.contains("Renamed 'trim_text' to 'clean_text'"),
+            "status: {}",
+            app.status
+        );
+        let node = app.active_graph().unwrap().graph.node(&selected).unwrap();
+        assert_eq!(node.title, "clean_text");
+        let definition = node.definition.as_ref().unwrap();
+        assert_eq!(definition.name, "clean_text");
+        assert_eq!(definition.script.as_deref(), Some("clean_text.py"));
+    });
+    let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+    assert!(parsed["nodes"].get("trim_text").is_none());
+    assert_eq!(parsed["nodes"]["clean_text"]["script"], "clean_text.py");
+    assert_eq!(parsed["nodes"]["clean_text"]["abstract"], true);
+    let tests = std::fs::read_to_string(root_path.join(".tests")).unwrap();
+    assert!(tests.contains("\"clean_text\""));
+    assert!(!tests.contains("\"trim_text\""));
+    assert!(root_path.join("clean_text.py").is_file());
+    assert!(!root_path.join("trim_text.py").exists());
+    let script = std::fs::read_to_string(root_path.join("clean_text.py")).unwrap();
+    assert!(script.contains("def clean_text("));
+    assert!(!script.contains("def trim_text("));
+    let reference_raw = std::fs::read_to_string(root_path.join("reference.excalidraw")).unwrap();
+    let titles = saber_core::node_rename::excalidraw_node_titles(&reference_raw).unwrap();
+    assert!(titles.iter().any(|title| title == "clean_text"));
+    assert!(!titles.iter().any(|title| title == "trim_text"));
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn abstract_contract_regeneration_refreshes_instance_pins_and_open_stub(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("abstract-regen-pins");
+    let root = temp_root.to_string_lossy().to_string();
+    let root_path = std::path::PathBuf::from(&root);
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.persist_config = false;
+        app.open_file("reference.excalidraw", cx);
+        app.quick_add_abstract_graph_node(Vec2::new(420.0, 260.0), cx);
+        app.finish_node_title_edit(true, cx);
+        app.sync_inspector_abstract_edit();
+    });
+    cx.run_until_parked();
+    let (node_id, reference_index) = app.read_with(cx, |app, _| {
+        let node_id = app
+            .active_graph()
+            .unwrap()
+            .selected_node
+            .clone()
+            .expect("quick-added node selected");
+        let reference_index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.path == "reference.excalidraw")
+            .unwrap();
+        (node_id, reference_index)
+    });
+    app.update(cx, |app, cx| {
+        app.open_file("node_1.excalidraw", cx);
+        app.active_tab = Some(reference_index);
+        app.sync_inspector_abstract_edit();
+        app.config.abstract_regenerate_dont_ask = true;
+        let binding = app
+            .inspector_contract_edit
+            .as_mut()
+            .expect("abstract inspector binding");
+        assert_eq!(binding.node_id, node_id);
+        if binding.state.inputs.is_empty() {
+            binding.state.add_pin(false);
+        }
+        binding.state.inputs[0].name = TextField::new("x");
+        binding.state.inputs[0].data_type = TextField::new("int");
+        if binding.state.outputs.is_empty() {
+            binding.state.add_pin(true);
+        }
+        binding.state.outputs[0].name = TextField::new("value");
+        binding.state.outputs[0].data_type = TextField::new("string");
+        binding.state.outputs[0].mock = TextField::new("\"ok\"");
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.submit_abstract_contract(AbstractEditorContext::Inspector, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let reference = app
+            .tabs
+            .iter()
+            .find(|tab| tab.path == "reference.excalidraw")
+            .unwrap();
+        let TabBody::Graph(reference) = &reference.body else {
+            panic!("reference graph tab");
+        };
+        let node = reference
+            .graph
+            .node(&node_id)
+            .expect("instance still exists");
+        let input = node
+            .pins
+            .iter()
+            .find(|pin| {
+                pin.side == saber_core::canvas::PinSide::Input
+                    && pin.kind == saber_core::canvas::PinKind::Data
+            })
+            .expect("new input pin");
+        assert_eq!(input.label.as_deref(), Some("x"));
+        assert_eq!(input.data_type.as_deref(), Some("int"));
+        let output = node
+            .pins
+            .iter()
+            .find(|pin| {
+                pin.side == saber_core::canvas::PinSide::Output
+                    && pin.kind == saber_core::canvas::PinKind::Data
+            })
+            .expect("updated output pin");
+        assert_eq!(output.label.as_deref(), Some("value"));
+        assert_eq!(output.data_type.as_deref(), Some("string"));
+        let definition = node.definition.as_ref().unwrap();
+        assert_eq!(definition.name, "node_1");
+        assert_eq!(definition.inputs.len(), 1);
+        assert_eq!(definition.outputs[0].name, "value");
+        assert_eq!(definition.outputs[0].data_type, "string");
+
+        let stub_tab = app
+            .tabs
+            .iter()
+            .find(|tab| tab.path == "node_1.excalidraw")
+            .expect("stub graph tab");
+        let TabBody::Graph(stub) = &stub_tab.body else {
+            panic!("stub graph tab");
+        };
+        let start = stub
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.title == "start")
+            .expect("stub start");
+        assert!(start.pins.iter().any(|pin| {
+            pin.kind == saber_core::canvas::PinKind::Data
+                && pin.side == saber_core::canvas::PinSide::Output
+                && pin.label.as_deref() == Some("x")
+                && pin.data_type.as_deref() == Some("int")
+        }));
+        let ret = stub
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.title == "return")
+            .expect("stub return");
+        assert!(ret.pins.iter().any(|pin| {
+            pin.kind == saber_core::canvas::PinKind::Data
+                && pin.side == saber_core::canvas::PinSide::Input
+                && pin.label.as_deref() == Some("value")
+                && pin.data_type.as_deref() == Some("string")
+        }));
+        assert!(
+            stub.variables
+                .iter()
+                .any(|variable| variable.name == "value" && variable.data_type == "string")
+        );
+    });
+    let vars = std::fs::read_to_string(root_path.join("node_1.vars")).unwrap();
+    assert!(vars.contains("\"name\": \"value\""));
+    assert!(vars.contains("\"type\": \"string\""));
+    let graph_raw = std::fs::read_to_string(root_path.join("node_1.excalidraw")).unwrap();
+    assert!(graph_raw.contains("\"x\""));
+    assert!(graph_raw.contains("\"value\""));
+    let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+    assert!(catalog.contains("\"name\": \"x\""));
+    assert!(catalog.contains("\"name\": \"value\""));
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn deleting_last_abstract_instance_removes_unmodified_stub_and_keeps_modified(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("abstract-cleanup");
+    let root = temp_root.to_string_lossy().to_string();
+    let root_path = std::path::PathBuf::from(&root);
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.persist_config = false;
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    // Deleting the only instance of an untouched abstract graph node removes
+    // its catalog entry and generated implementation files.
+    app.update(cx, |app, cx| {
+        app.quick_add_abstract_graph_node(Vec2::new(420.0, 260.0), cx);
+        app.finish_node_title_edit(true, cx);
+    });
+    app.read_with(cx, |_app, _| {
+        assert!(root_path.join("node_1.excalidraw").is_file());
+        assert!(root_path.join("node_1.vars").is_file());
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        assert!(catalog.contains("\"node_1\""));
+    });
+    app.update(cx, |app, cx| app.delete_selection(cx));
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.status.contains("Removed unused abstract node: node_1"),
+            "{}",
+            app.status
+        );
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        assert!(!catalog.contains("\"node_1\""));
+        assert!(!root_path.join("node_1.excalidraw").exists());
+        assert!(!root_path.join("node_1.vars").exists());
+        assert!(
+            !app.project
+                .as_ref()
+                .unwrap()
+                .model
+                .nodes
+                .iter()
+                .any(|node| node.name == "node_1")
+        );
+    });
+
+    // A modified stub is preserved when its last instance is deleted.
+    app.update(cx, |app, cx| {
+        app.quick_add_abstract_graph_node(Vec2::new(420.0, 260.0), cx);
+        app.finish_node_title_edit(true, cx);
+    });
+    let stub_path = root_path.join("node_1.excalidraw");
+    let vars_path = root_path.join("node_1.vars");
+    let vars_original = std::fs::read_to_string(&vars_path).unwrap();
+    let vars_modified = vars_original.replace("\"value\": 0", "\"value\": 1");
+    assert_ne!(vars_modified, vars_original);
+    std::fs::write(&vars_path, vars_modified).unwrap();
+    app.update(cx, |app, cx| app.delete_selection(cx));
+    app.read_with(cx, |app, _| {
+        assert!(
+            !app.status.contains("Removed unused abstract node"),
+            "{}",
+            app.status
+        );
+        assert!(stub_path.is_file());
+        assert!(root_path.join("node_1.vars").is_file());
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        assert!(catalog.contains("\"node_1\""));
+    });
+
+    // Script abstract nodes also clean up their script file and empty .tests.
+    app.update(cx, |app, _cx| {
+        let mut state = NewNodeState::new(String::new(), Some(Vec2::new(1000.0, 600.0)));
+        state.agent_enabled = false;
+        state.is_abstract = true;
+        state.name = TextField::new("temp_script");
+        state.sync_script_from_name();
+        state.outputs[0].name = TextField::new("value");
+        state.outputs[0].data_type = TextField::new("string");
+        state.outputs[0].mock = TextField::new("\"ok\"");
+        app.modal = Some(Modal::NewNode(state));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, _cx| {
+        let ref_index = app
+            .tabs
+            .iter()
+            .position(|tab| tab.path == "reference.excalidraw")
+            .unwrap();
+        app.active_tab = Some(ref_index);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(root_path.join("temp_script.py").is_file());
+        assert!(root_path.join(".tests").is_file());
+        assert!(app.active_graph().unwrap().selected_node.is_some());
+    });
+    app.update(cx, |app, cx| app.delete_selection(cx));
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.status
+                .contains("Removed unused abstract node: temp_script"),
+            "{}",
+            app.status
+        );
+        assert!(!root_path.join("temp_script.py").exists());
+        assert!(!root_path.join(".tests").exists());
+        let catalog = std::fs::read_to_string(root_path.join(".saber")).unwrap();
+        assert!(!catalog.contains("\"temp_script\""));
+        assert!(catalog.contains("\"node_1\""));
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }

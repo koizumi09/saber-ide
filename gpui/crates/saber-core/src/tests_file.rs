@@ -610,6 +610,32 @@ pub fn update_tests_json(
     ))
 }
 
+/// Remove a node key from `.tests`, returning the updated document and
+/// whether no node keys remain. Returns `Ok(None)` when the key is absent.
+pub fn remove_tests_node_entry(
+    existing_text: &str,
+    node_name: &str,
+) -> Result<Option<(String, bool)>, String> {
+    let mut document = parse_existing_document(Some(existing_text))?;
+    let Some(nodes) = document.get("nodes").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    if !nodes.contains_key(node_name) {
+        return Ok(None);
+    }
+    let mut updated_nodes = nodes.clone();
+    updated_nodes.remove(node_name);
+    let empty = updated_nodes.is_empty();
+    document.insert("nodes".into(), Value::Object(updated_nodes));
+    Ok(Some((
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Value::Object(document)).unwrap_or_default()
+        ),
+        empty,
+    )))
+}
+
 pub fn ensure_tests_node_entry(
     existing_text: Option<&str>,
     node_name: &str,

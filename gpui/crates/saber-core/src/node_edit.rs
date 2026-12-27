@@ -4,10 +4,84 @@
 
 use crate::canvas::{
     CanvasNode, CanvasNodeKind, CanvasPin, MAX_VARIABLE_EXEC_PINS, MIN_VARIABLE_EXEC_PINS, PinKind,
-    PinSide, dynamic_exec_side_for_builtin, measure_node,
+    PinSide, dynamic_exec_side_for_builtin, expected_pins_for_definition, measure_node,
 };
 use crate::literals::infer_literal_type;
-use crate::model::{GraphSignalDef, GraphVariableDef, NodeKind};
+use crate::model::{GraphSignalDef, GraphVariableDef, NodeDefinition, NodeKind};
+
+/// Synchronize a canvas node instance with an updated project definition:
+/// refresh its kind/definition and rebuild its pins while preserving ids for
+/// matching pins so existing wires survive unchanged pins. Returns whether the
+/// node changed and the ids of pins that were removed.
+pub fn sync_node_from_definition(
+    node: &mut CanvasNode,
+    definition: &NodeDefinition,
+    mut make_id: impl FnMut(&str) -> String,
+) -> (bool, Vec<String>) {
+    let before = node.clone();
+    node.kind = match definition.kind {
+        NodeKind::Script => CanvasNodeKind::Script,
+        NodeKind::Graph => CanvasNodeKind::Graph,
+        NodeKind::Builtin => CanvasNodeKind::Builtin,
+    };
+    node.definition = Some(definition.clone());
+    let expected = expected_pins_for_definition(definition);
+    let existing = node.pins.clone();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut pins = Vec::with_capacity(expected.len());
+    for pin in expected {
+        let same_kind = |candidate: &&CanvasPin| {
+            !used.contains(&candidate.id)
+                && candidate.kind == pin.kind
+                && candidate.side == pin.side
+                && candidate.is_error == pin.is_error
+        };
+        let matched = existing
+            .iter()
+            .filter(same_kind)
+            .find(|candidate| match (&candidate.label, &pin.label) {
+                (Some(left), Some(right)) => left.trim() == right.trim(),
+                (None, None) => true,
+                _ => false,
+            })
+            .or_else(|| {
+                existing
+                    .iter()
+                    .filter(same_kind)
+                    .find(|candidate| candidate.ordinal == pin.ordinal)
+            })
+            .or_else(|| existing.iter().find(same_kind))
+            .cloned();
+        let id = if let Some(matched) = matched {
+            used.insert(matched.id.clone());
+            matched.id
+        } else {
+            make_id("pin")
+        };
+        pins.push(CanvasPin {
+            id,
+            kind: pin.kind,
+            side: pin.side,
+            label: pin.label,
+            data_type: pin.data_type,
+            is_error: pin.is_error,
+            ordinal: pin.ordinal,
+        });
+    }
+    let new_ids: std::collections::HashSet<&str> = pins.iter().map(|pin| pin.id.as_str()).collect();
+    let removed: Vec<String> = existing
+        .iter()
+        .filter(|pin| !new_ids.contains(pin.id.as_str()))
+        .map(|pin| pin.id.clone())
+        .collect();
+    node.pins = pins;
+    sync_node_layout(node);
+    let changed = node.kind != before.kind
+        || node.pins != before.pins
+        || node.width != before.width
+        || node.height != before.height;
+    (changed, removed)
+}
 
 pub fn sync_node_layout(node: &mut CanvasNode) {
     let (width, height) = measure_node(&node.pins);
