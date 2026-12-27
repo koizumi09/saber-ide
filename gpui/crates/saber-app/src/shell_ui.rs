@@ -480,7 +480,7 @@ impl SaberApp {
     {
         let id = "action-Run";
         let hovered = self.hovered_control.as_deref() == Some(id);
-        let badge = self.hint_badge(id);
+        let badge = self.hint_badge_contrast(id);
         div()
             .id(id)
             .flex()
@@ -805,7 +805,10 @@ impl SaberApp {
         };
         let general = variable.language.is_none();
         let row_id = format!("graph-variable-{}", variable.name);
-        let badge = self.hint_badge(&row_id);
+        let filtering = self.section_filter_is_filtering(HintSurface::Variables);
+        let badge = filtering
+            .then(|| self.section_filter_gutter_badge(HintSurface::Variables, &row_id))
+            .flatten();
         let selected = self
             .section_filter_selected_key(HintSurface::Variables)
             .as_deref()
@@ -855,7 +858,9 @@ impl SaberApp {
                     .text_color(rgb(0xa6b0c4))
                     .child(type_label),
             )
-            .when_some(badge, |row, badge| row.child(badge))
+            .when(filtering, |row| {
+                row.child(crate::hint_ui::hint_gutter(badge))
+            })
             .into_any_element()
     }
 
@@ -880,10 +885,11 @@ impl SaberApp {
                     .child(label),
             )
             .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
-            .child(self.small_button(
+            .child(self.render_section_action_button(
                 add_id,
-                "+ New Variable".into(),
-                false,
+                "add",
+                "New Variable",
+                108.0,
                 cx,
                 move |app, window, cx| {
                     app.open_new_variable_modal(category, window, cx);
@@ -911,7 +917,10 @@ impl SaberApp {
         }
         let signal_id = signal.id.clone();
         let row_id = format!("graph-signal-{}", signal.id);
-        let badge = self.hint_badge(&row_id);
+        let filtering = self.section_filter_is_filtering(HintSurface::Variables);
+        let badge = filtering
+            .then(|| self.section_filter_gutter_badge(HintSurface::Variables, &row_id))
+            .flatten();
         let selected = self
             .section_filter_selected_key(HintSurface::Variables)
             .as_deref()
@@ -961,7 +970,9 @@ impl SaberApp {
                     .text_color(rgb(0xa6b0c4))
                     .child(meta),
             )
-            .when_some(badge, |row, badge| row.child(badge))
+            .when(filtering, |row| {
+                row.child(crate::hint_ui::hint_gutter(badge))
+            })
             .into_any_element()
     }
 
@@ -980,10 +991,11 @@ impl SaberApp {
                     .child("Signals"),
             )
             .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
-            .child(self.small_button(
+            .child(self.render_section_action_button(
                 "add-signal".into(),
-                "+ New Signal".into(),
-                false,
+                "add",
+                "New Signal",
+                104.0,
                 cx,
                 |app, window, cx| {
                     app.open_new_signal_modal(window, cx);
@@ -1256,10 +1268,11 @@ impl SaberApp {
                                         .child(label),
                                 )
                                 .child(div().flex_1().h(px(1.0)).bg(rgb(0x353f55)))
-                                .child(self.small_button(
+                                .child(self.render_section_action_button(
                                     add_id,
-                                    "+ New Variable".into(),
-                                    false,
+                                    "add",
+                                    "New Variable",
+                                    108.0,
                                     cx,
                                     move |app, window, cx| {
                                         app.open_new_variable_modal(category, window, cx);
@@ -1347,7 +1360,10 @@ impl SaberApp {
             let definition_for_click = definition.clone();
             let definition_for_drag = definition.clone();
             let row_id = format!("sidebar-node-{}", definition.name);
-            let badge = self.hint_badge(&row_id);
+            let filtering = self.section_filter_is_filtering(HintSurface::Nodes);
+            let badge = filtering
+                .then(|| self.section_filter_gutter_badge(HintSurface::Nodes, &row_id))
+                .flatten();
             let row_selected = selected_node_key.as_deref() == Some(row_id.as_str());
             rows.push(
                 div()
@@ -1409,7 +1425,9 @@ impl SaberApp {
                             })
                         },
                     )
-                    .when_some(badge, |row, badge| row.child(badge))
+                    .when(filtering, |row| {
+                        row.child(crate::hint_ui::hint_gutter(badge))
+                    })
                     .into_any_element(),
             );
         }
@@ -1544,6 +1562,7 @@ impl SaberApp {
         let abstract_files = self.abstract_file_paths();
         let explorer_keys = self.section_filter_key_set(HintSurface::Explorer);
         let explorer_filtering = explorer_keys.is_some();
+        let filtering = explorer_filtering;
         let selected_explorer_key = self.section_filter_selected_key(HintSurface::Explorer);
         let mut combined: Vec<(String, AnyElement)> = Vec::new();
         for entry in &project.model.entries {
@@ -1570,7 +1589,9 @@ impl SaberApp {
                     let dir_path = entry.relative_path.clone();
                     let depth = entry.relative_path.matches('/').count();
                     let dir_id = format!("dir-{}", entry.relative_path);
-                    let badge = self.hint_badge(&dir_id);
+                    let badge = explorer_filtering
+                        .then(|| self.section_filter_gutter_badge(HintSurface::Explorer, &dir_id))
+                        .flatten();
                     let dir_selected = selected_explorer_key.as_deref() == Some(dir_id.as_str());
                     combined.push((
                         entry.relative_path.clone(),
@@ -1583,9 +1604,11 @@ impl SaberApp {
                             .gap_1()
                             .h(px(26.0))
                             .pl(px(8.0 + depth as f32 * 12.0))
-                            .pr_3()
+                            .pr(px(if explorer_filtering { 4.0 } else { 12.0 }))
                             .cursor_pointer()
-                            .when_some(badge, |row, badge| row.child(badge))
+                            .when(filtering, |row| {
+                                row.child(crate::hint_ui::hint_gutter(badge))
+                            })
                             .hover(|style| style.bg(rgb(0x1d2331)))
                             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                                 if let Some(project) = app.project.as_mut() {
@@ -1614,6 +1637,11 @@ impl SaberApp {
                             ))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
                                     .text_size(px(12.0))
                                     .text_color(rgb(0xc9d2e3))
                                     .child(entry.name.clone()),
@@ -1648,7 +1676,9 @@ impl SaberApp {
                     let menu_open = self.sidebar_file_menu.as_deref() == Some(path.as_str());
                     let actions_open = menu_open;
                     let file_id = format!("file-{}", entry.relative_path);
-                    let badge = self.hint_badge(&file_id);
+                    let badge = explorer_filtering
+                        .then(|| self.section_filter_gutter_badge(HintSurface::Explorer, &file_id))
+                        .flatten();
                     let file_selected = selected_explorer_key.as_deref() == Some(file_id.as_str());
                     combined.push((
                         entry.relative_path.clone(),
@@ -1662,7 +1692,7 @@ impl SaberApp {
                             .gap_1()
                             .h(px(26.0))
                             .pl(px(20.0 + depth as f32 * 12.0))
-                            .pr_2()
+                            .pr(px(if explorer_filtering { 4.0 } else { 8.0 }))
                             .when(active, |row| row.bg(rgba(0x7c9cff22)))
                             .border_l_2()
                             .border_color(if active {
@@ -1761,7 +1791,9 @@ impl SaberApp {
                                         },
                                     ))
                             })
-                            .when_some(badge, |row, badge| row.child(badge))
+                            .when(filtering, |row| {
+                                row.child(crate::hint_ui::hint_gutter(badge))
+                            })
                             .into_any_element(),
                     ));
                     if actions_open {
@@ -1894,17 +1926,19 @@ impl SaberApp {
                     .py_1()
                     .border_b_1()
                     .border_color(rgb(BORDER))
-                    .child(self.small_button(
+                    .child(self.render_section_action_button(
                         "sidebar-new-graph".into(),
-                        "+ Graph".into(),
-                        false,
+                        "add",
+                        "Graph",
+                        84.0,
                         cx,
                         |app, window, cx| app.open_new_graph_modal(window, cx),
                     ))
-                    .child(self.small_button(
+                    .child(self.render_section_action_button(
                         "sidebar-new-script".into(),
-                        "+ Node".into(),
-                        false,
+                        "add",
+                        "Node",
+                        84.0,
                         cx,
                         |app, window, cx| app.open_new_script_modal(window, cx),
                     )),

@@ -11,7 +11,7 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
-        let badge = self.hint_badge(&format!("primary-{label}"));
+        let badge = self.hint_badge_contrast(&format!("primary-{label}"));
         div()
             .id(format!("primary-{label}"))
             .px_3()
@@ -41,7 +41,7 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
-        let badge = self.hint_badge(&id);
+        let badge = self.hint_badge_contrast(&id);
         let hover_id = id.clone();
         div()
             .id(id)
@@ -941,15 +941,14 @@ impl SaberApp {
                 continue;
             };
             let selected = selected_key.as_deref() == Some(entry.key.as_str());
-            let badge = self.hint_badge(&entry.key);
+            let badge = self.section_filter_gutter_badge(HintSurface::Inspector, &entry.key);
             let action_for_click = action.clone();
             rows.push(
                 div()
                     .id(format!("inspector-filter-row-{}", entry.key))
-                    .relative()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    .items_center()
+                    .gap_2()
                     .p_2()
                     .rounded(px(3.0))
                     .border_1()
@@ -957,7 +956,6 @@ impl SaberApp {
                     .bg(rgb(if selected { 0x263452 } else { PANEL_ALT }))
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(0x263046)))
-                    .when_some(badge, |row, badge| row.child(badge))
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
                         window.focus(&app.focus_handle, cx);
                         app.dispatch_hint_action(action_for_click.clone(), window, cx);
@@ -965,21 +963,30 @@ impl SaberApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(TEXT))
-                            .child(entry.label),
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(TEXT))
+                                    .child(entry.label),
+                            )
+                            .when_some(entry.detail, |content, detail| {
+                                content.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(MUTED))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(detail),
+                                )
+                            }),
                     )
-                    .when_some(entry.detail, |row, detail| {
-                        row.child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(rgb(MUTED))
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(detail),
-                        )
-                    })
+                    .child(crate::hint_ui::hint_gutter(badge))
                     .into_any_element(),
             );
         }

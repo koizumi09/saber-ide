@@ -4678,7 +4678,28 @@ async fn section_hint_palette_filters_explorer_and_actions_are_sticky(cx: &mut T
         assert_eq!(session.surface, HintSurface::Explorer);
         assert_eq!(session.mode, HintMode::Armed);
         assert!(app.hint_surface_active(HintSurface::Explorer));
-        assert_eq!(app.active_hint_number("file-branch.excalidraw"), Some(3));
+        assert_eq!(app.active_hint_number("sidebar-new-graph"), Some(2));
+        assert_eq!(app.active_hint_number("sidebar-new-script"), Some(3));
+        assert_eq!(app.active_hint_number("file-branch.excalidraw"), None);
+        assert_eq!(
+            app.hint_entries_for(HintSurface::Explorer)
+                .into_iter()
+                .map(|entry| entry.key)
+                .collect::<Vec<_>>(),
+            vec!["sidebar-new-graph", "sidebar-new-script"]
+        );
+        assert!(app.hint_entries_for(HintSurface::Nodes).is_empty());
+        let variable_entries = app.hint_entries_for(HintSurface::Variables);
+        assert!(
+            variable_entries
+                .iter()
+                .all(|entry| entry.key.starts_with("add-")),
+            "Variables surface should only hint add actions"
+        );
+        assert!(
+            app.section_filter_gutter_badge(HintSurface::Explorer, "file-branch.excalidraw")
+                .is_none()
+        );
     });
 
     // Slot 1 focuses the section filter; Esc returns to armed hints while
@@ -4892,6 +4913,14 @@ async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
             app.section_filter_selected_key(HintSurface::Explorer)
                 .as_deref(),
             Some("file-branch.excalidraw")
+        );
+        assert!(
+            app.section_filter_gutter_badge(HintSurface::Explorer, "file-branch.excalidraw")
+                .is_some()
+        );
+        assert!(
+            app.section_filter_gutter_badge(HintSurface::Explorer, "sidebar-new-graph")
+                .is_none()
         );
         for key in ["file-reference.excalidraw", "file-scripts/math.py"] {
             assert!(

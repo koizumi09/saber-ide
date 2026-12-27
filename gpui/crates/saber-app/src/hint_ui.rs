@@ -12,12 +12,69 @@ pub(crate) fn hint_badge_element(number: u8) -> AnyElement {
         .items_center()
         .justify_center()
         .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(0x0c0f15))
         .bg(rgb(ACCENT))
         .opacity(0.6)
         .text_size(px(8.5))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(0x0c0f15))
         .child(number.to_string())
+        .into_any_element()
+}
+
+/// Overlay badge for filled buttons where the regular accent badge would blend into the fill.
+pub(crate) fn hint_badge_contrast_element(number: u8) -> AnyElement {
+    div()
+        .absolute()
+        .top(px(1.0))
+        .right(px(1.0))
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(ACCENT))
+        .bg(rgb(0x0c0f15))
+        .opacity(0.6)
+        .text_size(px(8.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(ACCENT))
+        .child(number.to_string())
+        .into_any_element()
+}
+
+/// Native badge item for section action slots and filter-result gutters.
+pub(crate) fn hint_slot_badge_element(number: u8) -> AnyElement {
+    div()
+        .w(px(14.0))
+        .h(px(14.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(0x0c0f15))
+        .bg(rgb(ACCENT))
+        .opacity(0.6)
+        .text_size(px(8.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(rgb(0x0c0f15))
+        .child(number.to_string())
+        .into_any_element()
+}
+
+pub(crate) fn hint_gutter(badge: Option<AnyElement>) -> AnyElement {
+    div()
+        .w(px(16.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_end()
+        .when_some(badge, |slot, badge| slot.child(badge))
         .into_any_element()
 }
 
@@ -42,6 +99,8 @@ fn hint_number_badge(number: u8) -> AnyElement {
         .items_center()
         .justify_center()
         .rounded(px(2.0))
+        .border_1()
+        .border_color(rgb(0x0c0f15))
         .bg(rgb(ACCENT))
         .opacity(0.6)
         .text_size(px(9.5))
@@ -111,6 +170,78 @@ impl SaberApp {
             .into_any_element()
     }
 
+    /// Compact section action with fixed icon/text/badge slots.
+    /// The badge slot is always reserved so hint visibility never changes layout.
+    pub(crate) fn render_section_action_button<F>(
+        &self,
+        id: String,
+        icon: &'static str,
+        label: &'static str,
+        width: f32,
+        cx: &mut Context<Self>,
+        f: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let badge = self.hint_badge_slot(&id);
+        let hover_id = id.clone();
+        let foreground = if hovered { TEXT } else { 0xb9c1d0 };
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w(px(width))
+            .h(px(20.0))
+            .px_1()
+            .rounded(px(4.0))
+            .child(chamfer_surface(
+                Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                Some((1.0, rgb(BORDER))),
+                4.0,
+            ))
+            .on_hover(hover_listener(cx, hover_id))
+            .cursor_pointer()
+            .text_size(px(10.0))
+            .text_color(rgb(foreground))
+            .child(
+                div()
+                    .w(px(12.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .child(material_icon(icon, 12.0, rgb(foreground))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when_some(badge, |slot, badge| slot.child(badge)),
+            )
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                f(app, window, cx);
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn render_section_filter_row(
         &self,
         surface: HintSurface,
@@ -141,13 +272,32 @@ impl SaberApp {
                 cx.stop_propagation();
             }),
         );
+        let show_slot =
+            self.hint_surface_active(surface) || self.section_filter_is_filtering(surface);
         div()
             .w_full()
             .flex()
             .items_center()
             .gap_1()
-            .child(material_icon("search", 13.0, rgb(MUTED)))
+            .child(
+                div()
+                    .w(px(13.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .child(material_icon("search", 13.0, rgb(MUTED))),
+            )
             .child(input)
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when(show_slot, |slot| slot.child(hint_slot_badge_element(1))),
+            )
             .into_any_element()
     }
 

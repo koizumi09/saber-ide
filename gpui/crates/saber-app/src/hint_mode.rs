@@ -398,84 +398,60 @@ impl SaberApp {
     }
 
     fn hint_entries_explorer(&self) -> Vec<HintEntry> {
-        let Some(project) = self.project.as_ref() else {
+        if self.project.is_none() {
             return Vec::new();
-        };
-        let mut visible = Vec::new();
-        let mut hidden = Vec::new();
-        for entry in &project.model.entries {
-            let is_hidden = project
-                .collapsed
-                .iter()
-                .any(|dir| entry.relative_path.starts_with(&format!("{dir}/")));
-            let item = explorer_hint_entry(entry);
-            if is_hidden {
-                hidden.push(item);
-            } else {
-                visible.push(item);
-            }
         }
-        visible.extend(hidden);
-        visible.push(HintEntry::action(
-            "sidebar-new-graph",
-            "New graph",
-            None,
-            HintAction::ExplorerNewGraph,
-        ));
-        visible.push(HintEntry::action(
-            "sidebar-new-script",
-            "New script node",
-            None,
-            HintAction::ExplorerNewScript,
-        ));
-        visible
+        vec![
+            HintEntry::action(
+                "sidebar-new-graph",
+                "New graph",
+                None,
+                HintAction::ExplorerNewGraph,
+            ),
+            HintEntry::action(
+                "sidebar-new-script",
+                "New script node",
+                None,
+                HintAction::ExplorerNewScript,
+            ),
+        ]
     }
 
     fn hint_entries_nodes(&self) -> Vec<HintEntry> {
-        let Some(project) = self.project.as_ref() else {
-            return Vec::new();
-        };
-        custom_nodes_for_panel(&project.model.nodes, "")
-            .iter()
-            .map(node_hint_entry)
-            .collect()
+        // Nodes rows only get hint slots while the section filter is actively filtering.
+        Vec::new()
     }
 
     fn hint_entries_variables(&self) -> Vec<HintEntry> {
         let Some(graph) = self.active_graph() else {
             return Vec::new();
         };
-        let mut entries = Vec::new();
-        for signal in &graph.signals {
-            entries.push(signal_hint_entry(signal));
+        let mut entries = vec![
+            HintEntry::action(
+                "add-signal",
+                "New signal",
+                None,
+                HintAction::VariableAdd("signal"),
+            ),
+            HintEntry::action(
+                "add-general-variable",
+                "New general variable",
+                None,
+                HintAction::VariableAdd("general"),
+            ),
+        ];
+        for language in graph_languages_in_graph(&graph.graph) {
+            let (key, label, kind) = match language {
+                "rust" => ("add-rust-variable", "New Rust variable", "rust"),
+                _ => ("add-python-variable", "New Python variable", "python"),
+            };
+            entries.push(HintEntry::action(
+                key,
+                label,
+                None,
+                HintAction::VariableAdd(kind),
+            ));
         }
-        for variable in &graph.variables {
-            entries.push(variable_hint_entry(variable));
-        }
-        entries.push(HintEntry::action(
-            "add-signal",
-            "New signal",
-            None,
-            HintAction::VariableAdd("signal"),
-        ));
-        entries.push(HintEntry::action(
-            "add-general-variable",
-            "New general variable",
-            None,
-            HintAction::VariableAdd("general"),
-        ));
-        entries.push(HintEntry::action(
-            "add-python-variable",
-            "New Python variable",
-            None,
-            HintAction::VariableAdd("python"),
-        ));
-        entries.push(HintEntry::action(
-            "add-rust-variable",
-            "New Rust variable",
-            None,
-            HintAction::VariableAdd("rust"),
-        ));
         entries
     }
 
@@ -1278,6 +1254,39 @@ impl SaberApp {
     pub(crate) fn hint_badge(&self, key: &str) -> Option<AnyElement> {
         let number = self.active_hint_number(key)?;
         Some(hint_ui::hint_badge_element(number))
+    }
+
+    pub(crate) fn hint_badge_contrast(&self, key: &str) -> Option<AnyElement> {
+        let number = self.active_hint_number(key)?;
+        Some(hint_ui::hint_badge_contrast_element(number))
+    }
+
+    pub(crate) fn hint_badge_slot(&self, key: &str) -> Option<AnyElement> {
+        let number = self.active_hint_number(key)?;
+        Some(hint_ui::hint_slot_badge_element(number))
+    }
+
+    pub(crate) fn section_filter_is_filtering(&self, surface: HintSurface) -> bool {
+        self.named_section_filter(surface)
+            .is_some_and(|filter| !filter.query.value.trim().is_empty())
+    }
+
+    pub(crate) fn section_filter_gutter_badge(
+        &self,
+        surface: HintSurface,
+        key: &str,
+    ) -> Option<AnyElement> {
+        let filter = self.named_section_filter(surface)?;
+        let query = filter.query.value.trim();
+        if query.is_empty() {
+            return None;
+        }
+        let index = self
+            .filtered_section_entries(surface, query)
+            .into_iter()
+            .take(8)
+            .position(|entry| entry.key == key)?;
+        Some(hint_ui::hint_slot_badge_element(index as u8 + 2))
     }
 
     pub(crate) fn arm_hint_surface(&mut self, surface: HintSurface, cx: &mut Context<Self>) {

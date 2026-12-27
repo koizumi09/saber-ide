@@ -385,7 +385,11 @@ impl SaberApp {
         } else {
             rgb(TEXT)
         };
-        let badge = self.hint_badge(id);
+        let badge = if primary {
+            self.hint_badge_contrast(id)
+        } else {
+            self.hint_badge(id)
+        };
         let button = div()
             .id(id)
             .px_3()
