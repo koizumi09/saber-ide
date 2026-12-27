@@ -238,6 +238,7 @@ impl SaberApp {
                     state.focus = target.clone();
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }))
             .into_any_element()
     }
@@ -305,6 +306,7 @@ impl SaberApp {
                     state.focus = NewNodeFocus::Prompt;
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }))
             .into_any_element()
     }
@@ -383,6 +385,7 @@ impl SaberApp {
         } else {
             rgb(TEXT)
         };
+        let badge = self.hint_badge(id);
         let button = div()
             .id(id)
             .px_3()
@@ -391,7 +394,8 @@ impl SaberApp {
             .child(chamfer_surface(Some(fill), border, 5.0))
             .text_size(px(12.0))
             .text_color(text_color)
-            .child(label);
+            .child(label)
+            .when_some(badge, |button, badge| button.child(badge));
         if enabled {
             button.cursor_pointer().on_click(cx.listener(
                 move |app, _: &gpui::ClickEvent, window, cx| {
@@ -419,6 +423,7 @@ impl SaberApp {
                     state.focus = target;
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }))
             .into_any_element()
     }
@@ -924,7 +929,7 @@ impl SaberApp {
         );
         let scroll = div()
             .id("edit-contract-modal-scroll")
-            .max_h(px(560.0))
+            .max_h(px(390.0))
             .overflow_y_scroll()
             .pr_1()
             .child(body);
@@ -959,6 +964,7 @@ impl SaberApp {
                     state.focus = target;
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }))
             .into_any_element()
     }
@@ -1407,7 +1413,7 @@ impl SaberApp {
         );
         let scroll = div()
             .id("use-graph-node-modal-scroll")
-            .max_h(px(560.0))
+            .max_h(px(390.0))
             .overflow_y_scroll()
             .pr_1()
             .child(body);
@@ -1459,6 +1465,7 @@ impl SaberApp {
                 state.type_picker_open = false;
                 cx.notify();
             }
+            app.begin_modal_field_editing();
         }));
 
         let mut body = div()
@@ -1620,6 +1627,7 @@ impl SaberApp {
                     state.type_picker_open = false;
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }));
             body = body.child(
                 div()
@@ -1659,6 +1667,7 @@ impl SaberApp {
                 state.type_picker_open = false;
                 cx.notify();
             }
+            app.begin_modal_field_editing();
         }));
         body = body
             .child(
@@ -1779,6 +1788,7 @@ impl SaberApp {
                 state.focus = SignalField::Name;
                 cx.notify();
             }
+            app.begin_modal_field_editing();
         }));
         let mut body = div()
             .flex()
@@ -1883,6 +1893,7 @@ impl SaberApp {
                     state.focus = SignalField::OutputName(index);
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }));
             let type_field = input_box(
                 format!("signal-output-type-{index}"),
@@ -1896,6 +1907,7 @@ impl SaberApp {
                     state.focus = SignalField::OutputType(index);
                     cx.notify();
                 }
+                app.begin_modal_field_editing();
             }));
             output_rows.push(
                 div()
@@ -2420,7 +2432,7 @@ impl SaberApp {
                         .child(quick_buttons),
                 )
             })
-            .child(render_modal_field("Project folder name", name, name_active))
+            .child(self.render_modal_field_hinted("Project folder name", name, name_active))
             .child(Self::render_modal_path_preview("New project path", preview))
             .when_some(error.map(str::to_string), |column, error| {
                 column.child(
@@ -2487,8 +2499,8 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("New Graph"),
             )
-            .child(render_modal_field("Graph name", name, focus == 0))
-            .child(render_modal_field("File name", file_name, focus == 1))
+            .child(self.render_modal_field_hinted("Graph name", name, focus == 0))
+            .child(self.render_modal_field_hinted("File name", file_name, focus == 1))
             .child(self.render_modal_browse_field(
                 "Directory (relative to root)",
                 directory,
@@ -2550,7 +2562,7 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child("New Text File"),
             )
-            .child(render_modal_field("File name", file_name, focus == 0))
+            .child(self.render_modal_field_hinted("File name", file_name, focus == 0))
             .child(self.render_modal_browse_field(
                 "Directory (relative to root)",
                 directory,
@@ -3685,7 +3697,7 @@ impl SaberApp {
 
                 let scroll = div()
                     .id("new-node-modal-scroll")
-                    .max_h(px(560.0))
+                    .max_h(px(390.0))
                     .overflow_y_scroll()
                     .pr_1()
                     .child(body);
@@ -3724,7 +3736,7 @@ impl SaberApp {
                         .text_color(rgb(MUTED))
                         .child(path.clone()),
                 )
-                .child(render_modal_field("New file name", name, true))
+                .child(self.render_modal_field_hinted("New file name", name, true))
                 .when_some(error.clone(), |column, error| {
                     column.child(
                         div()
@@ -4215,6 +4227,7 @@ impl SaberApp {
                                 *focus = focus_target;
                                 cx.notify();
                             }
+                            app.begin_modal_field_editing();
                         },
                     ))
                 };
@@ -4570,7 +4583,14 @@ impl SaberApp {
                         8.0,
                     ))
                     .shadow_lg()
-                    .child(card),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .child(self.render_modal_hint_bar(cx))
+                            .child(card),
+                    ),
             )
             .into_any_element()
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::hint_mode::HintMode;
 use crate::icons::icon_svg;
 use crate::shell_ui::{custom_nodes_for_panel, file_icon_name, graph_languages_in_graph};
 use gpui::{Modifiers, MouseButton, TestAppContext};
@@ -4646,4 +4647,197 @@ async fn new_graph_and_text_modals_select_project_directories_and_validate_brows
 
     let _ = std::fs::remove_dir_all(&temp_root);
     let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[gpui::test]
+async fn section_hint_palette_filters_explorer_and_actions_are_sticky(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("hint-explorer");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("alt-s");
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.section_palette.is_some(),
+            "Alt+S opens the section palette"
+        );
+    });
+    cx.simulate_input("explor");
+    app.read_with(cx, |app, _| {
+        let palette = app.section_palette.as_ref().expect("palette open");
+        assert_eq!(palette.query.value, "explor");
+        let sections = app.palette_sections(&palette.query.value);
+        assert_eq!(sections, vec![HintSurface::Explorer]);
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert!(app.section_palette.is_none());
+        let session = app.hint_session.as_ref().expect("hint session armed");
+        assert_eq!(session.surface, HintSurface::Explorer);
+        assert_eq!(session.mode, HintMode::Armed);
+        assert!(app.hint_surface_active(HintSurface::Explorer));
+        assert_eq!(app.active_hint_number("file-branch.excalidraw"), Some(3));
+    });
+
+    // Slot 1 focuses the section filter; Esc returns to armed hints while
+    // keeping the filtered result list.
+    cx.simulate_keystrokes("1");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().mode,
+            HintMode::EditingFilter
+        );
+    });
+    cx.simulate_input("branch");
+    app.read_with(cx, |app, _| {
+        let session = app.hint_session.as_ref().unwrap();
+        let display = app.hint_display_entries(session);
+        assert!(!display.is_empty());
+        assert!(
+            display
+                .iter()
+                .any(|entry| entry.number == 2 && entry.label.to_lowercase().contains("branch"))
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        let session = app.hint_session.as_ref().unwrap();
+        assert_eq!(session.mode, HintMode::Armed);
+        assert_eq!(session.filter_text(), "branch");
+        assert!(app.hint_surface_active(HintSurface::Explorer));
+    });
+    cx.simulate_keystrokes("2");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("branch.excalidraw")
+        );
+        // Hint mode stays sticky on the section after an action.
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().surface,
+            HintSurface::Explorer
+        );
+        assert_eq!(app.hint_session.as_ref().unwrap().mode, HintMode::Armed);
+    });
+    // Esc leaves section hint mode entirely.
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.hint_session.is_none());
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn modal_hints_are_armed_by_default_with_filter_editing_and_tab_groups(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("hint-modal");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let session = app.hint_session.as_ref().expect("modal hints armed");
+        assert_eq!(session.surface, HintSurface::Modal);
+        assert_eq!(session.mode, HintMode::Armed);
+    });
+
+    // Slot 2 is the Graph name field: selecting it switches to field editing so
+    // digits type normally, and Esc steps back to armed hints without closing.
+    cx.simulate_keystrokes("2");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().mode,
+            HintMode::EditingField
+        );
+        matches!(app.modal, Some(Modal::NewGraph { focus: 0, .. }));
+    });
+    cx.simulate_input("job2");
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewGraph { name, .. }) => assert_eq!(name.value, "job2"),
+        _ => panic!("expected NewGraph modal"),
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.modal, Some(Modal::NewGraph { .. })));
+        assert_eq!(app.hint_session.as_ref().unwrap().mode, HintMode::Armed);
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(app.hint_session.is_none());
+    });
+
+    // Reopen and exercise filter (slot 1) + filtered actions.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
+    });
+    cx.simulate_keystrokes("1");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.hint_session.as_ref().unwrap().mode,
+            HintMode::EditingFilter
+        );
+    });
+    cx.simulate_input("graph name");
+    app.read_with(cx, |app, _| {
+        let session = app.hint_session.as_ref().unwrap();
+        let display = app.hint_display_entries(session);
+        assert_eq!(display.len(), 1);
+        assert_eq!(display[0].number, 2);
+        assert_eq!(display[0].label, "Graph name");
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    // Clear filter state and close modal.
+    cx.simulate_keystrokes("escape");
+
+    // Group + Tab cycling: "Project folders" is slot 8 on NewGraph.
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
+    });
+    cx.simulate_keystrokes("8");
+    app.read_with(cx, |app, _| {
+        let session = app.hint_session.as_ref().unwrap();
+        assert_eq!(session.active_group.as_deref(), Some("group:dirs"));
+        assert_eq!(session.group_cursor, 0);
+    });
+    cx.simulate_keystrokes("tab");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.hint_session.as_ref().unwrap().group_cursor, 1);
+    });
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewGraph { directory, .. }) => assert_eq!(directory.value, "scripts"),
+        _ => panic!("expected NewGraph modal"),
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| assert!(app.modal.is_none()));
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn clicking_a_section_auto_arms_hints(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("hint-mouse");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    cx.run_until_parked();
+    let target = point(px(720.0), px(58.0));
+    cx.simulate_mouse_move(target, None, Modifiers::default());
+    cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    app.read_with(cx, |app, _| {
+        let session = app.hint_session.as_ref().expect("mouse focus arms hints");
+        assert_eq!(session.surface, HintSurface::Tabs);
+        assert_eq!(session.mode, HintMode::Armed);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
 }

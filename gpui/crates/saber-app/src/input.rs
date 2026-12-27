@@ -341,6 +341,11 @@ impl SaberApp {
         let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
         let alt = keystroke.modifiers.alt;
 
+        if self.handle_hint_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+
         if self.modal.is_some() {
             self.node_panel_search_focused = false;
             if matches!(self.modal, Some(Modal::Settings)) && self.font_picker.is_some() {

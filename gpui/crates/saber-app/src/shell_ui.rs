@@ -309,6 +309,7 @@ impl SaberApp {
             );
 
         let mut bar = div()
+            .relative()
             .h(px(42.0))
             .flex_none()
             .flex()
@@ -318,6 +319,12 @@ impl SaberApp {
             .bg(rgb(PANEL))
             .border_b_1()
             .border_color(rgb(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::TopBar, cx);
+                }),
+            )
             .child(
                 div()
                     .text_size(px(14.0))
@@ -366,6 +373,9 @@ impl SaberApp {
         bar.child(execution_group)
             .child(self.top_divider())
             .child(app_group)
+            .when(self.hint_surface_active(HintSurface::TopBar), |bar| {
+                bar.child(crate::hint_ui::section_highlight_frame())
+            })
             .into_any_element()
     }
 
@@ -391,25 +401,29 @@ impl SaberApp {
     {
         let id = format!("top-{label}");
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let badge = self.hint_badge(&id);
+        let hover_id = id.clone();
         let fill = if hovered || active {
             Some(rgb(if hovered { 0x263046 } else { PANEL_ALT }))
         } else {
             None
         };
         div()
-            .id(id.clone())
+            .id(id)
             .px_2()
             .py_1()
             .relative()
             .child(chamfer_surface(fill, None, 4.0))
-            .on_hover(hover_listener(cx, id))
+            .on_hover(hover_listener(cx, hover_id))
             .cursor_pointer()
             .text_size(px(11.0))
             .text_color(rgb(TEXT))
             .child(label)
+            .when_some(badge, |el, badge| el.child(badge))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::TopBar, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -432,6 +446,7 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id);
+        let badge = self.hint_badge(id);
         div()
             .id(id)
             .flex()
@@ -452,6 +467,7 @@ impl SaberApp {
             .text_color(rgb(TEXT))
             .child(material_icon(icon, 13.0, rgb(TEXT)))
             .when_some(label, |button, label| button.child(label))
+            .when_some(badge, |button, badge| button.child(badge))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 this.terminal.focused = false;
                 f(this, window, cx);
@@ -465,6 +481,7 @@ impl SaberApp {
     {
         let id = "action-Run";
         let hovered = self.hovered_control.as_deref() == Some(id);
+        let badge = self.hint_badge(id);
         div()
             .id(id)
             .flex()
@@ -486,6 +503,7 @@ impl SaberApp {
             .text_color(rgb(0x0c0f15))
             .child(material_icon("play_arrow", 13.0, rgb(0x0c0f15)))
             .child("Run")
+            .when_some(badge, |button, badge| button.child(badge))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 this.terminal.focused = false;
                 f(this, window, cx);
@@ -787,8 +805,11 @@ impl SaberApp {
             variable.data_type.clone()
         };
         let general = variable.language.is_none();
+        let row_id = format!("graph-variable-{}", variable.name);
+        let badge = self.hint_badge(&row_id);
         div()
-            .id(format!("graph-variable-{}", variable.name))
+            .id(row_id)
+            .relative()
             .flex()
             .items_center()
             .gap_2()
@@ -830,6 +851,7 @@ impl SaberApp {
                     .text_color(rgb(0xa6b0c4))
                     .child(type_label),
             )
+            .when_some(badge, |row, badge| row.child(badge))
             .into_any_element()
     }
 
@@ -884,8 +906,11 @@ impl SaberApp {
             meta.push_str(" · pass");
         }
         let signal_id = signal.id.clone();
+        let row_id = format!("graph-signal-{}", signal.id);
+        let badge = self.hint_badge(&row_id);
         div()
-            .id(format!("graph-signal-{}", signal.id))
+            .id(row_id)
+            .relative()
             .flex()
             .items_center()
             .gap_2()
@@ -927,6 +952,7 @@ impl SaberApp {
                     .text_color(rgb(0xa6b0c4))
                     .child(meta),
             )
+            .when_some(badge, |row, badge| row.child(badge))
             .into_any_element()
     }
 
@@ -961,6 +987,7 @@ impl SaberApp {
         let collapsed = self.variables_panel_collapsed;
         let mut panel = div()
             .id("sidebar-graph-variables")
+            .relative()
             .flex_none()
             .max_h(px(240.0))
             .overflow_y_scroll()
@@ -972,6 +999,15 @@ impl SaberApp {
             .flex()
             .flex_col()
             .gap_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::Variables, cx);
+                }),
+            )
+            .when(self.hint_surface_active(HintSurface::Variables), |panel| {
+                panel.child(crate::hint_ui::section_highlight_frame())
+            })
             .child(
                 div()
                     .id("sidebar-graph-variables-toggle")
@@ -1023,7 +1059,18 @@ impl SaberApp {
                 )
                 .into_any_element();
         };
-        let variables = graph.variables.clone();
+        let variables_hint = self.hint_filter_text(HintSurface::Variables);
+        let matches_hint = |text: &str| {
+            variables_hint
+                .as_deref()
+                .is_none_or(|query| text.to_lowercase().contains(query))
+        };
+        let variables: Vec<_> = graph
+            .variables
+            .iter()
+            .filter(|variable| matches_hint(&variable.name))
+            .cloned()
+            .collect();
         let graph_path = graph.path.clone();
         let variable_issue_count = graph
             .base_diagnostics
@@ -1035,8 +1082,20 @@ impl SaberApp {
             .iter()
             .filter(|diagnostic| diagnostic.message.starts_with("flow.signals:"))
             .count();
-        let signals = graph.signals.clone();
-        let languages = graph_languages_in_graph(&graph.graph);
+        let signals: Vec<_> = graph
+            .signals
+            .iter()
+            .filter(|signal| matches_hint(&signal.name))
+            .cloned()
+            .collect();
+        let languages: Vec<&'static str> = if variables_hint.is_some() {
+            graph_languages_in_graph(&graph.graph)
+                .into_iter()
+                .filter(|language| matches_hint(language))
+                .collect()
+        } else {
+            graph_languages_in_graph(&graph.graph)
+        };
         if variable_issue_count > 0 {
             panel = panel.child(
                 div()
@@ -1215,8 +1274,14 @@ impl SaberApp {
             return div().into_any_element();
         };
         let collapsed = self.nodes_panel_collapsed;
-        let definitions =
-            custom_nodes_for_panel(&project.model.nodes, &self.node_panel_query.value);
+        let hint_filter = self.hint_filter_text(HintSurface::Nodes);
+        let definitions = custom_nodes_for_panel(
+            &project.model.nodes,
+            hint_filter
+                .as_deref()
+                .unwrap_or(&self.node_panel_query.value),
+        );
+        let nodes_hint_active = self.hint_surface_active(HintSurface::Nodes);
         let total_custom = project
             .model
             .nodes
@@ -1230,10 +1295,16 @@ impl SaberApp {
             self.node_panel_search_focused,
             "Search custom nodes…",
         )
-        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-            app.node_panel_search_focused = true;
-            cx.notify();
-        }));
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                app.node_panel_search_focused = true;
+                app.hint_session = None;
+                app.section_palette = None;
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        );
         let mut rows: Vec<AnyElement> = Vec::new();
         for definition in definitions {
             let is_graph = definition.kind == saber_core::model::NodeKind::Graph;
@@ -1263,9 +1334,12 @@ impl SaberApp {
             let has_issues = !definition.issues.is_empty();
             let definition_for_click = definition.clone();
             let definition_for_drag = definition.clone();
+            let row_id = format!("sidebar-node-{}", definition.name);
+            let badge = self.hint_badge(&row_id);
             rows.push(
                 div()
-                    .id(format!("sidebar-node-{}", definition.name))
+                    .id(row_id)
+                    .relative()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1321,6 +1395,7 @@ impl SaberApp {
                             })
                         },
                     )
+                    .when_some(badge, |row, badge| row.child(badge))
                     .into_any_element(),
             );
         }
@@ -1349,6 +1424,7 @@ impl SaberApp {
         };
         let panel = div()
             .id("sidebar-nodes")
+            .relative()
             .flex_none()
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -1357,6 +1433,15 @@ impl SaberApp {
             .flex()
             .flex_col()
             .gap_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::Nodes, cx);
+                }),
+            )
+            .when(self.hint_surface_active(HintSurface::Nodes), |panel| {
+                panel.child(crate::hint_ui::section_highlight_frame())
+            })
             .child(
                 div()
                     .id("sidebar-nodes-toggle")
@@ -1398,15 +1483,17 @@ impl SaberApp {
             return panel.into_any_element();
         }
         panel
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(material_icon("search", 13.0, rgb(MUTED)))
-                    .child(search_field),
-            )
+            .when(!nodes_hint_active, |panel| {
+                panel.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(material_icon("search", 13.0, rgb(MUTED)))
+                        .child(search_field),
+                )
+            })
             .child(results)
             .into_any_element()
     }
@@ -1446,24 +1533,36 @@ impl SaberApp {
         };
         let active_path = self.active_tab().map(|tab| tab.path.clone());
         let abstract_files = self.abstract_file_paths();
+        let explorer_filter = self.hint_filter_text(HintSurface::Explorer);
         let mut combined: Vec<(String, AnyElement)> = Vec::new();
         for entry in &project.model.entries {
-            let hidden = project
-                .collapsed
-                .iter()
-                .any(|dir| entry.relative_path.starts_with(&format!("{dir}/")));
-            if hidden {
-                continue;
+            if let Some(query) = explorer_filter.as_deref() {
+                let matches = entry.relative_path.to_lowercase().contains(query)
+                    || entry.name.to_lowercase().contains(query);
+                if !matches {
+                    continue;
+                }
+            } else {
+                let hidden = project
+                    .collapsed
+                    .iter()
+                    .any(|dir| entry.relative_path.starts_with(&format!("{dir}/")));
+                if hidden {
+                    continue;
+                }
             }
             match entry.kind {
                 FileKind::Dir => {
                     let is_collapsed = project.collapsed.contains(&entry.relative_path);
                     let dir_path = entry.relative_path.clone();
                     let depth = entry.relative_path.matches('/').count();
+                    let dir_id = format!("dir-{}", entry.relative_path);
+                    let badge = self.hint_badge(&dir_id);
                     combined.push((
                         entry.relative_path.clone(),
                         div()
-                            .id(format!("dir-{}", entry.relative_path))
+                            .id(dir_id)
+                            .relative()
                             .flex()
                             .items_center()
                             .gap_1()
@@ -1471,6 +1570,7 @@ impl SaberApp {
                             .pl(px(8.0 + depth as f32 * 12.0))
                             .pr_3()
                             .cursor_pointer()
+                            .when_some(badge, |row, badge| row.child(badge))
                             .hover(|style| style.bg(rgb(0x1d2331)))
                             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                                 if let Some(project) = app.project.as_mut() {
@@ -1532,10 +1632,13 @@ impl SaberApp {
                     let is_abstract_file = abstract_files.contains(&entry.relative_path);
                     let menu_open = self.sidebar_file_menu.as_deref() == Some(path.as_str());
                     let actions_open = menu_open;
+                    let file_id = format!("file-{}", entry.relative_path);
+                    let badge = self.hint_badge(&file_id);
                     combined.push((
                         entry.relative_path.clone(),
                         div()
-                            .id(format!("file-{}", entry.relative_path))
+                            .id(file_id)
+                            .relative()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1641,6 +1744,7 @@ impl SaberApp {
                                         },
                                     ))
                             })
+                            .when_some(badge, |row, badge| row.child(badge))
                             .into_any_element(),
                     ));
                     if actions_open {
@@ -1689,18 +1793,26 @@ impl SaberApp {
                 }
             }
         }
-        div()
-            .w(px(250.0))
-            .h_full()
-            .flex_none()
+        let explorer_panel = div()
+            .id("sidebar-explorer")
+            .relative()
             .flex()
             .flex_col()
-            .bg(rgb(PANEL))
-            .border_r_1()
-            .border_color(rgb(BORDER))
+            .flex_1()
+            .min_h(px(0.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::Explorer, cx);
+                }),
+            )
+            .when(self.hint_surface_active(HintSurface::Explorer), |panel| {
+                panel.child(crate::hint_ui::section_highlight_frame())
+            })
             .child(
                 div()
                     .h(px(34.0))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1736,6 +1848,7 @@ impl SaberApp {
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1767,7 +1880,17 @@ impl SaberApp {
                     .flex()
                     .flex_col()
                     .children(combined.into_iter().map(|(_, row)| row)),
-            )
+            );
+        div()
+            .w(px(250.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(explorer_panel)
             .child(self.render_nodes_panel(cx))
             .child(self.render_graph_variables_panel(cx))
             .into_any_element()
@@ -1820,11 +1943,14 @@ impl SaberApp {
                         .child("●"),
                 );
             }
+            let tab_id = format!("tab-{index}");
+            let badge = self.hint_badge(&tab_id);
             tabs.push(
                 div()
-                    .id(format!("tab-{index}"))
+                    .id(tab_id)
                     .relative()
                     .h_full()
+                    .when_some(badge, |tab, badge| tab.child(badge))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1867,6 +1993,7 @@ impl SaberApp {
             );
         }
         div()
+            .relative()
             .h(px(32.0))
             .flex_none()
             .flex()
@@ -1874,6 +2001,15 @@ impl SaberApp {
             .bg(rgb(BG))
             .border_b_1()
             .border_color(rgb(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::Tabs, cx);
+                }),
+            )
+            .when(self.hint_surface_active(HintSurface::Tabs), |bar| {
+                bar.child(crate::hint_ui::section_highlight_frame())
+            })
             .children(tabs)
             .into_any_element()
     }

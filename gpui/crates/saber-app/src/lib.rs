@@ -2,8 +2,8 @@
 
 mod abstract_modal;
 pub(crate) use abstract_modal::{
-    AbstractEditState, AbstractEditorContext, AbstractInspectorEdit, ConfirmAbstractState,
-    LanguageSwitchState,
+    AbstractEditState, AbstractEditorContext, AbstractField, AbstractInspectorEdit,
+    ConfirmAbstractState, LanguageSwitchState,
 };
 mod canvas_input;
 mod canvas_ui;
@@ -26,6 +26,9 @@ mod edit_actions;
 mod fonts;
 mod graph_actions;
 mod graph_node_modal;
+mod hint_modal;
+mod hint_mode;
+mod hint_ui;
 pub(crate) use graph_node_modal::{UseGraphNodeFocus, UseGraphNodeState};
 mod icons;
 mod input;
@@ -152,6 +155,7 @@ use fonts::{
     FontChoice, FontTarget, code_font_family, font_choices, set_active as set_active_fonts,
     ui_font_family,
 };
+pub(crate) use hint_mode::HintSurface;
 use theme::{
     THEME_OPTIONS, ThemeMode, normalize_theme_id, normalize_theme_mode, pin_connected_color,
     pin_disconnected_color, raw_rgb, rgb, rgba, set_active as set_active_theme,
@@ -702,6 +706,8 @@ pub struct SaberApp {
     sidebar_drag_world: Option<Vec2>,
     variables_panel_collapsed: bool,
     nodes_panel_collapsed: bool,
+    hint_session: Option<hint_mode::HintSession>,
+    section_palette: Option<hint_mode::SectionPalette>,
 }
 
 fn fixture_root() -> String {
@@ -1591,6 +1597,8 @@ impl SaberApp {
             sidebar_drag_world: None,
             variables_panel_collapsed: false,
             nodes_panel_collapsed: false,
+            hint_session: None,
+            section_palette: None,
         }
     }
 
@@ -1855,6 +1863,7 @@ impl Render for SaberApp {
         );
         self.ensure_selected_docstring(cx);
         self.sync_inspector_abstract_edit();
+        self.ensure_modal_hint_session();
         let active_graph_for_panel = self.active_graph().map(|graph| {
             (
                 graph.path.clone(),
@@ -1887,9 +1896,25 @@ impl Render for SaberApp {
             .diagnostics_open
             .then(|| {
                 self.active_graph()
-                    .map(|graph| self.render_diagnostics_panel(graph))
+                    .map(|graph| self.render_diagnostics_panel(graph, cx))
             })
-            .flatten();
+            .flatten()
+            .map(|panel| {
+                div()
+                    .relative()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                            app.arm_hint_surface(HintSurface::Diagnostics, cx);
+                        }),
+                    )
+                    .when(
+                        self.hint_surface_active(HintSurface::Diagnostics),
+                        |container| container.child(hint_ui::section_highlight_frame()),
+                    )
+                    .child(panel)
+                    .into_any_element()
+            });
 
         let workspace = div()
             .flex_1()
@@ -1907,10 +1932,44 @@ impl Render for SaberApp {
                     .flex()
                     .flex_col()
                     .child(self.render_tabs(cx))
-                    .child(main_content)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                                    let had_section_hints = app
+                                        .hint_session
+                                        .as_ref()
+                                        .is_some_and(|session| !session.surface.is_modal());
+                                    if had_section_hints {
+                                        app.hint_session = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                                    let had_section_hints = app
+                                        .hint_session
+                                        .as_ref()
+                                        .is_some_and(|session| !session.surface.is_modal());
+                                    if had_section_hints {
+                                        app.hint_session = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(main_content),
+                    )
                     .when_some(diagnostics_panel, |column, panel| column.child(panel))
                     .child(
                         div()
+                            .relative()
                             .h(px(24.0))
                             .flex_none()
                             .flex()
@@ -1922,12 +1981,26 @@ impl Render for SaberApp {
                             .border_color(rgb(BORDER))
                             .text_size(px(10.0))
                             .text_color(rgb(MUTED))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                                    app.arm_hint_surface(HintSurface::StatusBar, cx);
+                                }),
+                            )
+                            .when(self.hint_surface_active(HintSurface::StatusBar), |bar| {
+                                bar.child(hint_ui::section_highlight_frame())
+                            })
                             .child(self.status.clone())
                             .child(
                                 div()
                                     .id("diagnostics-toggle")
+                                    .relative()
                                     .cursor_pointer()
                                     .hover(|style| style.text_color(rgb(TEXT)))
+                                    .when_some(
+                                        self.hint_badge("diagnostics-toggle"),
+                                        |el, badge| el.child(badge),
+                                    )
                                     .on_click(cx.listener(
                                         |app, _: &gpui::ClickEvent, _window, cx| {
                                             app.diagnostics_open = !app.diagnostics_open;
@@ -2006,6 +2079,7 @@ impl Render for SaberApp {
             .child(self.render_sidebar_context_menu(cx))
             .when(self.menu_open, |root| root.child(self.render_file_menu(cx)))
             .child(self.render_modal(cx))
+            .child(self.render_section_hint_overlay(cx))
             .into_any_element()
     }
 }

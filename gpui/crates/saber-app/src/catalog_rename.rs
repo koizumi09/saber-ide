@@ -553,7 +553,7 @@ impl SaberApp {
                 ))
                 .into_any_element(),
         );
-        rows.push(render_modal_field("New node name", &state.new_name, true));
+        rows.push(self.render_modal_field_hinted("New node name", &state.new_name, true));
 
         let mut changes = div()
             .flex()

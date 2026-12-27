@@ -34,6 +34,13 @@ pub const KEYBINDING_ACTIONS: &[KeybindingActionDefinition] = &[
         default_binding: "g",
     },
     KeybindingActionDefinition {
+        id: "hintSections",
+        label: "Jump to section hints",
+        group: "Navigation",
+        scope: KeybindingScope::Global,
+        default_binding: "Alt+s",
+    },
+    KeybindingActionDefinition {
         id: "insertNode",
         label: "Insert node at cursor",
         group: "Canvas",

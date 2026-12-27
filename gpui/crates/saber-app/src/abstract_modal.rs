@@ -548,6 +548,9 @@ impl SaberApp {
                 if context == AbstractEditorContext::Inspector {
                     app.inspector_contract_focused = true;
                 }
+                if context == AbstractEditorContext::Modal {
+                    app.begin_modal_field_editing();
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -1409,7 +1412,7 @@ impl SaberApp {
         let body = self.render_abstract_contract_form(state, AbstractEditorContext::Modal, cx);
         let scroll = div()
             .id("abstract-modal-scroll")
-            .max_h(px(560.0))
+            .max_h(px(390.0))
             .overflow_y_scroll()
             .pr_1()
             .child(body);

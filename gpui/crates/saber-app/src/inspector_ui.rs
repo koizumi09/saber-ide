@@ -10,6 +10,7 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
+        let badge = self.hint_badge(&format!("primary-{label}"));
         div()
             .id(format!("primary-{label}"))
             .px_3()
@@ -20,6 +21,7 @@ impl SaberApp {
             .text_size(px(12.0))
             .text_color(rgb(0x0c0f15))
             .child(label)
+            .when_some(badge, |el, badge| el.child(badge))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))
@@ -38,8 +40,10 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let badge = self.hint_badge(&id);
+        let hover_id = id.clone();
         div()
-            .id(id.clone())
+            .id(id)
             .px_3()
             .py_1()
             .relative()
@@ -48,12 +52,13 @@ impl SaberApp {
                 Some((if hovered { 2.0 } else { 1.0 }, rgb(0x0c0f15))),
                 5.0,
             ))
-            .on_hover(hover_listener(cx, id))
+            .on_hover(hover_listener(cx, hover_id))
             .cursor_pointer()
             .text_size(px(12.0))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgb(0x0c0f15))
             .child(label)
+            .when_some(badge, |el, badge| el.child(badge))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))
@@ -69,6 +74,7 @@ impl SaberApp {
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
+        let badge = self.hint_badge(&format!("action-{label}"));
         div()
             .id(format!("action-{label}"))
             .px_3()
@@ -83,6 +89,7 @@ impl SaberApp {
             .text_size(px(12.0))
             .text_color(rgb(TEXT))
             .child(label)
+            .when_some(badge, |el, badge| el.child(badge))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))
@@ -101,6 +108,8 @@ impl SaberApp {
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let hovered = self.hovered_control.as_deref() == Some(id.as_str());
+        let badge = self.hint_badge(&id);
+        let hover_id = id.clone();
         let fill = if hovered {
             rgb(0x263046)
         } else if active {
@@ -110,16 +119,17 @@ impl SaberApp {
         };
         let border_color = if active { rgb(ACCENT) } else { rgb(BORDER) };
         div()
-            .id(id.clone())
+            .id(id)
             .px_2()
             .py_0p5()
             .relative()
             .child(chamfer_surface(Some(fill), Some((1.0, border_color)), 4.0))
-            .on_hover(hover_listener(cx, id))
+            .on_hover(hover_listener(cx, hover_id))
             .cursor_pointer()
             .text_size(px(10.0))
             .text_color(if active { rgb(TEXT) } else { rgb(0xb9c1d0) })
             .child(label)
+            .when_some(badge, |el, badge| el.child(badge))
             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 f(this, window, cx);
             }))
@@ -142,14 +152,18 @@ impl SaberApp {
             0x3a4356
         };
         let node_id_for_toggle = node_id.to_string();
+        let badge = self.hint_badge(&id);
+        let hover_id = id.clone();
         div()
-            .id(id.clone())
+            .id(id)
+            .relative()
             .flex()
             .flex_col()
             .items_start()
             .gap_1()
             .cursor_pointer()
-            .on_hover(hover_listener(cx, id))
+            .on_hover(hover_listener(cx, hover_id))
+            .when_some(badge, |el, badge| el.child(badge))
             .tooltip(tooltip_builder(
                 "Abstract nodes use their declared contract and output mocks in place of an implementation. Toggle off to make the node concrete.",
             ))
@@ -2132,6 +2146,7 @@ impl SaberApp {
         };
 
         div()
+            .relative()
             .w(px(250.0))
             .h_full()
             .flex_none()
@@ -2140,6 +2155,15 @@ impl SaberApp {
             .bg(rgb(PANEL))
             .border_l_1()
             .border_color(rgb(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::Inspector, cx);
+                }),
+            )
+            .when(self.hint_surface_active(HintSurface::Inspector), |panel| {
+                panel.child(crate::hint_ui::section_highlight_frame())
+            })
             .child(
                 div()
                     .h(px(34.0))
@@ -2165,12 +2189,17 @@ impl SaberApp {
             .into_any_element()
     }
 
-    pub(crate) fn render_diagnostics_panel(&self, graph: &GraphState) -> AnyElement {
+    pub(crate) fn render_diagnostics_panel(
+        &self,
+        graph: &GraphState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let rows: Vec<AnyElement> = graph
             .diagnostics
             .iter()
             .take(14)
-            .map(|diagnostic| {
+            .enumerate()
+            .map(|(index, diagnostic)| {
                 let color = match diagnostic.severity {
                     Severity::Error => ERROR,
                     Severity::Warning => WARNING,
@@ -2179,11 +2208,34 @@ impl SaberApp {
                     Severity::Error => "ERROR",
                     Severity::Warning => "WARN",
                 };
+                let element_id = diagnostic.element_id.clone();
+                let badge = self.hint_badge(&format!("diagnostic-{index}"));
                 div()
+                    .id(format!("diagnostic-row-{index}"))
+                    .relative()
+                    .when_some(badge, |row, badge| row.child(badge))
                     .flex()
                     .items_center()
                     .gap_2()
                     .h(px(20.0))
+                    .when(element_id.is_some(), |row| {
+                        row.cursor_pointer().on_click(cx.listener(
+                            move |app, _: &gpui::ClickEvent, _window, cx| {
+                                let Some(element_id) = element_id.clone() else {
+                                    return;
+                                };
+                                if let Some(graph) = app.active_graph_mut()
+                                    && graph.graph.node(&element_id).is_some()
+                                {
+                                    graph.selected_comment = None;
+                                    graph.selected_wire = None;
+                                    graph.select_only_node(&element_id);
+                                    app.status = format!("Selected {element_id}");
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    })
                     .child(
                         div()
                             .w(px(46.0))

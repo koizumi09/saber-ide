@@ -515,6 +515,7 @@ impl SaberApp {
                                 .on_click(cx.listener(
                                     |app, _: &gpui::ClickEvent, _window, cx| {
                                         app.settings_focus = SettingsField::Executable;
+                                        app.begin_modal_field_editing();
                                         cx.notify();
                                     },
                                 )),
@@ -543,6 +544,7 @@ impl SaberApp {
                                 .on_click(cx.listener(
                                     |app, _: &gpui::ClickEvent, _window, cx| {
                                         app.settings_focus = SettingsField::ServerUrl;
+                                        app.begin_modal_field_editing();
                                         cx.notify();
                                     },
                                 )),
@@ -571,6 +573,7 @@ impl SaberApp {
                                 .on_click(cx.listener(
                                     |app, _: &gpui::ClickEvent, _window, cx| {
                                         app.settings_focus = SettingsField::Password;
+                                        app.begin_modal_field_editing();
                                         cx.notify();
                                     },
                                 )),

@@ -2,6 +2,7 @@
 //! and Run-in-terminal integration.
 
 use crate::SaberApp;
+use crate::hint_mode::HintSurface;
 use crate::widgets::{chamfer_surface, hover_listener};
 use gpui::prelude::*;
 use gpui::{
@@ -858,9 +859,12 @@ impl SaberApp {
             let scroll_label = (tab.scroll_offset > 0).then(|| format!("↑{}", tab.scroll_offset));
             let tab_id = format!("terminal-tab-{index}");
             let close_id = format!("terminal-tab-close-{index}");
+            let tab_badge = self.hint_badge(&tab_id);
             tab_elements.push(
                 div()
                     .id(tab_id)
+                    .relative()
+                    .when_some(tab_badge, |tab, badge| tab.child(badge))
                     .h_full()
                     .flex()
                     .items_center()
@@ -978,7 +982,10 @@ impl SaberApp {
                 MouseButton::Left,
                 cx.listener(|app, _: &MouseDownEvent, window, cx| {
                     app.terminal.focused = true;
+                    app.hint_session = None;
+                    app.section_palette = None;
                     window.focus(&app.focus_handle, cx);
+                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
@@ -1078,6 +1085,9 @@ impl SaberApp {
                     .relative()
                     .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
                     .on_hover(hover_listener(cx, "terminal-new-shell"))
+                    .when_some(self.hint_badge("terminal-new-shell"), |el, badge| {
+                        el.child(badge)
+                    })
                     .text_size(px(11.0))
                     .text_color(rgb(TERMINAL_TEXT))
                     .cursor_pointer()
@@ -1095,6 +1105,9 @@ impl SaberApp {
                     .relative()
                     .child(chamfer_surface(hovered.then(|| rgb(0x263046)), None, 3.0))
                     .on_hover(hover_listener(cx, "terminal-hide"))
+                    .when_some(self.hint_badge("terminal-hide"), |el, badge| {
+                        el.child(badge)
+                    })
                     .text_size(px(10.0))
                     .text_color(rgb(if hovered {
                         TERMINAL_TEXT
@@ -1134,12 +1147,22 @@ impl SaberApp {
 
         div()
             .id("terminal-dock")
+            .relative()
             .flex_none()
             .h(px(height))
             .w_full()
             .flex()
             .flex_col()
             .bg(rgb(TERMINAL_BG))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::Terminal, cx);
+                }),
+            )
+            .when(self.hint_surface_active(HintSurface::Terminal), |dock| {
+                dock.child(crate::hint_ui::section_highlight_frame())
+            })
             .child(drag_handle)
             .child(header)
             .child(terminal_body)
