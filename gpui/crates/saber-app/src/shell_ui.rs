@@ -148,6 +148,90 @@ impl SaberApp {
         cx.notify();
     }
 
+    fn render_top_bar_finder(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.section_palette.is_some();
+        let hovered = self.hovered_control.as_deref() == Some("top-bar-finder");
+        let (label, label_color) = if let Some(palette) = self.section_palette.as_ref() {
+            if palette.query.value.is_empty() {
+                ("▌Jump to section…".to_string(), MUTED)
+            } else {
+                let (before, after) =
+                    render_field_parts(&palette.query.value, palette.query.cursor);
+                (format!("{before}▌{after}"), TEXT)
+            }
+        } else {
+            ("Jump to section…".to_string(), MUTED)
+        };
+        let fill = if open {
+            0x1d2331
+        } else if hovered {
+            0x22293a
+        } else {
+            CANVAS
+        };
+        let border = if open { ACCENT } else { BORDER };
+        div()
+            .id("top-bar-finder")
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(px(340.0))
+            .h(px(28.0))
+            .px_2()
+            .cursor_pointer()
+            .child(chamfer_surface(
+                Some(rgb(fill)),
+                Some((1.0, rgb(border))),
+                5.0,
+            ))
+            .on_hover(hover_listener(cx, String::from("top-bar-finder")))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, window, cx| {
+                    window.focus(&app.focus_handle, cx);
+                    if app.section_palette.is_none() {
+                        app.open_section_palette(cx);
+                    } else {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .child(material_icon(
+                "search",
+                13.0,
+                rgb(if open { ACCENT } else { MUTED }),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .font_family(code_font_family())
+                    .text_size(px(11.0))
+                    .text_color(rgb(label_color))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(5.0))
+                    .py_0p5()
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(PANEL_ALT))
+                    .text_size(px(9.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("Alt + S"),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let project_label = self
             .project
@@ -307,23 +391,13 @@ impl SaberApp {
                     ),
             );
 
-        let mut bar = div()
-            .relative()
-            .h(px(42.0))
-            .flex_none()
+        let left_group = div()
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
-                    app.arm_hint_surface(HintSurface::TopBar, cx);
-                }),
-            )
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .child(
                 div()
                     .text_size(px(14.0))
@@ -362,16 +436,45 @@ impl SaberApp {
                         .text_color(rgb(WARNING))
                         .child(format!("{project_issues} catalog issues")),
                 )
-            })
-            .child(div().flex_1());
+            });
+
+        let mut right_group = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .flex_1()
+            .min_w(px(0.0));
         if !file_group.is_empty() {
-            bar = bar
+            right_group = right_group
                 .child(div().flex().items_center().gap_1().children(file_group))
                 .child(self.top_divider());
         }
-        bar.child(execution_group)
+        right_group = right_group
+            .child(execution_group)
             .child(self.top_divider())
-            .child(app_group)
+            .child(app_group);
+
+        div()
+            .relative()
+            .h(px(42.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _: &MouseDownEvent, _window, cx| {
+                    app.arm_hint_surface(HintSurface::TopBar, cx);
+                }),
+            )
+            .child(left_group)
+            .child(self.render_top_bar_finder(cx))
+            .child(right_group)
             .when(self.hint_surface_active(HintSurface::TopBar), |bar| {
                 bar.child(crate::hint_ui::section_highlight_frame())
             })

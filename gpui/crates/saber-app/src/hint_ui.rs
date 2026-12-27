@@ -772,17 +772,6 @@ impl SaberApp {
     ) -> AnyElement {
         let sections = self.palette_sections(&palette.query.value);
         let selected = palette.selected.min(sections.len().saturating_sub(1));
-        let (before, after) = render_field_parts(&palette.query.value, palette.query.cursor);
-        let input = if palette.query.value.is_empty() {
-            "▌Jump to section…".to_string()
-        } else {
-            format!("{before}▌{after}")
-        };
-        let input_color = if palette.query.value.is_empty() {
-            MUTED
-        } else {
-            TEXT
-        };
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, surface) in sections.iter().enumerate() {
             let active = index == selected;
@@ -845,13 +834,13 @@ impl SaberApp {
             .occlude()
             .absolute()
             .left_0()
-            .top_0()
             .right_0()
             .bottom_0()
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(96.0))
+            .top(px(42.0))
+            .pt(px(52.0))
             .bg(rgba(0x05070a55))
             .on_mouse_down(
                 MouseButton::Left,
@@ -883,21 +872,6 @@ impl SaberApp {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((1.0, rgb(ACCENT))),
-                                4.0,
-                            ))
-                            .font_family(code_font_family())
-                            .text_size(px(12.0))
-                            .text_color(rgb(input_color))
-                            .child(input),
-                    )
                     .child(div().flex().flex_col().gap_1().children(rows))
                     .child(
                         div()

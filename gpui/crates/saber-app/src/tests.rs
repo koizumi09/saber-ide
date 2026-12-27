@@ -4845,6 +4845,39 @@ async fn modal_hints_are_armed_by_default_with_filter_editing_and_tab_groups(
 }
 
 #[gpui::test]
+async fn persistent_top_bar_finder_opens_section_palette(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("top-finder");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    cx.run_until_parked();
+
+    app.read_with(cx, |app, _| assert!(app.section_palette.is_none()));
+    let target = point(px(960.0), px(21.0));
+    cx.simulate_mouse_move(target, None, Modifiers::default());
+    cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.section_palette.is_some(),
+            "clicking the top bar finder opens the section palette"
+        );
+    });
+    cx.simulate_input("explor");
+    app.read_with(cx, |app, _| {
+        let palette = app.section_palette.as_ref().unwrap();
+        assert_eq!(palette.query.value, "explor");
+        assert_eq!(
+            app.palette_sections(&palette.query.value),
+            vec![HintSurface::Explorer]
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| assert!(app.section_palette.is_none()));
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
 async fn clicking_a_section_auto_arms_hints(cx: &mut TestAppContext) {
     let temp_root = temp_fixture("hint-mouse");
     let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
