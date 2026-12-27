@@ -7,7 +7,21 @@ pub(crate) use abstract_modal::{
 };
 mod canvas_input;
 mod canvas_ui;
+mod catalog_editor;
+pub(crate) use catalog_editor::{CatalogFocus, CatalogNodeField, CatalogState, CatalogViewMode};
+mod catalog_rename;
+pub(crate) use catalog_rename::RenameCatalogNodeState;
+mod catalog_ui;
 mod commands;
+mod sidecar;
+mod signals_editor;
+#[cfg(test)]
+pub(crate) use signals_editor::SignalsFocus;
+pub(crate) use signals_editor::SignalsState;
+mod tests_editor;
+pub(crate) use tests_editor::TestsState;
+#[cfg(test)]
+pub(crate) use tests_editor::{TestExpectation, TestsFocus};
 mod edit_actions;
 mod fonts;
 mod graph_actions;
@@ -445,6 +459,9 @@ impl TextState {
 enum TabBody {
     Graph(GraphState),
     Text(TextState),
+    Catalog(CatalogState),
+    Signals(SignalsState),
+    Tests(TestsState),
 }
 
 struct OpenTab {
@@ -458,6 +475,9 @@ impl OpenTab {
         match &self.body {
             TabBody::Graph(graph) => graph.any_dirty(),
             TabBody::Text(text) => text.content != text.saved_content,
+            TabBody::Catalog(catalog) => catalog.is_dirty(),
+            TabBody::Signals(signals) => signals.is_dirty(),
+            TabBody::Tests(tests) => tests.is_dirty(),
         }
     }
 }
@@ -583,6 +603,7 @@ enum Modal {
     UseGraphNode(UseGraphNodeState),
     NewVariable(NewVariableState),
     Signal(SignalEditState),
+    RenameCatalogNode(Box<RenameCatalogNodeState>),
     RenameFile {
         path: String,
         name: TextField,
@@ -1736,42 +1757,58 @@ impl SaberApp {
     fn active_graph(&self) -> Option<&GraphState> {
         self.active_tab().and_then(|tab| match &tab.body {
             TabBody::Graph(graph) => Some(graph.active_ref()),
-            TabBody::Text(_) => None,
+            _ => None,
         })
     }
 
     fn active_root_graph(&self) -> Option<&GraphState> {
         self.active_tab().and_then(|tab| match &tab.body {
             TabBody::Graph(graph) => Some(graph),
-            TabBody::Text(_) => None,
+            _ => None,
         })
     }
 
     fn active_root_graph_mut(&mut self) -> Option<&mut GraphState> {
         self.active_tab_mut().and_then(|tab| match &mut tab.body {
             TabBody::Graph(graph) => Some(graph),
-            TabBody::Text(_) => None,
+            _ => None,
         })
     }
 
     fn active_graph_mut(&mut self) -> Option<&mut GraphState> {
         self.active_tab_mut().and_then(|tab| match &mut tab.body {
             TabBody::Graph(graph) => Some(graph.active_mut()),
-            TabBody::Text(_) => None,
+            _ => None,
         })
     }
 
     fn active_text(&self) -> Option<&TextState> {
         self.active_tab().and_then(|tab| match &tab.body {
             TabBody::Text(text) => Some(text),
-            TabBody::Graph(_) => None,
+            TabBody::Catalog(catalog) if catalog.mode == CatalogViewMode::Raw => Some(&catalog.raw),
+            TabBody::Signals(signals) if signals.document.mode == CatalogViewMode::Raw => {
+                Some(&signals.document.raw)
+            }
+            TabBody::Tests(tests) if tests.document.mode == CatalogViewMode::Raw => {
+                Some(&tests.document.raw)
+            }
+            _ => None,
         })
     }
 
     fn active_text_mut(&mut self) -> Option<&mut TextState> {
         self.active_tab_mut().and_then(|tab| match &mut tab.body {
             TabBody::Text(text) => Some(text),
-            TabBody::Graph(_) => None,
+            TabBody::Catalog(catalog) if catalog.mode == CatalogViewMode::Raw => {
+                Some(&mut catalog.raw)
+            }
+            TabBody::Signals(signals) if signals.document.mode == CatalogViewMode::Raw => {
+                Some(&mut signals.document.raw)
+            }
+            TabBody::Tests(tests) if tests.document.mode == CatalogViewMode::Raw => {
+                Some(&mut tests.document.raw)
+            }
+            _ => None,
         })
     }
 
@@ -1826,6 +1863,9 @@ impl Render for SaberApp {
                     match &tab.body {
                         TabBody::Graph(graph) => self.render_graph_tab(graph, cx),
                         TabBody::Text(text) => self.render_text_editor(tab, text, cx),
+                        TabBody::Catalog(catalog) => self.render_catalog_tab(tab, catalog, cx),
+                        TabBody::Signals(signals) => self.render_signals_tab(tab, signals, cx),
+                        TabBody::Tests(tests) => self.render_tests_tab(tab, tests, cx),
                     }
                 } else {
                     div().flex_1().bg(rgb(CANVAS)).into_any_element()

@@ -22,6 +22,10 @@ impl SaberApp {
             self.submit_signal_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::RenameCatalogNode(_))) {
+            self.submit_rename_catalog_node_modal(window, cx);
+            return;
+        }
         if matches!(self.modal, Some(Modal::EditAbstract(_))) {
             self.submit_abstract_contract_modal(window, cx);
             return;
@@ -437,7 +441,8 @@ impl SaberApp {
             | Modal::ConfirmLanguageSwitch(_)
             | Modal::UseGraphNode(_)
             | Modal::NewVariable(_)
-            | Modal::Signal(_) => {
+            | Modal::Signal(_)
+            | Modal::RenameCatalogNode(_) => {
                 window.focus(&self.focus_handle, cx);
             }
         }
@@ -514,7 +519,10 @@ impl SaberApp {
             .or_else(|| {
                 self.tabs.iter().find_map(|tab| match &tab.body {
                     TabBody::Graph(graph) => Some(graph.path.clone()),
-                    TabBody::Text(_) => None,
+                    TabBody::Text(_)
+                    | TabBody::Catalog(_)
+                    | TabBody::Signals(_)
+                    | TabBody::Tests(_) => None,
                 })
             });
         let Some(graph_path) = graph_path else {

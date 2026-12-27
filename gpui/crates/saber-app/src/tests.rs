@@ -4037,3 +4037,395 @@ async fn open_in_excalidraw_uses_disk_graph_and_reports_browser_and_parse_errors
 
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[gpui::test]
+async fn catalog_editor_edits_reorders_saves_and_toggles_raw(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("catalog-editor");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file(".saber", cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Catalog(state) => {
+            assert_eq!(state.mode, CatalogViewMode::Visual);
+            assert_eq!(
+                state.node_names(),
+                vec!["source", "increment", "print", "is_positive", "is_negative"]
+            );
+            assert!(!state.collapsed.contains("source"));
+        }
+        _ => panic!("expected catalog tab"),
+    });
+
+    // Edit a field through the focused single-field state and persist it.
+    app.update(cx, |app, cx| {
+        app.focus_catalog_field(
+            CatalogFocus::Node {
+                index: 0,
+                field: CatalogNodeField::Comment,
+            },
+            cx,
+        );
+    });
+    cx.simulate_input("hello catalog");
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Catalog(state) => {
+            assert_eq!(
+                state
+                    .node_value("source")
+                    .unwrap()
+                    .get("comment")
+                    .and_then(|v| v.as_str()),
+                Some("hello catalog")
+            );
+            assert!(state.is_dirty());
+        }
+        _ => panic!("expected catalog tab"),
+    });
+
+    // Collapse all toggles every card and expands them again.
+    app.update(cx, |app, cx| {
+        app.with_active_catalog(|state| state.toggle_collapse_all());
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Catalog(state) => {
+            assert!(state.all_collapsed());
+            assert_eq!(state.collapsed.len(), 5);
+        }
+        _ => panic!("expected catalog tab"),
+    });
+    app.update(cx, |app, cx| {
+        app.with_active_catalog(|state| state.toggle_collapse_all());
+        app.with_active_catalog(|state| state.move_node("source", "print"));
+        app.save_tab(".saber").unwrap();
+        cx.notify();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(matches!(
+            &app.active_tab().unwrap().body,
+            TabBody::Catalog(state) if !state.is_dirty()
+        ));
+    });
+    let saved = std::fs::read_to_string(temp_root.join(".saber")).unwrap();
+    let source_pos = saved.find("\"source\"").unwrap();
+    let increment_pos = saved.find("\"increment\"").unwrap();
+    let print_pos = saved.find("\"print\"").unwrap();
+    assert!(increment_pos < print_pos && print_pos < source_pos);
+    assert!(saved.contains("\"comment\": \"hello catalog\""));
+
+    // Raw mode shows the JSON; invalid raw stays in raw mode when switching back.
+    app.update(cx, |app, cx| {
+        app.set_catalog_view_mode(CatalogViewMode::Raw, cx);
+    });
+    app.update(cx, |app, cx| {
+        if let TabBody::Catalog(state) = &mut app.active_tab_mut().unwrap().body {
+            state.raw.content = "{ broken".into();
+        }
+        app.set_catalog_view_mode(CatalogViewMode::Visual, cx);
+    });
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Catalog(state) => {
+            assert_eq!(state.mode, CatalogViewMode::Raw);
+            assert!(app.status.contains("Invalid .saber JSON"));
+        }
+        _ => panic!("expected catalog tab"),
+    });
+    // Leave the file valid for later saves.
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        cx.notify();
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn catalog_node_rename_updates_catalog_tests_graphs_and_script(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("catalog-rename");
+    std::fs::write(
+        temp_root.join(".tests"),
+        "{\n  \"nodes\": {\n    \"source\": [],\n    \"increment\": []\n  }\n}\n",
+    )
+    .unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        app.open_file("branch.excalidraw", cx);
+        app.open_file(".saber", cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.open_rename_catalog_node_modal("increment", cx);
+    });
+    app.read_with(cx, |app, _| {
+        let Some(Modal::RenameCatalogNode(state)) = app.modal.as_ref() else {
+            panic!("expected rename modal");
+        };
+        assert_eq!(state.references.graph_refs.len(), 2);
+        assert!(state.references.tests_path.is_some());
+        let script = state
+            .references
+            .script_function
+            .as_ref()
+            .expect("script function ref");
+        assert_eq!(script.line, 5);
+        assert!(script.line_text.contains("def increment"));
+    });
+    app.update(cx, |app, _cx| {
+        if let Some(Modal::RenameCatalogNode(state)) = app.modal.as_mut() {
+            state.new_name = TextField::new("bump");
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(app.status.contains("Renamed 'increment' to 'bump'"));
+        let catalog = match &app.active_tab().unwrap().body {
+            TabBody::Catalog(state) => state,
+            _ => panic!("catalog active"),
+        };
+        assert_eq!(
+            catalog.node_names(),
+            vec!["source", "bump", "print", "is_positive", "is_negative"]
+        );
+        let reference = app
+            .tabs
+            .iter()
+            .find(|tab| tab.path == "reference.excalidraw")
+            .unwrap();
+        let TabBody::Graph(graph) = &reference.body else {
+            panic!("graph tab");
+        };
+        assert!(graph.graph.nodes.iter().any(|node| node.title == "bump"));
+        assert!(
+            !graph
+                .graph
+                .nodes
+                .iter()
+                .any(|node| node.title == "increment")
+        );
+    });
+    let catalog = std::fs::read_to_string(temp_root.join(".saber")).unwrap();
+    assert!(catalog.contains("\"bump\""));
+    assert!(!catalog.contains("\"increment\""));
+    let tests = std::fs::read_to_string(temp_root.join(".tests")).unwrap();
+    assert!(tests.contains("\"bump\""));
+    let script = std::fs::read_to_string(temp_root.join("scripts/math.py")).unwrap();
+    assert!(script.contains("def bump(x: int) -> int:"));
+    for graph_name in ["reference.excalidraw", "branch.excalidraw"] {
+        let raw = std::fs::read_to_string(temp_root.join(graph_name)).unwrap();
+        let titles = saber_core::node_rename::excalidraw_node_titles(&raw).unwrap();
+        assert!(titles.iter().any(|title| title == "bump"));
+        assert!(!titles.iter().any(|title| title == "increment"));
+    }
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn signals_visual_editor_edits_and_reloads_open_graph(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("signals-editor");
+    std::fs::write(
+        temp_root.join("reference.signals"),
+        "{\n  \"version\": 1,\n  \"signals\": [\n    {\n      \"id\": \"sig-ping\",\n      \"name\": \"ping\",\n      \"outputs\": [{ \"name\": \"x\", \"type\": \"int\" }]\n    }\n  ]\n}\n",
+    )
+    .unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        app.open_file("reference.signals", cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Signals(state) => {
+            assert_eq!(state.document.mode, CatalogViewMode::Visual);
+            assert_eq!(state.signals().len(), 1);
+            assert_eq!(state.signals()[0]["name"], "ping");
+        }
+        _ => panic!("expected signals tab"),
+    });
+    app.update(cx, |app, cx| {
+        app.focus_signals_field(SignalsFocus::Name(0), cx);
+    });
+    cx.simulate_input("2");
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Signals(state) => {
+            assert_eq!(state.signals()[0]["name"], "ping2");
+            assert!(state.is_dirty());
+        }
+        _ => panic!("expected signals tab"),
+    });
+    app.update(cx, |app, cx| {
+        app.with_active_signals(|state| {
+            state.add_output(0);
+            state.toggle_passthrough(0);
+        });
+        app.save_tab("reference.signals").unwrap();
+        cx.notify();
+    });
+    let saved = std::fs::read_to_string(temp_root.join("reference.signals")).unwrap();
+    assert!(saved.contains("\"name\": \"ping2\""));
+    assert!(saved.contains("\"passthrough\": true"));
+    app.read_with(cx, |app, _| {
+        assert!(matches!(
+            &app.active_tab().unwrap().body,
+            TabBody::Signals(state) if !state.is_dirty()
+        ));
+        let graph = app
+            .tabs
+            .iter()
+            .find(|tab| tab.path == "reference.excalidraw")
+            .and_then(|tab| match &tab.body {
+                TabBody::Graph(graph) => Some(graph),
+                _ => None,
+            })
+            .expect("graph tab");
+        assert_eq!(graph.signals.len(), 1);
+        assert_eq!(graph.signals[0].name, "ping2");
+        assert_eq!(graph.signals[0].outputs.len(), 2);
+    });
+    // Invalid raw input stays raw and surfaces the error.
+    app.update(cx, |app, cx| {
+        app.set_signals_view_mode(CatalogViewMode::Raw, cx);
+        if let TabBody::Signals(state) = &mut app.active_tab_mut().unwrap().body {
+            state.document.raw.content = "{ broken".into();
+        }
+        app.set_signals_view_mode(CatalogViewMode::Visual, cx);
+    });
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Signals(state) => assert_eq!(state.document.mode, CatalogViewMode::Raw),
+        _ => panic!("expected signals tab"),
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn tests_visual_editor_edits_cases_and_saves(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("tests-editor");
+    std::fs::write(
+        temp_root.join(".tests"),
+        "{\n  \"nodes\": {\n    \"source\": [\n      {\n        \"name\": \"source_case\",\n        \"inputs\": {},\n        \"outputs\": { \"value\": 1 }\n      }\n    ]\n  }\n}\n",
+    )
+    .unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file(".tests", cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Tests(state) => {
+            assert_eq!(state.document.mode, CatalogViewMode::Visual);
+            assert_eq!(state.suite_names(), vec!["source"]);
+            assert_eq!(state.suite_cases("source").len(), 1);
+            assert_eq!(state.expectation(0, 0), TestExpectation::Outputs);
+        }
+        _ => panic!("expected tests tab"),
+    });
+    // Typing appends to the focused case name field.
+    app.update(cx, |app, cx| {
+        app.focus_tests_field(TestsFocus::CaseName { suite: 0, case: 0 }, cx);
+    });
+    cx.simulate_input("_edited");
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Tests(state) => {
+            assert_eq!(state.suite_cases("source")[0]["name"], "source_case_edited");
+            assert!(state.is_dirty());
+        }
+        _ => panic!("expected tests tab"),
+    });
+    app.update(cx, |app, cx| {
+        app.with_active_tests(|state| {
+            state.add_case(0);
+            state.add_row(0, 1, false);
+            state.add_row(0, 1, true);
+            state.set_expectation(0, 1, TestExpectation::Raises);
+            state.apply_focus_field();
+        });
+        app.save_tab(".tests").unwrap();
+        cx.notify();
+    });
+    let saved = std::fs::read_to_string(temp_root.join(".tests")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let cases = parsed["nodes"]["source"].as_array().unwrap();
+    assert_eq!(cases.len(), 2);
+    assert_eq!(cases[0]["name"], "source_case_edited");
+    assert!(cases[1]["raises"].is_object());
+    // Adding a suite picks a sibling catalog node that has no tests yet.
+    app.update(cx, |app, cx| {
+        app.tests_add_suite(cx);
+    });
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Tests(state) => {
+            let names = state.suite_names();
+            assert_eq!(names.len(), 2);
+            assert_ne!(names[1], "source");
+        }
+        _ => panic!("expected tests tab"),
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn catalog_fragment_rename_moves_fragment_file_and_updates_tab(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("fragment-rename");
+    std::fs::write(
+        temp_root.join("draft.saber"),
+        "{\n  \"nodes\": {\n    \"draft\": {\n      \"language\": \"python\",\n      \"languageVersion\": \"3.14\",\n      \"script\": \"scripts/math.py\",\n      \"exec\": { \"in\": 0, \"out\": 0 },\n      \"inputs\": [],\n      \"outputs\": []\n    }\n  }\n}\n",
+    )
+    .unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("draft.saber", cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match &app.active_tab().unwrap().body {
+        TabBody::Catalog(state) => {
+            assert!(state.is_fragment);
+            assert_eq!(state.node_names(), vec!["draft"]);
+        }
+        _ => panic!("expected catalog tab"),
+    });
+    app.update(cx, |app, cx| {
+        app.open_rename_catalog_node_modal("draft", cx);
+        if let Some(Modal::RenameCatalogNode(state)) = app.modal.as_mut() {
+            state.new_name = TextField::new("shipped");
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.active_tab().map(|tab| tab.path.as_str()),
+            Some("shipped.saber")
+        );
+        assert!(
+            !std::path::Path::new(&temp_root)
+                .join("draft.saber")
+                .exists()
+        );
+        assert!(
+            std::path::Path::new(&temp_root)
+                .join("shipped.saber")
+                .is_file()
+        );
+        assert!(matches!(
+            &app.active_tab().unwrap().body,
+            TabBody::Catalog(state) if state.node_names() == vec!["shipped"]
+        ));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

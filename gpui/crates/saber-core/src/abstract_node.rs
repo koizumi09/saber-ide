@@ -316,9 +316,16 @@ pub fn rename_catalog_node_entry(
         ));
     }
     let mut updated = catalog.clone();
-    let mut updated_nodes = nodes.clone();
-    updated_nodes.remove(old_name);
-    updated_nodes.insert(new_name.to_string(), metadata.clone());
+    // Rebuild the nodes map in document order so a rename keeps the node's
+    // position instead of moving the renamed key to the end.
+    let mut updated_nodes = Map::new();
+    for (key, value) in nodes {
+        if key == old_name {
+            updated_nodes.insert(new_name.to_string(), metadata.clone());
+        } else {
+            updated_nodes.insert(key.clone(), value.clone());
+        }
+    }
     updated.insert("nodes".into(), Value::Object(updated_nodes));
     Ok(format!(
         "{}\n",
