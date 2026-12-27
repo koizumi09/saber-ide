@@ -559,7 +559,7 @@ impl SaberApp {
             PinKind::Exec => "exec",
             PinKind::Data => "data",
         };
-        let data_type = wire.data_type.clone().unwrap_or_else(|| "any".into());
+        let data_type = wire.data_type.clone().unwrap_or_else(|| "Value".into());
         let waypoint_count = wire.waypoints.len();
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(

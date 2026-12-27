@@ -37,7 +37,7 @@ impl SignalEditState {
             passthrough: false,
             outputs: vec![SignalOutputField {
                 name: TextField::new("payload"),
-                data_type: TextField::new("any"),
+                data_type: TextField::new("Value"),
             }],
             focus: SignalField::Name,
             error: None,
@@ -95,7 +95,7 @@ impl SignalEditState {
     pub(crate) fn add_output(&mut self) {
         self.outputs.push(SignalOutputField {
             name: TextField::new(""),
-            data_type: TextField::new("any"),
+            data_type: TextField::new("Value"),
         });
         self.focus = SignalField::OutputName(self.outputs.len() - 1);
         self.error = None;

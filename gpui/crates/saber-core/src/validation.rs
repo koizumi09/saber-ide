@@ -153,7 +153,7 @@ fn effective_spec_from_pins(pins: &[&CanvasPin]) -> Vec<(String, String)> {
                         format!("value{index}")
                     }
                 });
-            (name, "any".into())
+            (name, "Value".into())
         })
         .collect()
 }

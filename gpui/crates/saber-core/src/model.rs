@@ -284,7 +284,7 @@ impl GraphSignalDef {
             name: name.into(),
             outputs: vec![SignalOutputDef {
                 name: "payload".into(),
-                data_type: "any".into(),
+                data_type: "Value".into(),
             }],
             passthrough: false,
         }

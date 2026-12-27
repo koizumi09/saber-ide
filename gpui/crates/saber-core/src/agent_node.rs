@@ -167,9 +167,9 @@ fn language_constraints(language: &str) -> Vec<&'static str> {
     }
     vec![
         "- Rust scripts provide a top-level function named after the node; use synchronous functions and panic! for failures.",
-        "- Map catalog types to Rust as: int -> i64, float -> f64, string -> String, bytes -> Vec<u8>, any -> SaberValue, list<T> -> Vec<T>, map<string, T> -> HashMap<String, T>.",
+        "- Map catalog types to Rust as: int -> i64, float -> f64, string -> String, bytes -> Vec<u8>, Value -> SaberValue, list<T> -> Vec<T>, map<string, T> -> HashMap<String, T>.",
         "- Return the single output directly, multiple outputs as a tuple `(T1, T2, ...)`, and zero outputs as `()`.",
-        "- `any` values are JSON-compatible SaberValue variants (Null, Bool, Int, Float, String, List, Map).",
+        "- `Value` values are JSON-compatible SaberValue variants (Null, Bool, Int, Float, String, List, Map).",
     ]
 }
 
@@ -294,7 +294,7 @@ fn compose_simple_prompt(
         "- outputs: [{\"name\": \"result\", \"type\": \"int\"}, ...]".into(),
         "- error: {\"name\": \"error\", \"type\": \"string\"} (optional; requires at least one normal exec pin)".into(),
         if language == "rust" {
-            "- Rust pin types must use: bool, int, float, string, bytes, any, list<T>, map<string, T>."
+            "- Rust pin types must use: bool, int, float, string, bytes, Value, list<T>, map<string, T>."
         } else {
             "- Pin names used as function parameters must be valid Python identifiers; pin types are documentation/contract strings."
         }

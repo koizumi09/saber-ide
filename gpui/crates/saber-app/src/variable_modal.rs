@@ -15,15 +15,15 @@ pub(crate) const GENERAL_VARIABLE_TYPES: &[&str] = &[
     "float",
     "string",
     "bytes",
-    "any",
+    "Value",
     "list<int>",
     "list<float>",
     "list<string>",
     "list<bool>",
-    "list<any>",
+    "list<Value>",
     "map<string, int>",
     "map<string, string>",
-    "map<string, any>",
+    "map<string, Value>",
 ];
 
 static VARIABLE_COUNTER: AtomicU64 = AtomicU64::new(1);

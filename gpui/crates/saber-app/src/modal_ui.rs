@@ -1909,7 +1909,7 @@ impl SaberApp {
                 &output.data_type.value,
                 output.data_type.cursor,
                 active == SignalField::OutputType(index),
-                "int / any",
+                "int / Value",
             )
             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                 if let Some(Modal::Signal(state)) = app.modal.as_mut() {
@@ -1996,7 +1996,7 @@ impl SaberApp {
                 .text_size(px(10.0))
                 .text_color(rgb(MUTED))
                 .child(
-                    "Outputs become data pins on bound emit/listen nodes. Supported types match signal declarations (int, string, list<...>, map<string, ...>, any, …).",
+                    "Outputs become data pins on bound emit/listen nodes. Supported types match signal declarations (int, string, list<...>, map<string, ...>, Value, …).",
                 ),
         );
         let cancel = self.new_node_action_button(
@@ -3367,7 +3367,7 @@ impl SaberApp {
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(MUTED))
-                            .child("Rust scripts are synchronous functions named after the node. Pin types use bool, int, float, string, bytes, any, list<T>, and map<string, T>."),
+                            .child("Rust scripts are synchronous functions named after the node. Pin types use bool, int, float, string, bytes, Value, list<T>, and map<string, T>."),
                     );
                     }
                     if state.language == NewNodeLanguage::Graph {

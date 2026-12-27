@@ -163,7 +163,7 @@ impl SignalsState {
         signals.push(json!({
             "id": id,
             "name": name,
-            "outputs": [{ "name": "payload", "type": "any" }]
+            "outputs": [{ "name": "payload", "type": "Value" }]
         }));
         self.focus = None;
     }
@@ -230,7 +230,7 @@ impl SignalsState {
             }
             number += 1;
         };
-        outputs.push(json!({ "name": name, "type": "any" }));
+        outputs.push(json!({ "name": name, "type": "Value" }));
         self.focus = None;
     }
 
@@ -666,7 +666,7 @@ impl SaberApp {
                             state,
                             SignalsFocus::OutputType(index, output_index),
                             format!("signal-output-type-{index}-{output_index}"),
-                            "any",
+                            "Value",
                             cx,
                         )))
                         .child(self.small_button(

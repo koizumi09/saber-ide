@@ -143,7 +143,7 @@ pub fn set_event_mode(node: &mut CanvasNode, mode: crate::canvas::EventMode) -> 
 }
 
 /// Rebuild an `emit` or `listen` node's data pins from a declared signal's
-/// outputs (or the generic legacy `payload: any` pin when `signal` is `None`).
+/// outputs (or the generic legacy `payload: Value` pin when `signal` is `None`).
 /// Existing pins with matching output names keep their ids; returns whether the
 /// node changed and the list of removed data pin ids so callers can prune wires.
 pub fn sync_event_node(
@@ -254,7 +254,7 @@ pub fn sync_variable_node(
             if node.title == "var" {
                 "queue".into()
             } else {
-                "any".into()
+                "Value".into()
             }
         });
     let pin_label = if trimmed_name.is_empty() {
@@ -443,7 +443,7 @@ pub fn add_break_tuple_output(
         kind: PinKind::Data,
         side: PinSide::Output,
         label: Some(label),
-        data_type: Some("any".into()),
+        data_type: Some("Value".into()),
         is_error: false,
         ordinal,
     });
@@ -1020,6 +1020,6 @@ mod tests {
             .collect();
         assert_eq!(emit_data.len(), 1);
         assert_eq!(emit_data[0].label.as_deref(), Some("payload"));
-        assert_eq!(emit_data[0].data_type.as_deref(), Some("any"));
+        assert_eq!(emit_data[0].data_type.as_deref(), Some("Value"));
     }
 }

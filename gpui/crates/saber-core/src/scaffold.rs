@@ -72,7 +72,7 @@ pub fn canonical_mock_type(type_name: &str) -> Result<String, String> {
         "boolean" => "bool",
         "int64" => "int",
         "float64" | "double" => "float",
-        "object" | "none" | "nonetype" => "any",
+        "object" | "none" | "nonetype" => "Value",
         _ => trimmed,
     };
     parse_canonical_value_type(mapped)
@@ -306,7 +306,7 @@ impl<'a> PinTypeParser<'a> {
         }
         if matches!(
             name.as_str(),
-            "bool" | "int" | "float" | "string" | "bytes" | "any" | "queue" | "callable" | "job"
+            "bool" | "int" | "float" | "string" | "bytes" | "Value" | "queue" | "callable" | "job"
         ) {
             return Ok(ParsedPinType {
                 kind: name,
@@ -343,7 +343,7 @@ impl<'a> PinTypeParser<'a> {
             });
         }
         self.error(format!(
-            "unsupported type '{name}'; supported types are bool, int, float, string, bytes, any, list<T>, map<string, T>, queue, callable, and job"
+            "unsupported type '{name}'; supported types are bool, int, float, string, bytes, Value, list<T>, map<string, T>, queue, callable, and job"
         ))
     }
 }
@@ -374,7 +374,7 @@ fn rust_type_of(parsed: &ParsedPinType) -> Option<String> {
         "float" => "f64".to_string(),
         "string" => "String".to_string(),
         "bytes" => "Vec<u8>".to_string(),
-        "any" => "SaberValue".to_string(),
+        "Value" => "SaberValue".to_string(),
         "list" => format!("Vec<{}>", rust_type_of(parsed.args.first()?)?),
         "map" => format!("HashMap<String, {}>", rust_type_of(parsed.args.first()?)?),
         _ => return None,
@@ -419,7 +419,7 @@ fn python_type_annotation(type_name: &str) -> Option<&'static str> {
         "string" | "str" => Some("str"),
         "bytes" => Some("bytes"),
         "none" => Some("None"),
-        "any" => Some("object"),
+        "value" => Some("object"),
         _ => None,
     }
 }
@@ -543,7 +543,7 @@ fn python_literal(value: &Value) -> String {
     }
 }
 
-fn rust_any_literal(value: &Value) -> String {
+fn rust_value_literal(value: &Value) -> String {
     match value {
         Value::Null => "SaberValue::Null".into(),
         Value::Bool(value) => format!("SaberValue::Bool({value})"),
@@ -560,7 +560,7 @@ fn rust_any_literal(value: &Value) -> String {
             "SaberValue::List(vec![{}])",
             items
                 .iter()
-                .map(rust_any_literal)
+                .map(rust_value_literal)
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -568,7 +568,7 @@ fn rust_any_literal(value: &Value) -> String {
             "SaberValue::Map(HashMap::from([{}]))",
             entries
                 .iter()
-                .map(|(key, value)| format!("({key:?}.to_string(), {})", rust_any_literal(value)))
+                .map(|(key, value)| format!("({key:?}.to_string(), {})", rust_value_literal(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -576,14 +576,14 @@ fn rust_any_literal(value: &Value) -> String {
 }
 
 fn rust_literal(type_name: &str, value: &Value) -> String {
-    let canonical = canonical_mock_type(type_name).unwrap_or_else(|_| "any".into());
+    let canonical = canonical_mock_type(type_name).unwrap_or_else(|_| "Value".into());
     if canonical.starts_with("list<")
         && let Value::Array(items) = value
     {
         let inner = canonical
             .strip_prefix("list<")
             .and_then(|text| text.strip_suffix('>'))
-            .unwrap_or("any");
+            .unwrap_or("Value");
         return format!(
             "vec![{}]",
             items
@@ -600,7 +600,7 @@ fn rust_literal(type_name: &str, value: &Value) -> String {
             .strip_prefix("map<")
             .and_then(|text| text.strip_suffix('>'))
             .and_then(|text| text.split_once(',').map(|(_, value)| value.trim()))
-            .unwrap_or("any");
+            .unwrap_or("Value");
         return format!(
             "HashMap::from([{}])",
             entries
@@ -645,7 +645,7 @@ fn rust_literal(type_name: &str, value: &Value) -> String {
             ),
             _ => "Vec::new()".into(),
         },
-        _ => rust_any_literal(value),
+        _ => rust_value_literal(value),
     }
 }
 
@@ -1461,5 +1461,56 @@ mod tests {
             &prepared.metadata,
         );
         assert!(duplicate.unwrap_err().contains("already exists"));
+    }
+
+    #[test]
+    fn supports_value_pin_type_across_stubs_and_mocks() {
+        assert_eq!(rust_type_for_pin_type("Value").as_deref(), Some("SaberValue"));
+        assert_eq!(
+            rust_type_for_pin_type("list<Value>").as_deref(),
+            Some("Vec<SaberValue>")
+        );
+        assert!(validate_pin_type_for_language("rust", "Value").is_none());
+        assert!(validate_pin_type_for_language("rust", "any").is_some());
+
+        let model = project(&[("nodes", FileKind::Dir)]);
+        let mut python = base_contract("echo", "python");
+        python.inputs = vec![PinInput {
+            name: "value".into(),
+            data_type: "Value".into(),
+            mock: None,
+        }];
+        python.outputs = vec![PinInput {
+            name: "result".into(),
+            data_type: "Value".into(),
+            mock: None,
+        }];
+        let prepared = prepare_base_node(&model, "nodes", &python, None, None).unwrap();
+        assert!(
+            prepared
+                .script_content
+                .contains("def echo(value: object) -> object:")
+        );
+
+        let mut rust = base_contract("echo", "rust");
+        rust.inputs = vec![PinInput {
+            name: "value".into(),
+            data_type: "Value".into(),
+            mock: None,
+        }];
+        rust.outputs = vec![PinInput {
+            name: "result".into(),
+            data_type: "Value".into(),
+            mock: None,
+        }];
+        let prepared = prepare_base_node(&model, "nodes", &rust, None, None).unwrap();
+        assert!(
+            prepared
+                .script_content
+                .contains("pub fn echo(value: SaberValue) -> SaberValue")
+        );
+
+        assert_eq!(rust_literal("Value", &json!({"k": 1})), "SaberValue::Map(HashMap::from([(\"k\".to_string(), SaberValue::Int(1))]))");
+        assert_eq!(rust_literal("list<Value>", &json!([null])), "vec![SaberValue::Null]");
     }
 }
