@@ -4841,3 +4841,18 @@ async fn clicking_a_section_auto_arms_hints(cx: &mut TestAppContext) {
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[test]
+fn loaded_keybindings_receive_new_default_actions() {
+    let mut existing = BTreeMap::new();
+    existing.insert("newGraph".into(), "g".into());
+    existing.insert("insertNode".into(), "x".into());
+    let merged = merge_default_keybindings(existing);
+    assert_eq!(merged.get("newGraph").map(String::as_str), Some("g"));
+    assert_eq!(merged.get("insertNode").map(String::as_str), Some("x"));
+    assert_eq!(
+        merged.get("hintSections").map(String::as_str),
+        Some("Alt+s")
+    );
+    assert_eq!(merged.len(), KEYBINDING_ACTIONS.len());
+}

@@ -100,7 +100,7 @@ use saber_core::graph_vars::parse_graph_vars_detailed;
 use saber_core::history::SnapshotHistory;
 use saber_core::keybindings::{
     KEYBINDING_ACTIONS, KeyEvent, binding_from_event, default_keybindings, event_matches_binding,
-    normalize_binding, validate_binding,
+    normalize_binding, normalize_keybindings, validate_binding,
 };
 use saber_core::model::{
     FileEntry, FileKind, NodeDefinition, NodeKind, NodeTestSuite, ProjectModel, Severity, TestCase,
@@ -1492,6 +1492,11 @@ fn agent_modal_restore(
     }
 }
 
+fn merge_default_keybindings(existing: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let raw = serde_json::to_value(&existing).ok();
+    normalize_keybindings(raw.as_ref()).into_iter().collect()
+}
+
 impl SaberApp {
     /// Deterministic fixture-backed constructor used by the visual test harness.
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -1536,11 +1541,7 @@ impl SaberApp {
             .to_string();
         set_active_theme(&config.theme, normalize_theme_mode(&config.theme_mode));
         set_active_fonts(&config.ui_font, &config.code_font);
-        if config.keybindings.is_empty() {
-            config.keybindings = default_keybindings()
-                .into_iter()
-                .collect::<BTreeMap<_, _>>();
-        }
+        config.keybindings = merge_default_keybindings(config.keybindings);
         let initial_connection = config.opencode_connection();
         let backend = backend_status();
         Self {
