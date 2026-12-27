@@ -4429,3 +4429,221 @@ async fn catalog_fragment_rename_moves_fragment_file_and_updates_tab(cx: &mut Te
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+#[gpui::test]
+async fn open_project_modal_native_browse_opens_selection_and_cancel_is_noop(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("open-picker");
+    let selected = std::fs::canonicalize(&temp_root).unwrap();
+    let selected_string = selected.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_open_project_modal(window, cx));
+    });
+
+    app.update(cx, |app, cx| app.browse_open_project(cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories);
+        assert!(!options.files);
+        assert!(!options.multiple);
+        None
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.modal, Some(Modal::OpenProject { .. })));
+    });
+
+    app.update(cx, |app, cx| app.browse_open_project(cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response({
+        let selected = selected.clone();
+        move |_| Some(vec![selected.clone()])
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.project_root().as_deref(),
+            Some(selected_string.as_str())
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn new_project_modal_browse_and_quick_location_update_parent(cx: &mut TestAppContext) {
+    let parent = temp_fixture("new-project-parent");
+    let selected = std::fs::canonicalize(&parent).unwrap();
+    let selected_string = selected.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_project_modal(window, cx));
+    });
+
+    app.update(cx, |app, cx| {
+        app.set_new_project_parent_location("/tmp/quick-parent".into(), cx);
+    });
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewProject {
+            parent,
+            focus_name,
+            error,
+            ..
+        }) => {
+            assert_eq!(parent.value, "/tmp/quick-parent");
+            assert!(parent.cursor == parent.value.len());
+            assert!(*focus_name);
+            assert!(error.is_none());
+        }
+        _ => panic!("expected NewProject modal"),
+    });
+
+    app.update(cx, |app, cx| app.browse_new_project_parent(cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response({
+        let selected = selected.clone();
+        move |options| {
+            assert!(options.directories);
+            assert!(!options.files);
+            assert!(!options.multiple);
+            Some(vec![selected.clone()])
+        }
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewProject {
+            parent,
+            focus_name,
+            error,
+            ..
+        }) => {
+            assert_eq!(parent.value, selected_string);
+            assert!(*focus_name);
+            assert!(error.is_none());
+        }
+        _ => panic!("expected NewProject modal"),
+    });
+
+    cx.simulate_input("demo");
+    cx.simulate_keystrokes("enter");
+    let created = selected.join("demo");
+    let created_string = std::fs::canonicalize(&created)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert_eq!(app.project_root().as_deref(), Some(created_string.as_str()));
+    });
+    assert!(created.is_dir());
+
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+#[gpui::test]
+async fn new_graph_and_text_modals_select_project_directories_and_validate_browse_scope(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("graph-dir-picker");
+    let outside = temp_fixture("graph-dir-outside");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_graph_modal(window, cx));
+    });
+    app.update(cx, |app, cx| {
+        app.select_modal_directory(DirectoryPickerTarget::NewGraph, "scripts".into(), cx);
+    });
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewGraph {
+            directory, error, ..
+        }) => {
+            assert_eq!(directory.value, "scripts");
+            assert!(error.is_none());
+        }
+        _ => panic!("expected NewGraph modal"),
+    });
+
+    let scripts = std::fs::canonicalize(temp_root.join("scripts")).unwrap();
+    app.update(cx, |app, cx| app.browse_new_graph_directory(cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories);
+        Some(vec![scripts.clone()])
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewGraph {
+            directory, error, ..
+        }) => {
+            assert_eq!(directory.value, "scripts");
+            assert!(error.is_none());
+        }
+        _ => panic!("expected NewGraph modal"),
+    });
+
+    let outside_selected = std::fs::canonicalize(&outside).unwrap();
+    app.update(cx, |app, cx| app.browse_new_graph_directory(cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(move |_| Some(vec![outside_selected.clone()]));
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewGraph {
+            directory, error, ..
+        }) => {
+            assert_eq!(directory.value, "scripts");
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("inside the current project")),
+                "unexpected error: {error:?}"
+            );
+        }
+        _ => panic!("expected NewGraph modal"),
+    });
+
+    app.update(cx, |app, cx| {
+        app.select_modal_directory(DirectoryPickerTarget::NewGraph, String::new(), cx);
+    });
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewGraph {
+            directory, error, ..
+        }) => {
+            assert!(directory.value.is_empty());
+            assert!(error.is_none());
+        }
+        _ => panic!("expected NewGraph modal"),
+    });
+
+    app.update(cx, |app, _cx| app.modal = None);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.open_new_text_file_modal(window, cx));
+    });
+    app.update(cx, |app, cx| {
+        app.select_modal_directory(DirectoryPickerTarget::NewTextFile, "scripts".into(), cx);
+    });
+    app.read_with(cx, |app, _| match app.modal.as_ref() {
+        Some(Modal::NewTextFile {
+            directory, error, ..
+        }) => {
+            assert_eq!(directory.value, "scripts");
+            assert!(error.is_none());
+        }
+        _ => panic!("expected NewTextFile modal"),
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+    let _ = std::fs::remove_dir_all(&outside);
+}

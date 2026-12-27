@@ -688,6 +688,196 @@ impl SaberApp {
         self.open_file(&tests_path, cx);
     }
 
+    fn prompt_for_directory<F>(&mut self, title: &'static str, cx: &mut Context<Self>, on_result: F)
+    where
+        F: FnOnce(&mut Self, Result<Option<String>, String>, &mut Context<Self>) + Send + 'static,
+    {
+        cx.spawn(async move |this, cx| {
+            let options = PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(title.into()),
+            };
+            let receiver = cx.update(|cx| cx.prompt_for_paths(options));
+            let result = match receiver.await {
+                Ok(Ok(Some(paths))) => Ok(paths
+                    .into_iter()
+                    .next()
+                    .map(|path| path.to_string_lossy().to_string())),
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(format!("Folder picker failed: {error}")),
+                Err(_) => Err("Folder picker closed unexpectedly".into()),
+            };
+            this.update(cx, |app, cx| {
+                on_result(app, result, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn browse_open_project(&mut self, cx: &mut Context<Self>) {
+        self.prompt_for_directory("Open Project", cx, |app, result, cx| match result {
+            Ok(Some(path)) => app.request_open_project(path, cx),
+            Ok(None) => {}
+            Err(error) => {
+                if let Some(Modal::OpenProject {
+                    error: modal_error, ..
+                }) = &mut app.modal
+                {
+                    *modal_error = Some(error);
+                } else {
+                    app.status = error;
+                }
+            }
+        });
+    }
+
+    pub(crate) fn set_new_project_parent_location(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(Modal::NewProject {
+            parent,
+            focus_name,
+            error,
+            ..
+        }) = &mut self.modal
+        {
+            *parent = TextField::new(path);
+            *focus_name = true;
+            *error = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn browse_new_project_parent(&mut self, cx: &mut Context<Self>) {
+        self.prompt_for_directory("Select Parent Folder", cx, |app, result, cx| match result {
+            Ok(Some(path)) => app.set_new_project_parent_location(path, cx),
+            Ok(None) => {}
+            Err(error) => {
+                if let Some(Modal::NewProject {
+                    error: modal_error, ..
+                }) = &mut app.modal
+                {
+                    *modal_error = Some(error);
+                } else {
+                    app.status = error;
+                }
+            }
+        });
+    }
+
+    fn relative_project_directory(&self, selected: &str) -> Result<String, String> {
+        let root = self
+            .project_root()
+            .ok_or_else(|| "No project open".to_string())?;
+        let root = std::fs::canonicalize(&root)
+            .map_err(|error| format!("Cannot resolve project root '{root}': {error}"))?;
+        let selected = std::fs::canonicalize(selected)
+            .map_err(|error| format!("Cannot resolve folder '{selected}': {error}"))?;
+        let relative = selected.strip_prefix(&root).map_err(|_| {
+            format!(
+                "Choose a folder inside the current project ({}).",
+                root.display()
+            )
+        })?;
+        let parts: Vec<String> = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().to_string())
+            .collect();
+        Ok(parts.join("/"))
+    }
+
+    pub(crate) fn select_modal_directory(
+        &mut self,
+        target: DirectoryPickerTarget,
+        directory_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        match (target, &mut self.modal) {
+            (
+                DirectoryPickerTarget::NewGraph,
+                Some(Modal::NewGraph {
+                    directory, error, ..
+                }),
+            ) => {
+                *directory = TextField::new(directory_path);
+                *error = None;
+            }
+            (
+                DirectoryPickerTarget::NewTextFile,
+                Some(Modal::NewTextFile {
+                    directory, error, ..
+                }),
+            ) => {
+                *directory = TextField::new(directory_path);
+                *error = None;
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn prompt_for_project_directory(
+        &mut self,
+        title: &'static str,
+        target: DirectoryPickerTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt_for_directory(title, cx, move |app, result, cx| match result {
+            Ok(Some(path)) => match app.relative_project_directory(&path) {
+                Ok(relative) => app.select_modal_directory(target, relative, cx),
+                Err(error) => match (target, &mut app.modal) {
+                    (
+                        DirectoryPickerTarget::NewGraph,
+                        Some(Modal::NewGraph {
+                            error: modal_error, ..
+                        }),
+                    )
+                    | (
+                        DirectoryPickerTarget::NewTextFile,
+                        Some(Modal::NewTextFile {
+                            error: modal_error, ..
+                        }),
+                    ) => *modal_error = Some(error),
+                    _ => app.status = error,
+                },
+            },
+            Ok(None) => {}
+            Err(error) => match (target, &mut app.modal) {
+                (
+                    DirectoryPickerTarget::NewGraph,
+                    Some(Modal::NewGraph {
+                        error: modal_error, ..
+                    }),
+                )
+                | (
+                    DirectoryPickerTarget::NewTextFile,
+                    Some(Modal::NewTextFile {
+                        error: modal_error, ..
+                    }),
+                ) => *modal_error = Some(error),
+                _ => app.status = error,
+            },
+        });
+    }
+
+    pub(crate) fn browse_new_graph_directory(&mut self, cx: &mut Context<Self>) {
+        self.prompt_for_project_directory(
+            "Select Graph Folder",
+            DirectoryPickerTarget::NewGraph,
+            cx,
+        );
+    }
+
+    pub(crate) fn browse_new_text_file_directory(&mut self, cx: &mut Context<Self>) {
+        self.prompt_for_project_directory(
+            "Select File Folder",
+            DirectoryPickerTarget::NewTextFile,
+            cx,
+        );
+    }
+
     pub(crate) fn open_new_graph_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self
             .project

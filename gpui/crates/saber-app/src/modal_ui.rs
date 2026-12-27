@@ -2017,6 +2017,584 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_modal_browse_field<F>(
+        &self,
+        label: &str,
+        field: &TextField,
+        focused: bool,
+        cx: &mut Context<Self>,
+        on_browse: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let (before, after) = render_field_parts(&field.value, field.cursor);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .px_2()
+                            .py_1()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(CANVAS)),
+                                Some((1.0, if focused { rgb(ACCENT) } else { rgb(BORDER) })),
+                                4.0,
+                            ))
+                            .font_family(code_font_family())
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT))
+                            .child(format!("{before}▌{after}")),
+                    )
+                    .child(self.secondary_button("Browse…", cx, on_browse)),
+            )
+            .into_any_element()
+    }
+
+    fn render_modal_path_preview(label: &'static str, value: Option<String>) -> AnyElement {
+        let has_value = value
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let display = if has_value {
+            value.unwrap_or_default()
+        } else {
+            "—".to_string()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .relative()
+                    .child(chamfer_surface(
+                        Some(rgb(CANVAS)),
+                        Some((1.0, rgb(BORDER))),
+                        4.0,
+                    ))
+                    .font_family(code_font_family())
+                    .text_size(px(11.0))
+                    .text_color(rgb(if has_value { 0xc4ccda } else { MUTED }))
+                    .child(display),
+            )
+            .into_any_element()
+    }
+
+    fn render_project_directory_picker(
+        &self,
+        target: DirectoryPickerTarget,
+        selected: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let prefix = match target {
+            DirectoryPickerTarget::NewGraph => "new-graph-dir",
+            DirectoryPickerTarget::NewTextFile => "new-text-dir",
+        };
+        let mut choices: Vec<(String, String)> = vec![(String::new(), "Project root".to_string())];
+        if let Some(project) = &self.project {
+            for entry in &project.model.entries {
+                if entry.kind == FileKind::Dir {
+                    choices.push((entry.relative_path.clone(), entry.relative_path.clone()));
+                }
+            }
+        }
+        let selected = selected.trim().trim_matches('/');
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, (value, label)) in choices.into_iter().enumerate() {
+            let active = selected == value.trim_matches('/');
+            let row_id = format!("{prefix}-option-{index}");
+            let hovered = self.hovered_control.as_deref() == Some(row_id.as_str());
+            let depth = if value.is_empty() {
+                0
+            } else {
+                value.matches('/').count()
+            };
+            let value_for_click = value.clone();
+            rows.push(
+                div()
+                    .id(row_id.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(24.0))
+                    .pl(px(8.0 + depth as f32 * 10.0))
+                    .pr_2()
+                    .relative()
+                    .cursor_pointer()
+                    .child(chamfer_surface(
+                        Some(rgb(if active {
+                            0x263452
+                        } else if hovered {
+                            0x263046
+                        } else {
+                            PANEL
+                        })),
+                        Some((1.0, rgb(if active { ACCENT } else { BORDER }))),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, row_id))
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        app.select_modal_directory(target, value_for_click.clone(), cx);
+                    }))
+                    .child(material_icon(
+                        if value.is_empty() {
+                            "folder_open"
+                        } else {
+                            "folder"
+                        },
+                        12.0,
+                        rgb(if active { ACCENT } else { MUTED }),
+                    ))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_size(px(11.0))
+                            .text_color(rgb(if active { TEXT } else { 0xc4ccda }))
+                            .child(label),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("PROJECT FOLDERS"),
+            )
+            .child(
+                div()
+                    .id(format!("{prefix}-list"))
+                    .w_full()
+                    .max_h(px(116.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    fn render_open_project_modal(
+        &self,
+        path: &TextField,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut recent_rows: Vec<AnyElement> = Vec::new();
+        for (index, root) in self.config.recent_projects.iter().take(5).enumerate() {
+            let root_copy = root.clone();
+            let row_id = format!("open-project-recent-{index}");
+            let hovered = self.hovered_control.as_deref() == Some(row_id.as_str());
+            recent_rows.push(
+                div()
+                    .id(row_id.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .relative()
+                    .cursor_pointer()
+                    .child(chamfer_surface(
+                        Some(rgb(if hovered { 0x263046 } else { PANEL_ALT })),
+                        Some((1.0, rgb(BORDER))),
+                        4.0,
+                    ))
+                    .on_hover(hover_listener(cx, row_id))
+                    .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                        app.modal = None;
+                        app.request_open_project(root_copy.clone(), cx);
+                    }))
+                    .child(material_icon("folder_open", 13.0, rgb(ACCENT)))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(TEXT))
+                                    .child(project_display_name(root)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(code_font_family())
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(root.clone()),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut body = div().flex().flex_col().gap_2().child(
+            div()
+                .text_size(px(14.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child("Open Project"),
+        );
+        if !recent_rows.is_empty() {
+            body = body
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(MUTED))
+                        .child("RECENT PROJECTS"),
+                )
+                .child(
+                    div()
+                        .id("open-project-recent-list")
+                        .w_full()
+                        .max_h(px(170.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(recent_rows),
+                );
+        }
+        body = body
+            .child(self.render_modal_browse_field(
+                "Project directory",
+                path,
+                true,
+                cx,
+                |app, _window, cx| app.browse_open_project(cx),
+            ))
+            .child(
+                div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                    "Pick a recent project, browse for a folder, or edit the path directly.",
+                ),
+            )
+            .when_some(error.map(str::to_string), |column, error| {
+                column.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                        app.modal = None;
+                        window.focus(&app.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(self.primary_button("Open", cx, |app, window, cx| {
+                        app.submit_modal(window, cx);
+                    })),
+            );
+        body.into_any_element()
+    }
+
+    fn render_new_project_modal(
+        &self,
+        parent: &TextField,
+        name: &TextField,
+        focus_name: bool,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parent_active = !focus_name;
+        let name_active = focus_name;
+        let mut quick_locations: Vec<(&'static str, String)> = Vec::new();
+        if let Some(home) = std::env::var("HOME")
+            .ok()
+            .filter(|home| !home.trim().is_empty())
+        {
+            quick_locations.push(("Home", home));
+        }
+        if let Some(project_parent) = self.project_root().and_then(|root| {
+            std::path::Path::new(&root)
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(|parent| parent.to_string_lossy().to_string())
+        }) && !quick_locations
+            .iter()
+            .any(|(_, location)| location == &project_parent)
+        {
+            quick_locations.push(("Project parent", project_parent));
+        }
+        let has_quick_locations = !quick_locations.is_empty();
+        let mut quick_buttons = div().flex().items_center().gap_1();
+        for (index, (label, location)) in quick_locations.into_iter().enumerate() {
+            let active = parent.value.trim() == location;
+            let location_for_click = location.clone();
+            quick_buttons = quick_buttons.child(self.small_button(
+                format!("new-project-quick-{index}"),
+                label.to_string(),
+                active,
+                cx,
+                move |app, _window, cx| {
+                    app.set_new_project_parent_location(location_for_click.clone(), cx);
+                },
+            ));
+        }
+        let parent_value = parent.value.trim();
+        let name_value = name.value.trim();
+        let preview = if parent_value.is_empty() || name_value.is_empty() {
+            None
+        } else {
+            Some(
+                std::path::Path::new(parent_value)
+                    .join(name_value)
+                    .to_string_lossy()
+                    .to_string(),
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("New Project"),
+            )
+            .child(self.render_modal_browse_field(
+                "Parent location",
+                parent,
+                parent_active,
+                cx,
+                |app, _window, cx| app.browse_new_project_parent(cx),
+            ))
+            .when(has_quick_locations, |column| {
+                column.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(MUTED))
+                                .child("Quick locations"),
+                        )
+                        .child(quick_buttons),
+                )
+            })
+            .child(render_modal_field("Project folder name", name, name_active))
+            .child(Self::render_modal_path_preview("New project path", preview))
+            .when_some(error.map(str::to_string), |column, error| {
+                column.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Tab switches field · Enter creates · Esc cancels"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                        app.modal = None;
+                        window.focus(&app.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(self.primary_button("Create", cx, |app, window, cx| {
+                        app.submit_modal(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn modal_relative_preview(directory: &str, file_name: &str) -> Option<String> {
+        let file_name = file_name.trim();
+        if file_name.is_empty() {
+            return None;
+        }
+        let directory = directory.trim().trim_matches(['/', '\\']);
+        if directory.is_empty() {
+            Some(file_name.to_string())
+        } else {
+            Some(format!("{directory}/{file_name}"))
+        }
+    }
+
+    fn render_new_graph_modal(
+        &self,
+        name: &TextField,
+        file_name: &TextField,
+        directory: &TextField,
+        focus: u8,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let preview = Self::modal_relative_preview(&directory.value, &file_name.value);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("New Graph"),
+            )
+            .child(render_modal_field("Graph name", name, focus == 0))
+            .child(render_modal_field("File name", file_name, focus == 1))
+            .child(self.render_modal_browse_field(
+                "Directory (relative to root)",
+                directory,
+                focus == 2,
+                cx,
+                |app, _window, cx| app.browse_new_graph_directory(cx),
+            ))
+            .child(self.render_project_directory_picker(
+                DirectoryPickerTarget::NewGraph,
+                &directory.value,
+                cx,
+            ))
+            .child(Self::render_modal_path_preview("Creates", preview))
+            .when_some(error.map(str::to_string), |column, error| {
+                column.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                )
+            })
+            .child(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
+                "Tab switches field · Enter creates an empty .excalidraw graph · Esc cancels",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                        app.modal = None;
+                        window.focus(&app.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(self.primary_button("Create Graph", cx, |app, window, cx| {
+                        app.submit_modal(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_new_text_file_modal(
+        &self,
+        file_name: &TextField,
+        directory: &TextField,
+        focus: u8,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let preview = Self::modal_relative_preview(&directory.value, &file_name.value);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("New Text File"),
+            )
+            .child(render_modal_field("File name", file_name, focus == 0))
+            .child(self.render_modal_browse_field(
+                "Directory (relative to root)",
+                directory,
+                focus == 1,
+                cx,
+                |app, _window, cx| app.browse_new_text_file_directory(cx),
+            ))
+            .child(self.render_project_directory_picker(
+                DirectoryPickerTarget::NewTextFile,
+                &directory.value,
+                cx,
+            ))
+            .child(Self::render_modal_path_preview("Creates", preview))
+            .when_some(error.map(str::to_string), |column, error| {
+                column.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(ERROR))
+                        .child(error),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Tab switches field · Enter creates · Esc cancels"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                        app.modal = None;
+                        window.focus(&app.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(self.primary_button("Create File", cx, |app, window, cx| {
+                        app.submit_modal(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(modal) = self.modal.as_ref() else {
             return div().into_any_element();
@@ -2110,174 +2688,14 @@ impl SaberApp {
                     .into_any_element()
             }
             Modal::OpenProject { path, error } => {
-                let (before, after) = render_field_parts(&path.value, path.cursor);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child("Open Project"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child("Project directory path (press Enter to open)"),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((1.0, rgb(ACCENT))),
-                                4.0,
-                            ))
-                            .font_family(code_font_family())
-                            .text_size(px(12.0))
-                            .text_color(rgb(TEXT))
-                            .child(format!("{before}▌{after}")),
-                    )
-                    .when_some(error.clone(), |column, error| {
-                        column.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(ERROR))
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                                app.modal = None;
-                                window.focus(&app.focus_handle, cx);
-                                cx.notify();
-                            }))
-                            .child(self.primary_button("Open", cx, |app, window, cx| {
-                                app.submit_modal(window, cx);
-                            })),
-                    )
-                    .into_any_element()
+                self.render_open_project_modal(path, error.as_deref(), cx)
             }
             Modal::NewProject {
                 parent,
                 name,
                 focus_name,
                 error,
-            } => {
-                let parent_active = !*focus_name;
-                let name_active = *focus_name;
-                let (parent_before, parent_after) =
-                    render_field_parts(&parent.value, parent.cursor);
-                let (name_before, name_after) = render_field_parts(&name.value, name.cursor);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child("New Project"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child("Parent location"),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((
-                                    1.0,
-                                    if parent_active {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgb(BORDER)
-                                    },
-                                )),
-                                4.0,
-                            ))
-                            .font_family(code_font_family())
-                            .text_size(px(12.0))
-                            .text_color(rgb(TEXT))
-                            .child(format!("{parent_before}▌{parent_after}")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(MUTED))
-                            .child("Project folder name"),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .relative()
-                            .child(chamfer_surface(
-                                Some(rgb(CANVAS)),
-                                Some((
-                                    1.0,
-                                    if name_active {
-                                        rgb(ACCENT)
-                                    } else {
-                                        rgb(BORDER)
-                                    },
-                                )),
-                                4.0,
-                            ))
-                            .font_family(code_font_family())
-                            .text_size(px(12.0))
-                            .text_color(rgb(TEXT))
-                            .child(format!("{name_before}▌{name_after}")),
-                    )
-                    .when_some(error.clone(), |column, error| {
-                        column.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(ERROR))
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
-                            .child("Tab switches field · Enter creates · Esc cancels"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                                app.modal = None;
-                                window.focus(&app.focus_handle, cx);
-                                cx.notify();
-                            }))
-                            .child(self.primary_button("Create", cx, |app, window, cx| {
-                                app.submit_modal(window, cx);
-                            })),
-                    )
-                    .into_any_element()
-            }
+            } => self.render_new_project_modal(parent, name, *focus_name, error.as_deref(), cx),
             Modal::NewGraph {
                 name,
                 file_name,
@@ -2285,95 +2703,22 @@ impl SaberApp {
                 focus,
                 error,
                 ..
-            } => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT))
-                        .child("New Graph"),
-                )
-                .child(render_modal_field("Graph name", name, *focus == 0))
-                .child(render_modal_field("File name", file_name, *focus == 1))
-                .child(render_modal_field(
-                    "Directory (relative to root)",
-                    directory,
-                    *focus == 2,
-                ))
-                .when_some(error.clone(), |column, error| {
-                    column.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(ERROR))
-                            .child(error),
-                    )
-                })
-                .child(div().text_size(px(10.0)).text_color(rgb(MUTED)).child(
-                    "Tab switches field · Enter creates an empty .excalidraw graph · Esc cancels",
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                            app.modal = None;
-                            window.focus(&app.focus_handle, cx);
-                            cx.notify();
-                        }))
-                        .child(self.primary_button("Create Graph", cx, |app, window, cx| {
-                            app.submit_modal(window, cx);
-                        })),
-                )
-                .into_any_element(),
+            } => self.render_new_graph_modal(
+                name,
+                file_name,
+                directory,
+                *focus,
+                error.as_deref(),
+                cx,
+            ),
             Modal::NewTextFile {
                 file_name,
                 directory,
                 focus,
                 error,
-            } => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT))
-                        .child("New Text File"),
-                )
-                .child(render_modal_field("File name", file_name, *focus == 0))
-                .child(render_modal_field(
-                    "Directory (relative to root)",
-                    directory,
-                    *focus == 1,
-                ))
-                .when_some(error.clone(), |column, error| {
-                    column.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(ERROR))
-                            .child(error),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
-                            app.modal = None;
-                            window.focus(&app.focus_handle, cx);
-                            cx.notify();
-                        }))
-                        .child(self.primary_button("Create File", cx, |app, window, cx| {
-                            app.submit_modal(window, cx);
-                        })),
-                )
-                .into_any_element(),
+            } => {
+                self.render_new_text_file_modal(file_name, directory, *focus, error.as_deref(), cx)
+            }
             Modal::NewNode(state) => {
                 let active = state.focus.clone();
                 let submitting = self.new_node_submitting;

@@ -56,9 +56,9 @@ mod tests;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, DragMoveEvent, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, QuitMode, Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, Window, WindowBounds,
-    WindowOptions, canvas, div, point, px, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    PathPromptOptions, Pixels, Point, QuitMode, Render, Rgba, ScrollDelta, ScrollEvent,
+    ScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
 use icons::material_icon;
@@ -493,6 +493,12 @@ enum PendingAction {
     CloseTab(String),
     OpenProject(String),
     DeleteFile(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectoryPickerTarget {
+    NewGraph,
+    NewTextFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
