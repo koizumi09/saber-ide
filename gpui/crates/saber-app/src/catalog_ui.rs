@@ -1,4 +1,5 @@
 use super::*;
+use saber_core::model::TypeDeclKind;
 use serde_json::Value;
 
 pub(crate) struct CatalogNodeDrag {
@@ -48,20 +49,49 @@ fn section_label(label: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+fn muted_hint(text: impl Into<gpui::SharedString>) -> AnyElement {
+    div()
+        .text_size(px(9.5))
+        .text_color(rgb(MUTED))
+        .child(text.into())
+        .into_any_element()
+}
+
+fn is_pascal_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_uppercase() && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn type_name_hint(name: &str, names: &[String]) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        Some("Type name is required.")
+    } else if !is_pascal_identifier(name) {
+        Some("Type name must be a PascalCase identifier (e.g. Point).")
+    } else if saber_core::schema::is_reserved_type_name(name) {
+        Some("Prelude/canonical types cannot be redefined.")
+    } else if names.iter().filter(|candidate| *candidate == name).count() > 1 {
+        Some("Type name is duplicated.")
+    } else {
+        None
+    }
+}
+
+fn value_class_label(pin: &Value) -> String {
+    catalog_editor::pin_value_class(pin).unwrap_or_else(|| "Auto".into())
+}
+
 impl SaberApp {
-    fn catalog_input(
+    fn catalog_focus_input(
         &self,
         state: &CatalogState,
-        index: usize,
-        field: CatalogNodeField,
+        focus: CatalogFocus,
         id: String,
         placeholder: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let focus = CatalogFocus::Node {
-            index,
-            field: field.clone(),
-        };
         let focused = state.focus.as_ref() == Some(&focus);
         let current = state.field_value(&focus);
         let (display, cursor) = if focused {
@@ -75,6 +105,42 @@ impl SaberApp {
                 app.focus_catalog_field(focus.clone(), cx);
             }))
             .into_any_element()
+    }
+
+    fn catalog_input(
+        &self,
+        state: &CatalogState,
+        index: usize,
+        field: CatalogNodeField,
+        id: String,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.catalog_focus_input(
+            state,
+            CatalogFocus::Node { index, field },
+            id,
+            placeholder,
+            cx,
+        )
+    }
+
+    fn catalog_type_input(
+        &self,
+        state: &CatalogState,
+        index: usize,
+        field: CatalogTypeField,
+        id: String,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.catalog_focus_input(
+            state,
+            CatalogFocus::Type { index, field },
+            id,
+            placeholder,
+            cx,
+        )
     }
 
     fn catalog_checkbox<F>(
@@ -130,6 +196,7 @@ impl SaberApp {
         let path = state.path.clone();
         let is_fragment = state.is_fragment;
         let names = state.node_names();
+        let type_count = state.type_names().len();
         let issue_count = state.total_issue_count();
         let mode = state.mode;
         let search_focused = state.focus == Some(CatalogFocus::Search);
@@ -177,9 +244,18 @@ impl SaberApp {
                             .text_size(px(10.0))
                             .text_color(rgb(MUTED))
                             .child(format!(
-                                "{} node{}",
+                                "{} node{}{}",
                                 names.len(),
-                                if names.len() == 1 { "" } else { "s" }
+                                if names.len() == 1 { "" } else { "s" },
+                                if is_fragment {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        " · {} type{}",
+                                        type_count,
+                                        if type_count == 1 { "" } else { "s" }
+                                    )
+                                }
                             )),
                     ),
             )
@@ -296,50 +372,608 @@ impl SaberApp {
             .filter(|(_, name)| needle.is_empty() || name.to_lowercase().contains(&needle))
             .map(|(index, name)| (index, name.clone()))
             .collect();
-        if visible.is_empty() {
-            container = container.child(
+
+        let mut column = div()
+            .max_w(px(1080.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.render_catalog_types_section(state, cx));
+
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for (index, name) in visible {
+            let entry = state
+                .node_value(&name)
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            cards.push(self.render_catalog_node_card(state, index, &name, &entry, cx));
+        }
+
+        if full_names.is_empty() {
+            column = column.child(
                 div()
-                    .flex_1()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .py_6()
                     .text_size(px(11.0))
                     .text_color(rgb(MUTED))
-                    .child(if full_names.is_empty() {
-                        "No nodes in this catalog. Use + Add node to create one."
-                    } else {
-                        "No nodes match the filter."
-                    }),
+                    .child("No nodes in this catalog. Use + Add node to create one."),
+            );
+        } else if cards.is_empty() {
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .py_6()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child("No nodes match the filter."),
             );
         } else {
-            let mut cards: Vec<AnyElement> = Vec::new();
-            for (index, name) in visible {
-                let entry = state
-                    .node_value(&name)
+            column = column.children(cards);
+        }
+
+        container = container.child(
+            div()
+                .id("catalog-nodes-scroll")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_y_scroll()
+                .px_3()
+                .py_3()
+                .child(column),
+        );
+
+        container.into_any_element()
+    }
+
+    fn render_catalog_types_section(
+        &self,
+        state: &CatalogState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if state.is_fragment {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(section_label("TYPES"))
+                .child(muted_hint(
+                    "Top-level types are unavailable in fragments — declare shared nominal types in the directory's .saber catalog.",
+                ))
+                .into_any_element();
+        }
+        let names = state.type_names();
+        let collapsed = state.types_collapsed;
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("catalog-types-toggle")
+                    .px_1()
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(if collapsed { "▸" } else { "▾" })
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        if app.with_active_catalog(|state| state.toggle_types_collapsed()) {
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(section_label("TYPES"))
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "{} type{}",
+                        names.len(),
+                        if names.len() == 1 { "" } else { "s" }
+                    )),
+            )
+            .child(div().flex_1());
+        if !collapsed {
+            for (label, kind, id) in [
+                ("+ Record", TypeDeclKind::Record, "catalog-add-type-record"),
+                ("+ Enum", TypeDeclKind::Enum, "catalog-add-type-enum"),
+                ("+ Alias", TypeDeclKind::Alias, "catalog-add-type-alias"),
+            ] {
+                header = header.child(self.small_button(
+                    id.into(),
+                    label.into(),
+                    false,
+                    cx,
+                    move |app, _window, cx| app.catalog_add_type(kind, cx),
+                ));
+            }
+        }
+        let mut section = div().flex().flex_col().gap_2().child(header);
+        if collapsed {
+            if !names.is_empty() {
+                section = section.child(muted_hint(format!(
+                    "{} type declaration{} hidden.",
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" }
+                )));
+            }
+        } else {
+            for (index, name) in names.iter().enumerate() {
+                let decl = state
+                    .type_value(name)
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({}));
-                cards.push(self.render_catalog_node_card(state, index, &name, &entry, cx));
+                section = section
+                    .child(self.render_catalog_type_card(state, index, name, &decl, &names, cx));
             }
-            container = container.child(
+            if names.is_empty() {
+                section = section.child(muted_hint(
+                    "No nominal types declared. Use + Record, + Enum, or + Alias to add one.",
+                ));
+            }
+        }
+        section
+            .child(muted_hint(
+                "Tab moves between fields; selectors cycle with ←/→ or Space; Esc clears focus.",
+            ))
+            .into_any_element()
+    }
+
+    fn render_catalog_type_card(
+        &self,
+        state: &CatalogState,
+        index: usize,
+        name: &str,
+        decl: &Value,
+        names: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = decl
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("record")
+            .to_string();
+        let name_for_remove = name.to_string();
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(catalog_badge(kind.clone(), ACCENT))
+            .child(div().w(px(190.0)).child(self.catalog_type_input(
+                state,
+                index,
+                CatalogTypeField::Name,
+                format!("catalog-type-name-{index}"),
+                "TypeName",
+                cx,
+            )));
+        for (label, decl_kind) in [
+            ("record", TypeDeclKind::Record),
+            ("enum", TypeDeclKind::Enum),
+            ("alias", TypeDeclKind::Alias),
+        ] {
+            header = header.child(self.small_button(
+                format!("catalog-type-kind-{index}-{label}"),
+                label.into(),
+                kind == label,
+                cx,
+                move |app, _window, cx| {
+                    if app.with_active_catalog(|state| state.set_type_kind(index, decl_kind)) {
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        header = header
+            .child(
                 div()
-                    .id("catalog-nodes-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py_3()
-                    .child(
-                        div()
-                            .max_w(px(1080.0))
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .children(cards),
-                    ),
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("typeParams"),
+            )
+            .child(div().w(px(140.0)).child(self.catalog_type_input(
+                state,
+                index,
+                CatalogTypeField::TypeParams,
+                format!("catalog-type-params-{index}"),
+                "T, U",
+                cx,
+            )))
+            .child(div().flex_1())
+            .child(self.small_button(
+                format!("catalog-type-up-{index}"),
+                "↑".into(),
+                false,
+                cx,
+                move |app, _window, cx| {
+                    if app.with_active_catalog(|state| state.move_type_step(index, -1)) {
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(self.small_button(
+                format!("catalog-type-down-{index}"),
+                "↓".into(),
+                false,
+                cx,
+                move |app, _window, cx| {
+                    if app.with_active_catalog(|state| state.move_type_step(index, 1)) {
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(self.small_button(
+                format!("catalog-type-remove-{index}"),
+                "×".into(),
+                false,
+                cx,
+                move |app, _window, cx| {
+                    if app.with_active_catalog(|state| state.remove_type(index)) {
+                        app.status = format!("Removed type '{name_for_remove}'");
+                        cx.notify();
+                    }
+                },
+            ));
+
+        let mut card = div().flex().flex_col().gap_2().child(header);
+        if let Some(hint) = type_name_hint(name, names) {
+            card = card.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(WARNING))
+                    .child(hint),
             );
         }
 
-        container.into_any_element()
+        match kind.as_str() {
+            "record" => {
+                let fields = decl
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut section = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(section_label("FIELDS"));
+                if fields.is_empty() {
+                    section = section.child(muted_hint("No fields yet."));
+                }
+                for (field_index, _field) in fields.iter().enumerate() {
+                    let row = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w(px(0.0)).child(self.catalog_type_input(
+                            state,
+                            index,
+                            CatalogTypeField::FieldName(field_index),
+                            format!("catalog-type-field-name-{index}-{field_index}"),
+                            "name",
+                            cx,
+                        )))
+                        .child(div().w(px(130.0)).child(self.catalog_type_input(
+                            state,
+                            index,
+                            CatalogTypeField::FieldType(field_index),
+                            format!("catalog-type-field-type-{index}-{field_index}"),
+                            "type",
+                            cx,
+                        )))
+                        .child(self.small_button(
+                            format!("catalog-type-field-up-{index}-{field_index}"),
+                            "↑".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                if app.with_active_catalog(|state| {
+                                    state.move_type_field(index, None, field_index, -1)
+                                }) {
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(self.small_button(
+                            format!("catalog-type-field-down-{index}-{field_index}"),
+                            "↓".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                if app.with_active_catalog(|state| {
+                                    state.move_type_field(index, None, field_index, 1)
+                                }) {
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .child(self.small_button(
+                            format!("catalog-type-field-remove-{index}-{field_index}"),
+                            "×".into(),
+                            false,
+                            cx,
+                            move |app, _window, cx| {
+                                if app.with_active_catalog(|state| {
+                                    state.remove_type_field(index, None, field_index)
+                                }) {
+                                    cx.notify();
+                                }
+                            },
+                        ));
+                    section = section.child(row);
+                }
+                section = section.child(self.small_button(
+                    format!("catalog-type-add-field-{index}"),
+                    "+ Add field".into(),
+                    false,
+                    cx,
+                    move |app, _window, cx| {
+                        if app.with_active_catalog(|state| {
+                            state.add_type_field(index, None);
+                        }) {
+                            cx.notify();
+                        }
+                    },
+                ));
+                card = card.child(section);
+            }
+            "enum" => {
+                let variants = decl
+                    .get("variants")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut section = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(section_label("VARIANTS"));
+                if variants.is_empty() {
+                    section = section.child(muted_hint("No variants yet."));
+                }
+                for (variant_index, variant) in variants.iter().enumerate() {
+                    let variant_fields = variant
+                        .get("fields")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut variant_box = div().flex().flex_col().gap_1().pl_2().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(40.0))
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("variant"),
+                            )
+                            .child(div().flex_1().min_w(px(0.0)).child(self.catalog_type_input(
+                                state,
+                                index,
+                                CatalogTypeField::VariantName(variant_index),
+                                format!("catalog-type-variant-name-{index}-{variant_index}"),
+                                "Variant",
+                                cx,
+                            )))
+                            .child(self.small_button(
+                                format!("catalog-type-variant-up-{index}-{variant_index}"),
+                                "↑".into(),
+                                false,
+                                cx,
+                                move |app, _window, cx| {
+                                    if app.with_active_catalog(|state| {
+                                        state.move_type_variant(index, variant_index, -1)
+                                    }) {
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(self.small_button(
+                                format!("catalog-type-variant-down-{index}-{variant_index}"),
+                                "↓".into(),
+                                false,
+                                cx,
+                                move |app, _window, cx| {
+                                    if app.with_active_catalog(|state| {
+                                        state.move_type_variant(index, variant_index, 1)
+                                    }) {
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(self.small_button(
+                                format!("catalog-type-variant-remove-{index}-{variant_index}"),
+                                "×".into(),
+                                false,
+                                cx,
+                                move |app, _window, cx| {
+                                    if app.with_active_catalog(|state| {
+                                        state.remove_type_variant(index, variant_index)
+                                    }) {
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                    );
+                    if variant_fields.is_empty() {
+                        variant_box = variant_box.child(muted_hint("Unit variant (no fields)."));
+                    }
+                    for (field_index, _field) in variant_fields.iter().enumerate() {
+                        variant_box = variant_box.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w(px(40.0))
+                                        .text_size(px(9.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("field"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(self.catalog_type_input(
+                                            state,
+                                            index,
+                                            CatalogTypeField::VariantFieldName(
+                                                variant_index,
+                                                field_index,
+                                            ),
+                                            format!(
+                                                "catalog-type-variant-field-name-{index}-{variant_index}-{field_index}"
+                                            ),
+                                            "name",
+                                            cx,
+                                        )),
+                                )
+                                .child(div().w(px(120.0)).child(self.catalog_type_input(
+                                    state,
+                                    index,
+                                    CatalogTypeField::VariantFieldType(
+                                        variant_index,
+                                        field_index,
+                                    ),
+                                    format!(
+                                        "catalog-type-variant-field-type-{index}-{variant_index}-{field_index}"
+                                    ),
+                                    "type",
+                                    cx,
+                                )))
+                                .child(self.small_button(
+                                    format!(
+                                        "catalog-type-variant-field-up-{index}-{variant_index}-{field_index}"
+                                    ),
+                                    "↑".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        if app.with_active_catalog(|state| {
+                                            state.move_type_field(
+                                                index,
+                                                Some(variant_index),
+                                                field_index,
+                                                -1,
+                                            )
+                                        }) {
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!(
+                                        "catalog-type-variant-field-down-{index}-{variant_index}-{field_index}"
+                                    ),
+                                    "↓".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        if app.with_active_catalog(|state| {
+                                            state.move_type_field(
+                                                index,
+                                                Some(variant_index),
+                                                field_index,
+                                                1,
+                                            )
+                                        }) {
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .child(self.small_button(
+                                    format!(
+                                        "catalog-type-variant-field-remove-{index}-{variant_index}-{field_index}"
+                                    ),
+                                    "×".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        if app.with_active_catalog(|state| {
+                                            state.remove_type_field(
+                                                index,
+                                                Some(variant_index),
+                                                field_index,
+                                            )
+                                        }) {
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                        );
+                    }
+                    variant_box = variant_box.child(self.small_button(
+                        format!("catalog-type-variant-add-field-{index}-{variant_index}"),
+                        "+ Add field".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            if app.with_active_catalog(|state| {
+                                state.add_type_field(index, Some(variant_index));
+                            }) {
+                                cx.notify();
+                            }
+                        },
+                    ));
+                    section = section.child(variant_box);
+                }
+                section = section.child(self.small_button(
+                    format!("catalog-type-add-variant-{index}"),
+                    "+ Add variant".into(),
+                    false,
+                    cx,
+                    move |app, _window, cx| {
+                        if app.with_active_catalog(|state| {
+                            state.add_type_variant(index);
+                        }) {
+                            cx.notify();
+                        }
+                    },
+                ));
+                card = card.child(section);
+            }
+            "alias" => {
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(section_label("TARGET TYPE"))
+                        .child(div().max_w(px(260.0)).child(self.catalog_type_input(
+                            state,
+                            index,
+                            CatalogTypeField::AliasType,
+                            format!("catalog-type-alias-{index}"),
+                            "int",
+                            cx,
+                        ))),
+                );
+            }
+            _ => {}
+        }
+
+        div()
+            .id(format!("catalog-type-card-{index}"))
+            .relative()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(chamfer_surface(
+                Some(rgb(NODE_BG)),
+                Some((1.0, rgb(BORDER))),
+                6.0,
+            ))
+            .child(card)
+            .into_any_element()
     }
 
     fn render_catalog_node_card(
@@ -350,9 +984,13 @@ impl SaberApp {
         entry: &Value,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_graph = catalog_editor::node_is_graph(entry);
+        let is_primitive = catalog_editor::node_is_primitive(entry);
+        let is_builtin = catalog_editor::node_is_builtin(entry);
+        let fixed_contract = is_primitive || is_builtin;
+        let is_graph = !fixed_contract && catalog_editor::node_is_graph(entry);
+        let is_script = !fixed_contract && !is_graph;
         let language = catalog_editor::node_language(entry).to_string();
-        let abstract_node = catalog_editor::node_is_abstract(entry);
+        let abstract_node = !fixed_contract && catalog_editor::node_is_abstract(entry);
         let collapsed = state.collapsed.contains(name);
         let issues = state
             .validation
@@ -384,6 +1022,15 @@ impl SaberApp {
         let node_name_for_delete = name.to_string();
         let grip_id = format!("catalog-grip-{name}");
         let collapse_id = format!("catalog-collapse-{name}");
+        let (kind_label, kind_color) = if is_primitive {
+            ("primitive", ACCENT)
+        } else if is_builtin {
+            ("built-in", ACCENT)
+        } else if is_graph {
+            ("graph", ACCENT)
+        } else {
+            ("script", OK)
+        };
         let header = div()
             .flex()
             .items_center()
@@ -429,12 +1076,23 @@ impl SaberApp {
                     .text_color(rgb(TEXT))
                     .child(name.to_string()),
             )
-            .child(catalog_badge(
-                if is_graph { "graph" } else { "script" },
-                if is_graph { ACCENT } else { OK },
-            ))
-            .when(!is_graph, |row| {
+            .child(catalog_badge(kind_label, kind_color))
+            .when(is_script, |row| {
                 row.child(catalog_badge(language.clone(), MUTED))
+            })
+            .when(is_primitive, |row| {
+                let intrinsic = catalog_editor::node_intrinsic(entry);
+                row.child(catalog_badge(
+                    format!(
+                        "intrinsic: {}",
+                        if intrinsic.is_empty() {
+                            "—"
+                        } else {
+                            &intrinsic
+                        }
+                    ),
+                    MUTED,
+                ))
             })
             .when(abstract_node, |row| {
                 row.child(catalog_badge("abstract", ACCENT))
@@ -488,7 +1146,6 @@ impl SaberApp {
                     },
                 ))
             });
-
         let mut body = div().flex().flex_col().gap_2();
         if collapsed {
             let inputs = catalog_editor::node_pins(entry, false)
@@ -513,10 +1170,22 @@ impl SaberApp {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            let source = if is_graph {
-                entry.get("graph").and_then(Value::as_str).unwrap_or("")
+            let source = if is_primitive {
+                format!("primitive · {}", catalog_editor::node_intrinsic(entry))
+            } else if is_builtin {
+                "built-in".to_string()
+            } else if is_graph {
+                entry
+                    .get("graph")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
             } else {
-                entry.get("script").and_then(Value::as_str).unwrap_or("")
+                entry
+                    .get("script")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
             };
             body = body.child(
                 div()
@@ -532,8 +1201,121 @@ impl SaberApp {
                         if source.is_empty() {
                             "(no file)"
                         } else {
-                            source
+                            source.as_str()
                         },
+                    )),
+            );
+        } else if fixed_contract {
+            let intrinsic = catalog_editor::node_intrinsic(entry);
+            let (exec_in, exec_out) = catalog_editor::node_exec(entry);
+            let inputs = catalog_editor::node_pins(entry, false)
+                .iter()
+                .map(|pin| {
+                    format!(
+                        "{}: {}",
+                        catalog_editor::pin_name(pin),
+                        catalog_editor::pin_type(pin)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let outputs = catalog_editor::node_pins(entry, true)
+                .iter()
+                .map(|pin| {
+                    format!(
+                        "{}: {}",
+                        catalog_editor::pin_name(pin),
+                        catalog_editor::pin_type(pin)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let label = if is_primitive {
+                "primitive"
+            } else {
+                "built-in"
+            };
+            let mut summary = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(section_label("FIXED CONTRACT"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(catalog_badge(label, ACCENT))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(TEXT))
+                                .child(format!(
+                                    "{} · {}",
+                                    label,
+                                    if intrinsic.is_empty() {
+                                        "(no intrinsic)"
+                                    } else {
+                                        &intrinsic
+                                    }
+                                )),
+                        ),
+                )
+                .child(muted_hint(format!(
+                    "kind: {}   intrinsic: {}   exec: {}/{}",
+                    label,
+                    if intrinsic.is_empty() {
+                        "—"
+                    } else {
+                        &intrinsic
+                    },
+                    exec_in,
+                    exec_out
+                )))
+                .child(muted_hint(format!(
+                    "inputs: {}",
+                    if inputs.is_empty() { "—" } else { &inputs }
+                )))
+                .child(muted_hint(format!(
+                    "outputs: {}",
+                    if outputs.is_empty() { "—" } else { &outputs }
+                )));
+            let effects = catalog_editor::node_effects(entry);
+            if !effects.is_empty() {
+                summary = summary.child(muted_hint(format!("effects: {}", effects.join(", "))));
+            }
+            let type_params = catalog_editor::node_type_params(entry);
+            if !type_params.is_empty() {
+                summary = summary.child(muted_hint(format!(
+                    "typeParams: {}",
+                    type_params.join(", ")
+                )));
+            }
+            if catalog_editor::node_has_error(entry) {
+                summary = summary.child(muted_hint("error: present"));
+            }
+            summary = summary.child(muted_hint(
+                "Primitive nodes have fixed intrinsic contracts; they cannot be converted to script/graph or have contract fields edited.",
+            ));
+            body = body.child(summary);
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("Comment"),
+                    )
+                    .child(self.catalog_input(
+                        state,
+                        index,
+                        CatalogNodeField::Comment,
+                        format!("catalog-comment-{name}"),
+                        "optional comment…",
+                        cx,
                     )),
             );
         } else {
@@ -557,9 +1339,7 @@ impl SaberApp {
                     active,
                     cx,
                     move |app, _window, cx| {
-                        if app.with_active_catalog(|state| state.set_node_kind(index, graph_kind)) {
-                            cx.notify();
-                        }
+                        app.catalog_set_node_kind(index, graph_kind, cx);
                     },
                 ));
             }
@@ -738,12 +1518,10 @@ impl SaberApp {
             body = body.child(source);
 
             // CONTRACT
-            let (exec_in, exec_out) = catalog_editor::node_exec(entry);
-            let _ = (exec_in, exec_out);
             let mut contract = div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_2()
                 .child(section_label("CONTRACT"));
             contract = contract.child(
                 div()
@@ -826,47 +1604,183 @@ impl SaberApp {
                             )),
                     ),
             );
-            if abstract_node {
-                contract = contract.child(
+
+            // Invocation
+            let invocation = catalog_editor::node_invocation(entry);
+            let persistent = invocation == saber_core::model::NodeInvocation::Persistent;
+            let invocation_focus = state.focus
+                == Some(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::Invocation,
+                });
+            let mut invocation_row = div().flex().items_center().gap_2().child(
+                div()
+                    .w(px(74.0))
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Invocation"),
+            );
+            if is_script && !abstract_node {
+                invocation_row = invocation_row
+                    .child(self.small_button(
+                        format!("catalog-invocation-{name}"),
+                        format!(
+                            "Invocation: {}",
+                            if persistent { "Persistent" } else { "Stateless" }
+                        ),
+                        persistent || invocation_focus,
+                        cx,
+                        move |app, _window, cx| {
+                            app.catalog_toggle_invocation(index, cx);
+                        },
+                    ))
+                    .child(muted_hint(
+                        "Persistent scripts validate exec 1/1 (auto-set on toggle) and receive an inbox session parameter.",
+                    ));
+            } else {
+                let reason = if abstract_node {
+                    "Stateless (abstract nodes cannot be persistent)"
+                } else if is_graph {
+                    "Stateless (graph nodes do not support persistent invocation)"
+                } else {
+                    "Stateless"
+                };
+                invocation_row = invocation_row.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(px(10.5))
                         .text_color(rgb(MUTED))
-                        .child("Abstract nodes may define output mock values."),
+                        .child(reason),
                 );
             }
-            let has_error = catalog_editor::node_has_error(entry);
-            contract = contract.child(div().flex().items_center().gap_3().child(
-                self.catalog_checkbox(
-                    format!("catalog-error-toggle-{name}"),
-                    "Error pin",
-                    has_error,
+            contract = contract.child(invocation_row);
+
+            // Effects
+            let pure = catalog_editor::node_is_pure(entry);
+            let mut effects_row = div().flex().items_center().gap_2().child(
+                div()
+                    .w(px(74.0))
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Effects"),
+            );
+            if pure {
+                effects_row = effects_row.child(div().flex_1().child(input_box(
+                    format!("catalog-effects-{name}"),
+                    "",
+                    0,
+                    false,
+                    "Disabled for pure 0/0 nodes",
+                )));
+            } else {
+                effects_row = effects_row.child(div().flex_1().child(self.catalog_input(
+                    state,
+                    index,
+                    CatalogNodeField::Effects,
+                    format!("catalog-effects-{name}"),
+                    "e.g. fs.read, time",
                     cx,
-                    move |app, _cx| {
-                        app.with_active_catalog(|state| state.set_error_enabled(index, !has_error));
-                    },
-                ),
-            ));
+                )));
+            }
+            contract = contract.child(effects_row).child(muted_hint(if pure {
+                "Pure nodes (exec 0/0) cannot declare effects."
+            } else {
+                "Comma- or space-separated effect labels (e.g. fs.read, time); leave empty for opaque/undeclared."
+            }));
+
+            // Type parameters
+            contract = contract
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(74.0))
+                                .text_size(px(10.0))
+                                .text_color(rgb(MUTED))
+                                .child("Type params"),
+                        )
+                        .child(div().flex_1().child(self.catalog_input(
+                            state,
+                            index,
+                            CatalogNodeField::TypeParams,
+                            format!("catalog-type-params-node-{name}"),
+                            "T, U",
+                            cx,
+                        ))),
+                )
+                .child(muted_hint(
+                    "Comma- or space-separated identifiers referenced in pin types (T, list<T>); removing a parameter drops stale typeConstraints.",
+                ));
+
+            // Error pin
+            let has_error = catalog_editor::node_has_error(entry);
+            contract = contract.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(self.catalog_checkbox(
+                        format!("catalog-error-toggle-{name}"),
+                        "Error pin",
+                        has_error,
+                        cx,
+                        move |app, _cx| {
+                            app.with_active_catalog(|state| {
+                                state.set_error_enabled(index, !has_error)
+                            });
+                        },
+                    ))
+                    .child(muted_hint("Error pins always use structured Error.")),
+            );
             if has_error {
                 contract = contract.child(
                     div()
                         .flex()
+                        .items_end()
                         .gap_2()
-                        .child(div().flex_1().child(self.catalog_input(
-                            state,
-                            index,
-                            CatalogNodeField::ErrorName,
-                            format!("catalog-error-name-{name}"),
-                            "error",
-                            cx,
-                        )))
-                        .child(div().flex_1().child(self.catalog_input(
-                            state,
-                            index,
-                            CatalogNodeField::ErrorType,
-                            format!("catalog-error-type-{name}"),
-                            "string",
-                            cx,
-                        ))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("Error name"),
+                                )
+                                .child(self.catalog_input(
+                                    state,
+                                    index,
+                                    CatalogNodeField::ErrorName,
+                                    format!("catalog-error-name-{name}"),
+                                    "error",
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w(px(110.0))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("Error type (read-only)"),
+                                )
+                                .child(input_box(
+                                    format!("catalog-error-type-{name}"),
+                                    "Error",
+                                    5,
+                                    false,
+                                    "Error",
+                                )),
+                        ),
                 );
             }
             body = body.child(contract);
@@ -883,7 +1797,7 @@ impl SaberApp {
                     .flex_col()
                     .gap_1()
                     .child(section_label(heading));
-                for (pin_index, _pin) in pins.iter().enumerate() {
+                for (pin_index, pin) in pins.iter().enumerate() {
                     let name_field = if outputs {
                         CatalogNodeField::OutputName(pin_index)
                     } else {
@@ -894,6 +1808,29 @@ impl SaberApp {
                     } else {
                         CatalogNodeField::InputType(pin_index)
                     };
+                    let class_field = if outputs {
+                        CatalogNodeField::OutputValueClass(pin_index)
+                    } else {
+                        CatalogNodeField::InputValueClass(pin_index)
+                    };
+                    let class_focus = state.focus
+                        == Some(CatalogFocus::Node {
+                            index,
+                            field: class_field,
+                        });
+                    let class = value_class_label(pin);
+                    let class_button = self.small_button(
+                        format!(
+                            "catalog-{}-value-class-{name}-{pin_index}",
+                            if outputs { "output" } else { "input" }
+                        ),
+                        format!("class: {class}"),
+                        class_focus || class != "Auto",
+                        cx,
+                        move |app, _window, cx| {
+                            app.catalog_cycle_pin_value_class(index, outputs, pin_index, false, cx);
+                        },
+                    );
                     let top_row = div()
                         .flex()
                         .items_center()
@@ -909,7 +1846,7 @@ impl SaberApp {
                             if outputs { "output" } else { "input" },
                             cx,
                         )))
-                        .child(div().w(px(90.0)).child(self.catalog_input(
+                        .child(div().w(px(78.0)).child(self.catalog_input(
                             state,
                             index,
                             type_field,
@@ -920,6 +1857,7 @@ impl SaberApp {
                             "int",
                             cx,
                         )))
+                        .child(div().w(px(96.0)).child(class_button))
                         .child(self.small_button(
                             format!(
                                 "catalog-remove-{}-{name}-{pin_index}",
@@ -1031,29 +1969,29 @@ impl SaberApp {
                 pins_row = pins_row.child(column);
             }
             body = body.child(pins_row);
+        }
 
-            if has_issues {
-                let mut issue_rows = div()
-                    .p_2()
-                    .relative()
-                    .child(chamfer_surface(
-                        Some(rgb(0x1a1f2b)),
-                        Some((1.0, rgb(ERROR))),
-                        4.0,
-                    ))
-                    .flex()
-                    .flex_col()
-                    .gap_0p5();
-                for issue in &issues {
-                    issue_rows = issue_rows.child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(ERROR))
-                            .child(issue.clone()),
-                    );
-                }
-                body = body.child(issue_rows);
+        if has_issues {
+            let mut issue_rows = div()
+                .p_2()
+                .relative()
+                .child(chamfer_surface(
+                    Some(rgb(0x1a1f2b)),
+                    Some((1.0, rgb(ERROR))),
+                    4.0,
+                ))
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            for issue in &issues {
+                issue_rows = issue_rows.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(ERROR))
+                        .child(issue.clone()),
+                );
             }
+            body = body.child(issue_rows);
         }
 
         let delete_name = name.to_string();

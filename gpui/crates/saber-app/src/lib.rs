@@ -9,6 +9,8 @@ mod canvas_input;
 mod canvas_ui;
 mod catalog_editor;
 pub(crate) use catalog_editor::{CatalogFocus, CatalogNodeField, CatalogState, CatalogViewMode};
+mod catalog_types;
+pub(crate) use catalog_types::CatalogTypeField;
 mod catalog_rename;
 pub(crate) use catalog_rename::RenameCatalogNodeState;
 mod catalog_ui;
