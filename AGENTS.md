@@ -52,6 +52,7 @@ Relevant environment overrides: `SABER_CLI`, `SABER_BACKEND`, `SABER_PYTHON`, `S
 
 ### `saber-core` (pure domain model)
 
+- `schema.rs`, `intrinsics.rs`, `report.rs`, `node_authoring.rs` — embedded `schema/type-system.json` + `intrinsics.json` lookups, `saber builtins --json` parser/model + project primitive entry builder, structured run/test report parsers, and shared authoring validation helpers (error pin normalization, invocation, effects, valueClass, contextual pin types).
 - `excalidraw.rs` — Excalidraw import/serialization; `.excalidraw` remains a standard Excalidraw document with Saber metadata carried by element/config conventions plus sidecars (`.saber`, `.tests`, `.vars`, `.signals`).
 - `model.rs`, `catalog.rs` — project/catalog types and `.saber` parsing/validation, including pending single-node fragments and abstract-node `mock` pins.
 - `canvas.rs`, `edge_path.rs`, `wiring.rs`, `order.rs`, `navigation.rs`, `comments.rs` — canvas geometry, pin layout, edge routing (straight/curved/orthogonal with rounded elbows and waypoints), connection validation, node ordering, directional navigation, comment/sticky styling.
@@ -63,7 +64,7 @@ Relevant environment overrides: `SABER_CLI`, `SABER_BACKEND`, `SABER_PYTHON`, `S
 
 ### `saber-host` (headless services)
 
-- `workspace.rs` — workspace scan/read/write/create/delete/rename, project directory creation, compiler backend discovery/spawning, check/run/trace/test parsing, docstrings, backend status.
+- `workspace.rs` — workspace scan/read/write/create/delete/rename, project directory creation, compiler backend discovery/spawning, check/run/trace/test parsing, `builtins_catalog()` (`saber builtins --json` for the intrinsic picker with graceful older-backend errors), docstrings, backend status.
 - `terminal.rs` — PTY terminal management (`portable-pty`) with shell/PATH helpers and output/exit streams.
 - `opencode.rs` — OpenCode CLI wrapper (connection test, permission rules, session create/wait).
 - `config.rs` — JSON config persistence (recent projects, last project, edge style, grid snap, theme id/mode, fonts, keybindings, OpenCode connection settings). Config lives at `$SABER_IDE_CONFIG_DIR/config.json` if set, else `$XDG_CONFIG_HOME/saber-ide/config.json`, else `$HOME/.config/saber-ide/config.json`.
@@ -84,7 +85,8 @@ Keep code split by concern; add new behavior to the matching module instead of g
 - `hint_mode.rs`, `hint_modal.rs`, `hint_ui.rs` — keyboard hint layer: persistent centered top-bar section finder (`Alt+S` opens its dropdown palette in place, typing filters sections), per-section/per-modal filter opened with `s` (Explorer, Nodes, Variables & Signals, and Inspector use built-in in-section filters with arrow-key result navigation; dialogs render the filter row right after the title and replace dialog contents with filtered results while filtering) and sticky numbered actions/groups (`1–9`, `Tab` cycles modal groups), auto-armed modals and mouse-focused sections; named-section filters reset when the section loses focus. Sidebar Explorer/Nodes/Variables sections hint only section actions (reserved native icon/text/badge slots) and give filtered rows a native trailing badge gutter only while a filter is active; larger/filled buttons keep corner overlay badges that poke outside the top-right edge, with a contrasting style on filled buttons. Keep hint surfaces to ≤9 numbered slots by grouping or filtering instead of creating monolithic modals; modals default to armed hints and `Esc` steps back to armed hints before closing.
 - `theme.rs`, `fonts.rs`, `widgets.rs`, `icons.rs` — shared rendering/theming/icons/font helpers.
 - `text_buffer.rs`, `text_editor.rs` — editor buffers, syntax highlighting, selection, find/replace.
-- `catalog_editor.rs`, `catalog_ui.rs`, `catalog_rename.rs` — visual `.saber` catalog editor (canvas-style node cards, drag reorder, Visual/JSON toggle, validation) and node rename with reference preview/update across `.tests`, graphs, script functions and fragment/script files.
+- `catalog_editor.rs`, `catalog_ui.rs`, `catalog_types.rs`, `catalog_rename.rs` — visual `.saber` catalog editor (canvas-style node cards, drag reorder, Visual/JSON toggle, validation), inline node/pin metadata editing (invocation, effects, typeParams, valueClass, read-only `Error` pins, fixed-contract primitive cards), structured top-level `types` editor (record/enum/alias over the JSON model), and node rename with reference preview/update across `.tests`, graphs, script functions and fragment/script files.
+- `intrinsic_picker.rs` — `+ Add primitive` picker backed by `saber_host::workspace::builtins_catalog()` (`saber builtins --json`), inserting compiler-valid project primitive entries under unique local keys.
 - `sidecar.rs`, `signals_editor.rs`, `tests_editor.rs` — shared visual/raw JSON sidecar state plus visual editors for `.signals` and `.tests` with validation, add/remove/edit flows, and Visual/JSON toggles.
 - Unit tests live in `src/tests.rs`.
 
