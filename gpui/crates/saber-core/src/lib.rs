@@ -20,6 +20,7 @@ pub mod keybindings;
 pub mod literals;
 pub mod model;
 pub mod navigation;
+pub mod node_authoring;
 pub mod node_contract;
 pub mod node_edit;
 pub mod node_rename;

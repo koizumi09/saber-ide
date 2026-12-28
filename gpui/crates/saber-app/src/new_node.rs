@@ -220,6 +220,7 @@ impl NewNodeState {
             error_type: self.error_type.value.clone(),
             is_abstract: self.is_abstract,
             comment: self.comment.value.clone(),
+            invocation: saber_core::model::NodeInvocation::Stateless,
         }
     }
 

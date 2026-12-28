@@ -1,7 +1,8 @@
 //! Agent-assisted new-node validation, scaffolding, and prompt composition,
 //! ported from `src/lib/agentNode.ts`.
 
-use crate::model::ProjectModel;
+use crate::catalog::normalize_error_pin_type;
+use crate::model::{NodeInvocation, ProjectModel};
 use crate::scaffold::{
     CreateBaseNodeInput, PreparedNodeScaffold, prepare_base_node, prepare_simple_contract_node,
     simple_contract_input, validate_base_node_input, validate_simple_contract_node,
@@ -77,12 +78,15 @@ pub fn summarize_contract(contract: &CreateBaseNodeInput) -> String {
         ),
         format!("Inputs: {}", format_pins(&contract.inputs)),
         format!("Outputs: {}", format_pins(&contract.outputs)),
+        format!("Invocation: {}", contract.invocation.as_str()),
     ];
     if contract.error_enabled {
+        let error_type =
+            normalize_error_pin_type(&contract.error_type).unwrap_or_else(|_| "Error".to_string());
         lines.push(format!(
             "Error output: {}: {}",
             contract.error_name.trim(),
-            contract.error_type.trim()
+            error_type
         ));
     } else {
         lines.push("Error output: (none)".into());
@@ -167,9 +171,10 @@ fn language_constraints(language: &str) -> Vec<&'static str> {
     }
     vec![
         "- Rust scripts provide a top-level function named after the node; use synchronous functions and panic! for failures.",
-        "- Map catalog types to Rust as: int -> i64, float -> f64, string -> String, bytes -> Vec<u8>, Value -> SaberValue, list<T> -> Vec<T>, map<string, T> -> HashMap<String, T>.",
+        "- Map catalog types to Rust as: int -> i64, float -> f64, string -> String, bytes -> Vec<u8>, Value/Error/Result<T>/nominal -> SaberValue, list<T> -> Vec<T>, map<string, T> -> HashMap<String, T>.",
         "- Return the single output directly, multiple outputs as a tuple `(T1, T2, ...)`, and zero outputs as `()`.",
-        "- `Value` values are JSON-compatible SaberValue variants (Null, Bool, Int, Float, String, List, Map).",
+        "- `Value` is the dynamic SaberValue tree with variants Null, Bool, Int, Float, String, Bytes, List, Map (stable tags: null, bool, int, float, string, bytes, list, map); `bytes` is a raw byte sequence, not text.",
+        "- Persistent nodes (`invocation: \"persistent\"`) add a leading `inbox` parameter injected by the worker harness: `pub fn name(inbox: &mut Inbox, ...) -> ...`. Use `inbox.recv()`, `inbox.try_recv()`, or `inbox.set_wakeup(...)`; each message exposes `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`, and `msg.fail(...)`.",
     ]
 }
 
@@ -265,11 +270,11 @@ fn compose_simple_prompt(
             prepared.catalog_path
         ),
         format!(
-            "- Keep the fragment file a single-node catalog object: {{\"nodes\": {{\"{}\": {{ ... }}}}}}. Its filename and node key must remain {}.saber and {}.",
+            "- Keep the fragment file a single-node schema v1 catalog object: {{\"version\": 1, \"nodes\": {{\"{}\": {{ ... }}}}}}. Its filename and node key must remain {}.saber and {}.",
             prepared.node_name, prepared.node_name, prepared.node_name
         ),
         format!(
-            "- Keep language \"{language}\" and script value \"{script_metadata}\" in the node contract; define exec pins, inputs, outputs, and the optional error pin in the fragment."
+            "- Keep language \"{language}\" and script value \"{script_metadata}\" in the node contract; define exec pins, inputs, outputs, and the optional error pin in the fragment. Error pins always use type \"Error\" (structured Error payload); legacy \"string\" is rejected for new authoring."
         ),
         format!(
             "- The script must define a function named {} matching the final contract pin order and types.",
@@ -292,11 +297,14 @@ fn compose_simple_prompt(
         "- exec: {\"in\": 0 or 1, \"out\": 0 or 1}".into(),
         "- inputs: [{\"name\": \"x\", \"type\": \"int\"}, ...]".into(),
         "- outputs: [{\"name\": \"result\", \"type\": \"int\"}, ...]".into(),
-        "- error: {\"name\": \"error\", \"type\": \"string\"} (optional; requires at least one normal exec pin)".into(),
+        "- error: {\"name\": \"error\", \"type\": \"Error\"} (optional; exec nodes only, requires at least one normal exec pin; payload is always the structured Error value, not a string)".into(),
+        "- invocation: \"stateless\" (default, omitted) or \"persistent\" (script nodes only, requires exec {\"in\": 1, \"out\": 1}; persistent signature adds a leading inbox parameter: Python `def name(inbox, ...)`, Rust `fn name(inbox: &mut Inbox, ...) -> ...`; use `inbox.recv()`, `inbox.try_recv()`, `inbox.set_wakeup(...)` and message fields `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`, `msg.fail(...)`)".into(),
+        "- effects (optional, exec nodes only): dot-namespaced labels such as \"fs.read\", \"time\"; pure nodes (exec 0/0) must not declare effects.".into(),
+        "- Prefer built-in primitives/intrinsics (e.g. int.add, string.concat, bytes.push, value.tag) for canonical operations instead of reimplementing them.".into(),
         if language == "rust" {
-            "- Rust pin types must use: bool, int, float, string, bytes, Value, list<T>, map<string, T>."
+            "- Rust pin types use: bool, int, float, string, bytes, Value, list<T>, map<string, T>, and catalog nominal/type-parameter names; Error pins use type Error. Value includes Bytes and uses stable tags null/bool/int/float/string/bytes/list/map."
         } else {
-            "- Pin names used as function parameters must be valid Python identifiers; pin types are documentation/contract strings."
+            "- Pin names used as function parameters must be valid Python identifiers; pin names/type strings follow the contract (Error pins use Error; Value includes Bytes and stable tags null/bool/int/float/string/bytes/list/map)."
         }
         .into(),
         String::new(),
@@ -379,6 +387,20 @@ fn compose_expanded_prompt(
             .into(),
         "- Shell access is disabled; do not attempt to run commands.".into(),
     ];
+    lines.push(
+        "- Value is the dynamic type with variants Null, Bool, Int, Float, String, Bytes, List, Map (stable tags null/bool/int/float/string/bytes/list/map); Error pins carry structured Error values, not strings."
+            .into(),
+    );
+    lines.push(
+        "- Prefer built-in primitives/intrinsics (e.g. int.add, string.concat, bytes.push, value.tag) for canonical operations instead of reimplementing them."
+            .into(),
+    );
+    if contract.invocation == NodeInvocation::Persistent {
+        lines.push(
+            "- This node uses persistent invocation: keep the leading `inbox` parameter (injected by the worker harness). Use `inbox.recv()`, `inbox.try_recv()`, `inbox.set_wakeup(...)`; each message exposes `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`, and `msg.fail(...)`."
+                .into(),
+        );
+    }
     lines.extend(
         language_constraints(language)
             .into_iter()
@@ -488,9 +510,10 @@ mod tests {
             }],
             error_enabled: false,
             error_name: "error".into(),
-            error_type: "string".into(),
+            error_type: "Error".into(),
             is_abstract: false,
             comment: String::new(),
+            invocation: NodeInvocation::Stateless,
         };
         let input = AgentNodeInput::Expanded {
             contract,
@@ -519,5 +542,65 @@ mod tests {
                 .join(" ")
                 .contains("Prompt is required")
         );
+    }
+
+    #[test]
+    fn prompt_mentions_schema_v1_error_value_persistent_and_intrinsics() {
+        let project = project();
+        let input = AgentNodeInput::Simple {
+            name: "server".into(),
+            language: "rust".into(),
+            language_version: "1.85".into(),
+            prompt: "Serve requests.".into(),
+            autonomous: true,
+        };
+        let prepared = prepare_agent_node(&project, "nodes", &input, None, None).unwrap();
+        let prompt = compose_agent_prompt("/project", "nodes", &input, &prepared);
+        assert!(prompt.contains("\"version\": 1"), "{prompt}");
+        assert!(prompt.contains("\"type\": \"Error\""), "{prompt}");
+        assert!(prompt.contains("structured Error"), "{prompt}");
+        assert!(prompt.contains("invocation"), "{prompt}");
+        assert!(prompt.contains("inbox.recv()"), "{prompt}");
+        assert!(prompt.contains("msg.reply"), "{prompt}");
+        assert!(prompt.contains("Bytes"), "{prompt}");
+        assert!(prompt.contains("bytes"), "{prompt}");
+        assert!(prompt.contains("intrinsics"), "{prompt}");
+
+        let contract = CreateBaseNodeInput {
+            name: "server".into(),
+            language: "python".into(),
+            script_file: "server.py".into(),
+            language_version: "3.14".into(),
+            exec_in: 1,
+            exec_out: 1,
+            inputs: vec![PinInput {
+                name: "op".into(),
+                data_type: "string".into(),
+                mock: None,
+            }],
+            outputs: vec![PinInput {
+                name: "result".into(),
+                data_type: "int".into(),
+                mock: None,
+            }],
+            error_enabled: true,
+            error_name: "error".into(),
+            error_type: "string".into(),
+            is_abstract: false,
+            comment: String::new(),
+            invocation: NodeInvocation::Persistent,
+        };
+        let summary = summarize_contract(&contract);
+        assert!(summary.contains("Invocation: persistent"), "{summary}");
+        assert!(summary.contains("Error output: error: Error"), "{summary}");
+        let expanded = AgentNodeInput::Expanded {
+            contract,
+            prompt: "Serve requests.".into(),
+            autonomous: false,
+        };
+        let prepared = prepare_agent_node(&project, "nodes", &expanded, None, None).unwrap();
+        let prompt = compose_agent_prompt("/project", "nodes", &expanded, &prepared);
+        assert!(prompt.contains("persistent invocation"), "{prompt}");
+        assert!(prompt.contains("inbox.recv()"), "{prompt}");
     }
 }

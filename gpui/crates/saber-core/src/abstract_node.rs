@@ -1,13 +1,16 @@
 //! Abstract-node contract handling: catalog metadata updates, validation, and
 //! stub regeneration for graph/Python/Rust nodes marked `"abstract": true`.
 
-use crate::catalog::{is_absolute_path, normalize_relative_path, resolve_relative};
+use crate::catalog::{
+    is_absolute_path, normalize_error_pin_type, normalize_relative_path, resolve_relative,
+    validate_invocation_for_node,
+};
 use crate::graph_node::{GraphNodeInput, GraphNodeMode, generate_abstract_graph_stub};
-use crate::model::{NodeDefinition, NodeKind};
+use crate::model::{ExecSpec, NodeDefinition, NodeInvocation, NodeKind};
 use crate::scaffold::{
     CreateBaseNodeInput, PinInput, canonical_mock_type, generate_base_script_stub,
     is_language_keyword, is_node_identifier, parse_mock_text, resolve_abstract_mock,
-    validate_mock_value, validate_pin_type_for_language,
+    validate_mock_value, validate_pin_type_for_language_in_context,
 };
 use serde_json::{Map, Value, json};
 
@@ -55,8 +58,10 @@ pub fn contract_from_definition(definition: &NodeDefinition) -> AbstractContract
         error_type: definition
             .error
             .as_ref()
-            .map(|pin| pin.data_type.clone())
-            .unwrap_or_else(|| "string".into()),
+            .map(|pin| {
+                normalize_error_pin_type(&pin.data_type).unwrap_or_else(|_| "Error".to_string())
+            })
+            .unwrap_or_else(|| "Error".into()),
     }
 }
 
@@ -74,11 +79,23 @@ pub fn validate_abstract_contract(
     contract: &AbstractContract,
 ) -> Vec<String> {
     let mut errors = Vec::new();
+    if let Err(error) = crate::catalog::validate_abstract_for_kind(definition.kind, true) {
+        errors.push(error);
+    }
     if contract.exec_in > 1 {
         errors.push("Exec input count must be 0 or 1.".into());
     }
     if contract.exec_out > 1 {
         errors.push("Exec output count must be 0 or 1.".into());
+    }
+    let exec = ExecSpec {
+        exec_in: contract.exec_in as usize,
+        exec_out: contract.exec_out as usize,
+    };
+    if let Err(error) =
+        validate_invocation_for_node(definition.invocation, definition.kind, true, exec)
+    {
+        errors.push(format!("Invocation: {error}"));
     }
     if definition.kind == NodeKind::Graph {
         let control = contract.exec_in == 1 && contract.exec_out == 1;
@@ -117,7 +134,12 @@ pub fn validate_abstract_contract(
             let data_type = pin.data_type.trim();
             if data_type.is_empty() {
                 errors.push(format!("{prefix} type is required."));
-            } else if let Some(error) = validate_pin_type_for_language(language, data_type) {
+            } else if let Some(error) = validate_pin_type_for_language_in_context(
+                language,
+                data_type,
+                &definition.type_params,
+                &definition.types,
+            ) {
                 errors.push(format!("{prefix} type: {error}"));
             }
         }
@@ -149,9 +171,11 @@ pub fn validate_abstract_contract(
         let data_type = pin.data_type.trim();
         if data_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) = validate_pin_type_for_language(
+        } else if let Some(error) = validate_pin_type_for_language_in_context(
             definition.language.as_deref().unwrap_or("graph"),
             data_type,
+            &definition.type_params,
+            &definition.types,
         ) {
             errors.push(format!("{prefix} type: {error}"));
         }
@@ -175,6 +199,8 @@ pub fn validate_abstract_contract(
         }
         if contract.error_type.trim().is_empty() {
             errors.push("Error pin type is required.".into());
+        } else if let Err(message) = normalize_error_pin_type(&contract.error_type) {
+            errors.push(format!("Error pin type: {message}"));
         }
         if !contract.error_name.trim().is_empty()
             && output_names.contains(contract.error_name.trim())
@@ -262,9 +288,11 @@ pub fn apply_contract_to_metadata(
     if contract.error_enabled
         && (definition.kind != NodeKind::Graph || (contract.exec_in == 1 && contract.exec_out == 1))
     {
+        let error_type = normalize_error_pin_type(&contract.error_type)
+            .map_err(|error| format!("Error pin type: {error}"))?;
         let mut error = Map::new();
         error.insert("name".into(), json!(contract.error_name.trim()));
-        error.insert("type".into(), json!(contract.error_type.trim()));
+        error.insert("type".into(), json!(error_type));
         if let Some(value_class) = existing
             .get("error")
             .and_then(|error| error.get("valueClass"))
@@ -414,6 +442,12 @@ pub fn regenerate_abstract_stub_files(
     definition: &NodeDefinition,
     contract: &AbstractContract,
 ) -> Result<Vec<(String, String)>, String> {
+    if matches!(definition.kind, NodeKind::Primitive | NodeKind::Builtin) {
+        return Err(format!(
+            "Node '{}' has a fixed contract and cannot be converted to an abstract node.",
+            definition.name
+        ));
+    }
     let mut contract = contract.clone();
     resolve_contract_mocks(&mut contract)?;
     if definition.kind == NodeKind::Graph {
@@ -478,6 +512,7 @@ pub fn regenerate_abstract_stub_files(
         error_type: contract.error_type.clone(),
         is_abstract: true,
         comment: contract.comment.clone(),
+        invocation: NodeInvocation::Stateless,
     };
     let content = generate_base_script_stub(&input);
     Ok(vec![(script_path, content)])
@@ -507,6 +542,12 @@ pub fn target_definition(
 ) -> Result<NodeDefinition, String> {
     let language = target_language.trim();
     let target_file = target_file.trim();
+    if matches!(definition.kind, NodeKind::Primitive | NodeKind::Builtin) {
+        return Err(format!(
+            "Node '{}' has a fixed contract and cannot be converted to an abstract node.",
+            definition.name
+        ));
+    }
     let mut target = definition.clone();
     target.abstract_node = true;
     match language {
@@ -549,6 +590,13 @@ pub fn validate_abstract_language_target(
     contract: &AbstractContract,
 ) -> Vec<String> {
     let mut errors = Vec::new();
+    if matches!(definition.kind, NodeKind::Primitive | NodeKind::Builtin) {
+        errors.push(format!(
+            "Node '{}' has a fixed contract and cannot be converted to an abstract node.",
+            definition.name
+        ));
+        return errors;
+    }
     let target_language = target_language.trim();
     let target_file = target_file.trim();
     let extension = match target_language {
@@ -656,6 +704,9 @@ pub fn abstract_target_metadata(
     contract: &AbstractContract,
 ) -> Result<Value, String> {
     let target = target_definition(definition, target_language, target_version, target_file)?;
+    if target.invocation == NodeInvocation::Persistent {
+        return Err("Persistent invocation is not allowed on abstract nodes.".into());
+    }
     let Some(existing) = existing_metadata.as_object() else {
         return Err("Existing catalog node entry must be an object.".into());
     };
@@ -700,6 +751,9 @@ pub fn abstract_target_files(
     contract: &AbstractContract,
 ) -> Result<Vec<(String, String)>, String> {
     let target = target_definition(definition, target_language, target_version, target_file)?;
+    if target.invocation == NodeInvocation::Persistent {
+        return Err("Persistent invocation is not allowed on abstract nodes.".into());
+    }
     regenerate_abstract_stub_files(&target, contract)
 }
 
@@ -752,9 +806,10 @@ mod tests {
             }],
             error_enabled: false,
             error_name: "error".into(),
-            error_type: "string".into(),
+            error_type: "Error".into(),
             is_abstract: true,
             comment: "TODO implement".into(),
+            invocation: NodeInvocation::Stateless,
         }
     }
 
@@ -805,7 +860,7 @@ mod tests {
             }],
             error_enabled: false,
             error_name: "error".into(),
-            error_type: "string".into(),
+            error_type: "Error".into(),
             is_abstract: true,
             comment: "TODO".into(),
         };
@@ -1132,5 +1187,145 @@ mod tests {
             &contract,
         );
         assert!(errors.iter().any(|error| error.contains("already exists")));
+    }
+
+    #[test]
+    fn abstract_error_type_normalization_and_persistent_rejection() {
+        let model = project(&[("scripts", FileKind::Dir)]);
+        let contract = script_contract("python");
+        let prepared = prepare_base_node(&model, "scripts", &contract, None, None).unwrap();
+        let catalog: Value = serde_json::from_str(&prepared.catalog_content.unwrap()).unwrap();
+        let definition = NodeDefinition {
+            name: "placeholder".into(),
+            kind: NodeKind::Script,
+            abstract_node: true,
+            comment: Some("TODO implement".into()),
+            language: Some("python".into()),
+            language_version: Some("3.14".into()),
+            script: Some("scripts/placeholder.py".into()),
+            files: Vec::new(),
+            graph: None,
+            exec: crate::model::ExecSpec {
+                exec_in: 1,
+                exec_out: 1,
+            },
+            inputs: vec![crate::model::PinSpec::new("x", "int")],
+            outputs: vec![crate::model::PinSpec {
+                name: "result".into(),
+                data_type: "int".into(),
+                has_default: None,
+                default: None,
+                mock: Some(json!(42)),
+                value_class: None,
+            }],
+            error: Some(crate::model::PinSpec::new("error", "string")),
+            intrinsic: None,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            invocation: crate::model::NodeInvocation::Stateless,
+            type_constraints: std::collections::BTreeMap::new(),
+            types: Vec::new(),
+            catalog_path: Some("scripts/.saber".into()),
+            fragment_path: None,
+            directory: "scripts".into(),
+            issues: Vec::new(),
+        };
+        let mut contract = contract_from_definition(&definition);
+        assert_eq!(contract.error_type, "Error");
+        contract.error_enabled = true;
+        assert!(validate_abstract_contract(&definition, &contract).is_empty());
+        let metadata = &catalog["nodes"]["placeholder"];
+        let updated = apply_contract_to_metadata(metadata, &definition, &contract).unwrap();
+        assert_eq!(updated["error"]["type"], "Error");
+
+        contract.error_type = "int".into();
+        let errors = validate_abstract_contract(&definition, &contract).join("\n");
+        assert!(errors.contains("Error pin type"), "{errors}");
+        assert!(apply_contract_to_metadata(metadata, &definition, &contract).is_err());
+        contract.error_type = "string".into();
+        let updated = apply_contract_to_metadata(metadata, &definition, &contract).unwrap();
+        assert_eq!(updated["error"]["type"], "Error");
+
+        let mut persistent = definition.clone();
+        persistent.invocation = crate::model::NodeInvocation::Persistent;
+        let errors = validate_abstract_contract(&persistent, &contract).join("\n");
+        assert!(
+            errors.contains("Invocation") && errors.contains("abstract"),
+            "{errors}"
+        );
+    }
+
+    #[test]
+    fn primitive_nodes_cannot_be_converted_to_abstract_targets() {
+        let model = project(&[
+            ("scripts", FileKind::Dir),
+            ("scripts/placeholder.py", FileKind::File),
+        ]);
+        let existing_metadata = json!({
+            "kind": "primitive",
+            "intrinsic": "int.add",
+            "exec": { "in": 0, "out": 0 },
+            "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
+            "outputs": [{"name": "sum", "type": "int"}]
+        });
+        let mut primitive = NodeDefinition::builtin("add", 0, 0);
+        primitive.kind = NodeKind::Primitive;
+        primitive.intrinsic = Some("int.add".into());
+        primitive.directory = "scripts".into();
+        let contract = AbstractContract {
+            comment: String::new(),
+            exec_in: 0,
+            exec_out: 0,
+            inputs: vec![
+                PinInput {
+                    name: "x".into(),
+                    data_type: "int".into(),
+                    mock: None,
+                },
+                PinInput {
+                    name: "y".into(),
+                    data_type: "int".into(),
+                    mock: None,
+                },
+            ],
+            outputs: vec![PinInput {
+                name: "sum".into(),
+                data_type: "int".into(),
+                mock: None,
+            }],
+            error_enabled: false,
+            error_name: "error".into(),
+            error_type: "Error".into(),
+        };
+        assert!(target_definition(&primitive, "python", "3.14", "placeholder.py").is_err());
+        assert!(
+            validate_abstract_language_target(
+                &model,
+                &primitive,
+                "python",
+                "3.14",
+                "placeholder.py",
+                &contract,
+            )
+            .join("\n")
+            .contains("fixed contract")
+        );
+        assert!(
+            abstract_target_metadata(
+                &existing_metadata,
+                &primitive,
+                "python",
+                "3.14",
+                "placeholder.py",
+                &contract,
+            )
+            .is_err()
+        );
+        assert!(
+            abstract_target_files(&primitive, "python", "3.14", "placeholder.py", &contract)
+                .is_err()
+        );
+        // Intrinsic metadata on the source remains untouched (no conversion).
+        assert_eq!(existing_metadata["intrinsic"], "int.add");
     }
 }

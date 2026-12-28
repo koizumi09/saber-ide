@@ -412,19 +412,24 @@ pub(super) fn parse_node_definition(
             format!("{node_context}.effects: pure nodes (exec 0/0) must not declare effects"),
         );
     }
-    definition.invocation =
-        match parse_invocation_value(entry.get("invocation"), &node_context, definition.exec) {
-            Ok(invocation) => invocation,
-            Err(message) => {
-                add_issue(
-                    &mut definition.issues,
-                    IssueSeverity::Error,
-                    "invalid-invocation",
-                    message,
-                );
-                NodeInvocation::Stateless
-            }
-        };
+    definition.invocation = match parse_invocation_value(
+        entry.get("invocation"),
+        &node_context,
+        definition.exec,
+        definition.kind,
+        definition.abstract_node,
+    ) {
+        Ok(invocation) => invocation,
+        Err(message) => {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-invocation",
+                message,
+            );
+            NodeInvocation::Stateless
+        }
+    };
     definition.inputs = parse_pins(
         entry.get("inputs"),
         "inputs",

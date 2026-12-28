@@ -12,6 +12,19 @@ use super::metadata::{parse_value_class_value, validate_pin_value_class};
 use super::nominal::{CType, CatalogTypeRegistry, parse_ctype};
 use super::{add_issue, as_string};
 
+/// Normalize an error pin type. Error pins always carry the structured `Error`
+/// prelude value; legacy `"string"` declarations still load and normalize to
+/// `"Error"`. Any other type is rejected.
+pub fn normalize_error_pin_type(type_name: &str) -> Result<String, String> {
+    match type_name.trim() {
+        "Error" | "string" => Ok("Error".to_string()),
+        "" => Err("error pin type is required".into()),
+        other => Err(format!(
+            "error pins must use structured 'Error' (legacy 'string' is still accepted), got '{other}'"
+        )),
+    }
+}
+
 fn non_negative_int(value: Option<&Value>) -> Option<usize> {
     value
         .and_then(Value::as_u64)
@@ -358,21 +371,23 @@ pub(super) fn parse_error_spec(
             "error pins require at least one normal exec pin".into(),
         );
     }
-    let trimmed_type = data_type.trim();
-    let type_valid = trimmed_type == "Error" || trimmed_type == "string";
-    if !type_valid {
-        add_issue(
-            issues,
-            IssueSeverity::Error,
-            "invalid-error-type",
-            format!(
-                "error.type: error pins must use structured 'Error' (legacy 'string' is still accepted), got '{data_type}'"
-            ),
-        );
-    }
+    let normalized_type = match normalize_error_pin_type(&data_type) {
+        Ok(normalized) => normalized,
+        Err(_) => {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "invalid-error-type",
+                format!(
+                    "error.type: error pins must use structured 'Error' (legacy 'string' is still accepted), got '{data_type}'"
+                ),
+            );
+            data_type.trim().to_string()
+        }
+    };
     let value_class = match parse_value_class_value(obj.get("valueClass"), "error") {
         Ok(value_class) => {
-            if let Ok(parsed) = parse_ctype(trimmed_type, type_params, registry)
+            if let Ok(parsed) = parse_ctype(&normalized_type, type_params, registry)
                 && let Err(message) =
                     validate_pin_value_class(&value_class, &parsed, registry, type_params, "error")
             {
@@ -385,7 +400,7 @@ pub(super) fn parse_error_spec(
             None
         }
     };
-    let mut pin = PinSpec::new(&name, &data_type);
+    let mut pin = PinSpec::new(&name, &normalized_type);
     pin.value_class = value_class;
     Some(pin)
 }

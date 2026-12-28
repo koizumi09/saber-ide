@@ -1,10 +1,14 @@
 //! New node scaffolding and validation, ported from `src/lib/scaffold.ts`.
 
-use crate::catalog::{escapes_root, normalize_relative_path, parent_directory, resolve_relative};
+use crate::catalog::nominal::{CType, CatalogTypeRegistry};
+use crate::catalog::{
+    escapes_root, normalize_error_pin_type, normalize_relative_path, parent_directory,
+    resolve_relative, validate_invocation_for_node,
+};
 use crate::graph_vars::{
     coerce_value_for_type, default_value_for_type, parse_canonical_value_type,
 };
-use crate::model::{FileKind, ProjectModel};
+use crate::model::{ExecSpec, FileKind, NodeInvocation, NodeKind, NominalTypeDecl, ProjectModel};
 use crate::tests_file::{ensure_tests_node_entry, tests_path_for_catalog};
 use serde_json::{Map, Value, json};
 
@@ -32,6 +36,7 @@ pub struct CreateBaseNodeInput {
     pub error_type: String,
     pub is_abstract: bool,
     pub comment: String,
+    pub invocation: NodeInvocation,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -237,20 +242,40 @@ pub fn is_language_keyword(language: &str, name: &str) -> bool {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct ParsedPinType {
-    kind: String,
-    args: Vec<ParsedPinType>,
+    ctype: CType,
+    registry: Option<CatalogTypeRegistry>,
+}
+
+impl ParsedPinType {
+    fn expanded(&self) -> CType {
+        match &self.registry {
+            Some(registry) => registry.expand_aliases(&self.ctype),
+            None => self.ctype.clone(),
+        }
+    }
 }
 
 struct PinTypeParser<'a> {
     text: &'a str,
     pos: usize,
+    type_params: &'a [String],
+    registry: Option<&'a CatalogTypeRegistry>,
 }
 
 impl<'a> PinTypeParser<'a> {
-    fn new(text: &'a str) -> Self {
-        Self { text, pos: 0 }
+    fn new(
+        text: &'a str,
+        type_params: &'a [String],
+        registry: Option<&'a CatalogTypeRegistry>,
+    ) -> Self {
+        Self {
+            text,
+            pos: 0,
+            type_params,
+            registry,
+        }
     }
 
     fn error<T>(&self, message: impl AsRef<str>) -> Result<T, String> {
@@ -271,9 +296,13 @@ impl<'a> PinTypeParser<'a> {
         }
     }
 
-    fn expect(&mut self, expected: char) -> Result<(), String> {
+    fn peek_char(&mut self) -> Option<char> {
         self.skip_ws();
-        if self.text[self.pos..].starts_with(expected) {
+        self.text[self.pos..].chars().next()
+    }
+
+    fn expect(&mut self, expected: char) -> Result<(), String> {
+        if self.peek_char() == Some(expected) {
             self.pos += expected.len_utf8();
             Ok(())
         } else {
@@ -299,99 +328,234 @@ impl<'a> PinTypeParser<'a> {
         name
     }
 
-    fn parse_type(&mut self) -> Result<ParsedPinType, String> {
+    fn parse_arguments(&mut self, depth: usize) -> Result<Vec<CType>, String> {
+        if self.peek_char() != Some('<') {
+            return Ok(Vec::new());
+        }
+        self.expect('<')?;
+        let mut args = Vec::new();
+        if self.peek_char() == Some('>') {
+            self.expect('>')?;
+            return Ok(args);
+        }
+        loop {
+            let arg = self.parse_type(depth + 1)?;
+            if arg.contains_resource() {
+                return self
+                    .error("resource types cannot be nested in list, map, or generic arguments");
+            }
+            args.push(arg);
+            match self.peek_char() {
+                Some(',') => {
+                    self.expect(',')?;
+                }
+                Some('>') => {
+                    self.expect('>')?;
+                    break;
+                }
+                _ => {
+                    return self.error(format!("expected ',' or '>' at position {}", self.pos + 1));
+                }
+            }
+        }
+        Ok(args)
+    }
+
+    fn parse_type(&mut self, depth: usize) -> Result<CType, String> {
+        if depth > 128 {
+            return self.error("type nesting depth exceeds 128");
+        }
         let name = self.identifier();
         if name.is_empty() {
             return self.error(format!("expected a type name at position {}", self.pos + 1));
         }
-        if matches!(
-            name.as_str(),
-            "bool" | "int" | "float" | "string" | "bytes" | "Value" | "queue" | "callable" | "job"
-        ) {
-            return Ok(ParsedPinType {
-                kind: name,
+        if name == "any" {
+            return self.error("any is retired; use Value instead");
+        }
+        match name.as_str() {
+            "bool" => return Ok(CType::Bool),
+            "int" => return Ok(CType::Int),
+            "float" => return Ok(CType::Float),
+            "string" => return Ok(CType::String),
+            "bytes" => return Ok(CType::Bytes),
+            "Value" => return Ok(CType::Value),
+            "Error" => {
+                if self.peek_char() == Some('<') {
+                    return self.error("prelude type 'Error' takes no type arguments");
+                }
+                return Ok(CType::Nominal {
+                    name: "Error".into(),
+                    args: Vec::new(),
+                });
+            }
+            "Result" => {
+                if self.peek_char() != Some('<') {
+                    return self.error("prelude type 'Result' expects 1 type argument: Result<T>");
+                }
+                let args = self.parse_arguments(depth)?;
+                if args.len() != 1 {
+                    return self.error("prelude type 'Result' expects 1 type argument");
+                }
+                return Ok(CType::Nominal {
+                    name: "Result".into(),
+                    args,
+                });
+            }
+            "list" => {
+                self.expect('<')?;
+                let item = self.parse_type(depth + 1)?;
+                if item.contains_resource() {
+                    return self.error("resource types cannot be nested in list or map");
+                }
+                self.expect('>')?;
+                return Ok(CType::List(Box::new(item)));
+            }
+            "map" => {
+                self.expect('<')?;
+                let key = self.parse_type(depth + 1)?;
+                if key != CType::String {
+                    return self.error("map keys must be 'string'");
+                }
+                self.expect(',')?;
+                let value = self.parse_type(depth + 1)?;
+                if value.contains_resource() {
+                    return self.error("resource types cannot be nested in list or map");
+                }
+                self.expect('>')?;
+                return Ok(CType::Map(Box::new(value)));
+            }
+            "queue" | "callable" | "job" => {
+                if self.peek_char() == Some('<') {
+                    return self.error(format!("resource type '{name}' takes no type arguments"));
+                }
+                return Ok(CType::Resource(name));
+            }
+            _ => {}
+        }
+        if self.type_params.iter().any(|param| param == &name) {
+            if self.peek_char() == Some('<') {
+                return self.error(format!(
+                    "type parameter '{name}' cannot take type arguments"
+                ));
+            }
+            return Ok(CType::Nominal {
+                name,
                 args: Vec::new(),
             });
         }
-        if name == "list" {
-            self.expect('<')?;
-            let item = self.parse_type()?;
-            self.expect('>')?;
-            if type_contains_resource(&item) {
-                return self.error("resource types cannot be nested in list or map");
+        let args = self.parse_arguments(depth)?;
+        if let Some(registry) = self.registry {
+            if let Some(arity) = registry.arity(&name) {
+                if args.len() != arity {
+                    if arity == 0 {
+                        return self
+                            .error(format!("nominal type '{name}' takes no type arguments"));
+                    }
+                    return self.error(format!(
+                        "nominal type '{name}' expects {arity} type argument(s)"
+                    ));
+                }
+                return Ok(CType::Nominal { name, args });
             }
-            return Ok(ParsedPinType {
-                kind: name,
-                args: vec![item],
-            });
+            return self.error(format!(
+                "unsupported type '{name}'; supported types are bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, {}",
+                if self.type_params.is_empty() {
+                    registry.names().join(", ")
+                } else {
+                    format!("{}, {}", self.type_params.join(", "), registry.names().join(", "))
+                }
+            ));
         }
-        if name == "map" {
-            self.expect('<')?;
-            let key = self.parse_type()?;
-            if key.kind != "string" {
-                return self.error("map keys must be 'string'");
-            }
-            self.expect(',')?;
-            let value = self.parse_type()?;
-            self.expect('>')?;
-            if type_contains_resource(&value) {
-                return self.error("resource types cannot be nested in list or map");
-            }
-            return Ok(ParsedPinType {
-                kind: name,
-                args: vec![value],
-            });
+        // Without catalog type declarations, accept PascalCase nominal names as
+        // opaque/late-bound names; lowercase unknown names are rejected.
+        let is_nominal = name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase());
+        if is_nominal {
+            return Ok(CType::Nominal { name, args });
         }
         self.error(format!(
-            "unsupported type '{name}'; supported types are bool, int, float, string, bytes, Value, list<T>, map<string, T>, queue, callable, and job"
+            "unsupported type '{name}'; supported types are bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, queue, callable, job, and nominal/type-parameter identifiers"
         ))
+    }
+
+    fn parse_all(&mut self) -> Result<CType, String> {
+        self.skip_ws();
+        let parsed = self.parse_type(0)?;
+        self.skip_ws();
+        if self.pos != self.text.len() {
+            return self.error(format!(
+                "unexpected trailing input at position {}",
+                self.pos + 1
+            ));
+        }
+        Ok(parsed)
     }
 }
 
-fn type_contains_resource(parsed: &ParsedPinType) -> bool {
-    matches!(parsed.kind.as_str(), "queue" | "callable" | "job")
-        || parsed.args.iter().any(type_contains_resource)
+fn parse_pin_type_with_context(
+    text: &str,
+    type_params: &[String],
+    types: Option<&[NominalTypeDecl]>,
+) -> Result<ParsedPinType, String> {
+    let registry = types.map(CatalogTypeRegistry::from_declarations);
+    let ctype = {
+        let mut parser = PinTypeParser::new(text, type_params, registry.as_ref());
+        parser.parse_all()?
+    };
+    Ok(ParsedPinType { ctype, registry })
 }
 
 fn parse_pin_type(text: &str) -> Result<ParsedPinType, String> {
-    let mut parser = PinTypeParser::new(text);
-    parser.skip_ws();
-    let parsed = parser.parse_type()?;
-    parser.skip_ws();
-    if parser.pos != text.len() {
-        return parser.error(format!(
-            "unexpected trailing input at position {}",
-            parser.pos + 1
-        ));
-    }
-    Ok(parsed)
+    parse_pin_type_with_context(text, &[], None)
+}
+
+fn rust_type_of_ctype(ty: &CType) -> Option<String> {
+    let rust = match ty {
+        CType::Bool => "bool".to_string(),
+        CType::Int => "i64".to_string(),
+        CType::Float => "f64".to_string(),
+        CType::String => "String".to_string(),
+        CType::Bytes => "Vec<u8>".to_string(),
+        CType::Value => "SaberValue".to_string(),
+        CType::List(item) => format!("Vec<{}>", rust_type_of_ctype(item)?),
+        CType::Map(item) => format!("HashMap<String, {}>", rust_type_of_ctype(item)?),
+        CType::Resource(_) => return None,
+        CType::Nominal { .. } => "SaberValue".to_string(),
+    };
+    Some(rust)
 }
 
 fn rust_type_of(parsed: &ParsedPinType) -> Option<String> {
-    let rust = match parsed.kind.as_str() {
-        "bool" => "bool".to_string(),
-        "int" => "i64".to_string(),
-        "float" => "f64".to_string(),
-        "string" => "String".to_string(),
-        "bytes" => "Vec<u8>".to_string(),
-        "Value" => "SaberValue".to_string(),
-        "list" => format!("Vec<{}>", rust_type_of(parsed.args.first()?)?),
-        "map" => format!("HashMap<String, {}>", rust_type_of(parsed.args.first()?)?),
-        _ => return None,
-    };
-    Some(rust)
+    rust_type_of_ctype(&parsed.expanded())
 }
 
 pub fn rust_type_for_pin_type(type_name: &str) -> Option<String> {
     rust_type_of(&parse_pin_type(type_name.trim()).ok()?)
 }
 
-pub fn validate_pin_type_for_language(language: &str, type_name: &str) -> Option<String> {
+/// Map a pin type to its Rust stub type using the node's type parameters and
+/// catalog nominal declarations (aliases expand to concrete types; records,
+/// enums, and prelude `Value`/`Result`/`Error` map to `SaberValue`).
+pub fn rust_type_for_pin_type_in_context(
+    type_name: &str,
+    type_params: &[String],
+    types: &[NominalTypeDecl],
+) -> Option<String> {
+    rust_type_of(&parse_pin_type_with_context(type_name.trim(), type_params, Some(types)).ok()?)
+}
+
+fn validate_parsed_pin_type(
+    language: &str,
+    type_name: &str,
+    parsed: Result<ParsedPinType, String>,
+) -> Option<String> {
     if language != "rust" {
         return None;
     }
-    match parse_pin_type(type_name.trim()) {
-        Ok(parsed) if type_contains_resource(&parsed) => Some(format!(
+    match parsed {
+        Ok(parsed) if parsed.ctype.contains_resource() => Some(format!(
             "resource type '{}' is not allowed on script nodes",
             type_name.trim()
         )),
@@ -400,54 +564,101 @@ pub fn validate_pin_type_for_language(language: &str, type_name: &str) -> Option
     }
 }
 
+/// Legacy context-free pin type validation for Rust script stubs. Accepts the
+/// canonical types, `Value`, `Error`, `Result<T>`, containers, and opaque
+/// PascalCase nominal/type-parameter identifiers (mapped to `SaberValue`).
+pub fn validate_pin_type_for_language(language: &str, type_name: &str) -> Option<String> {
+    validate_parsed_pin_type(language, type_name, parse_pin_type(type_name.trim()))
+}
+
+/// Context-aware Rust pin type validation. When catalog declarations are
+/// supplied, nominal names must be declared (with matching arity) or be a
+/// declared type parameter; aliases are accepted. Python stays permissive here
+/// (stub annotations map unknown/nominal types to `object`).
+pub fn validate_pin_type_for_language_in_context(
+    language: &str,
+    type_name: &str,
+    type_params: &[String],
+    types: &[NominalTypeDecl],
+) -> Option<String> {
+    validate_parsed_pin_type(
+        language,
+        type_name,
+        parse_pin_type_with_context(type_name.trim(), type_params, Some(types)),
+    )
+}
+
+/// Validate a pin type string against catalog type context. Returns the
+/// canonical formatted type on success.
+pub fn validate_pin_type(
+    type_name: &str,
+    type_params: &[String],
+    types: &[NominalTypeDecl],
+) -> Result<String, String> {
+    let parsed = parse_pin_type_with_context(type_name.trim(), type_params, Some(types))?;
+    Ok(parsed.expanded().format())
+}
+
 fn pin_type_contains_map(type_name: &str) -> bool {
-    match parse_pin_type(type_name.trim()) {
-        Ok(parsed) => type_contains_map(&parsed),
-        Err(_) => false,
-    }
+    parse_pin_type(type_name.trim())
+        .map(|parsed| type_contains_map(&parsed))
+        .unwrap_or(false)
 }
 
 fn type_contains_map(parsed: &ParsedPinType) -> bool {
-    parsed.kind == "map" || parsed.args.iter().any(type_contains_map)
+    fn contains(ty: &CType) -> bool {
+        match ty {
+            CType::Map(_) => true,
+            CType::List(item) => contains(item),
+            CType::Nominal { args, .. } => args.iter().any(contains),
+            _ => false,
+        }
+    }
+    contains(&parsed.expanded())
 }
 
-fn python_type_annotation(type_name: &str) -> Option<&'static str> {
-    match type_name.trim().to_ascii_lowercase().as_str() {
-        "int" | "int64" => Some("int"),
-        "float" | "float64" | "double" => Some("float"),
-        "bool" | "boolean" => Some("bool"),
-        "string" | "str" => Some("str"),
-        "bytes" => Some("bytes"),
-        "none" => Some("None"),
-        "value" => Some("object"),
-        _ => None,
+fn python_annotation_of_ctype(ty: &CType) -> Option<&'static str> {
+    match ty {
+        CType::Bool => Some("bool"),
+        CType::Int => Some("int"),
+        CType::Float => Some("float"),
+        CType::String => Some("str"),
+        CType::Bytes => Some("bytes"),
+        CType::Value => Some("object"),
+        CType::List(_) => Some("list"),
+        CType::Map(_) => Some("dict"),
+        CType::Nominal { name, .. } if name == "None" => Some("None"),
+        CType::Nominal { .. } => Some("object"),
+        CType::Resource(_) => None,
     }
 }
 
-fn generate_python_script_stub(input: &CreateBaseNodeInput) -> String {
-    let name = input.name.trim();
-    let params = input
-        .inputs
-        .iter()
-        .map(|pin| {
-            let name = pin.name.trim();
-            match python_type_annotation(&pin.data_type) {
-                Some(annotation) => format!("{name}: {annotation}"),
-                None => name.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let return_annotation = if input.outputs.is_empty() {
+fn python_type_annotation(type_name: &str) -> Option<&'static str> {
+    let trimmed = type_name.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "int" | "int64" => return Some("int"),
+        "float" | "float64" | "double" => return Some("float"),
+        "bool" | "boolean" => return Some("bool"),
+        "string" | "str" => return Some("str"),
+        "bytes" => return Some("bytes"),
+        "none" => return Some("None"),
+        "value" => return Some("object"),
+        _ => {}
+    }
+    let parsed = parse_pin_type(trimmed).ok()?;
+    python_annotation_of_ctype(&parsed.expanded())
+}
+
+fn python_return_annotation(outputs: &[PinInput]) -> String {
+    if outputs.is_empty() {
         " -> None".to_string()
-    } else if input.outputs.len() == 1 {
-        match python_type_annotation(&input.outputs[0].data_type) {
+    } else if outputs.len() == 1 {
+        match python_type_annotation(&outputs[0].data_type) {
             Some(annotation) => format!(" -> {annotation}"),
             None => String::new(),
         }
     } else {
-        let annotations = input
-            .outputs
+        let annotations = outputs
             .iter()
             .map(|pin| python_type_annotation(&pin.data_type))
             .collect::<Vec<_>>();
@@ -461,23 +672,48 @@ fn generate_python_script_stub(input: &CreateBaseNodeInput) -> String {
         } else {
             String::new()
         }
-    };
-    format!(
-        "def {name}({params}){return_annotation}:\n    \"\"\"TODO: implement the {name} node.\"\"\"\n    raise NotImplementedError(\"{name} is not implemented yet\")\n"
-    )
+    }
+}
+
+fn generate_python_script_stub(input: &CreateBaseNodeInput) -> String {
+    let name = input.name.trim();
+    let persistent = input.invocation == NodeInvocation::Persistent;
+    let mut params = Vec::new();
+    if persistent {
+        params.push("inbox".to_string());
+    }
+    params.extend(input.inputs.iter().map(|pin| {
+        let name = pin.name.trim();
+        match python_type_annotation(&pin.data_type) {
+            Some(annotation) => format!("{name}: {annotation}"),
+            None => name.to_string(),
+        }
+    }));
+    let params = params.join(", ");
+    let return_annotation = python_return_annotation(&input.outputs);
+    if persistent {
+        format!(
+            "def {name}({params}){return_annotation}:\n    \"\"\"TODO: implement the {name} node.\n\n    Persistent invocation: `inbox` is injected by the worker harness.\n    Use `inbox.recv()` (blocking), `inbox.try_recv()` (non-blocking), or\n    `inbox.set_wakeup(callback)`. Each message exposes `msg.op`, `msg.inputs`,\n    `msg.args`, `msg.reply(...)`, and `msg.fail(message)`.\n    \"\"\"\n    raise NotImplementedError(\"{name} is not implemented yet\")\n"
+        )
+    } else {
+        format!(
+            "def {name}({params}){return_annotation}:\n    \"\"\"TODO: implement the {name} node.\"\"\"\n    raise NotImplementedError(\"{name} is not implemented yet\")\n"
+        )
+    }
 }
 
 fn generate_rust_script_stub(input: &CreateBaseNodeInput) -> String {
     let name = input.name.trim();
-    let params = input
-        .inputs
-        .iter()
-        .map(|pin| {
-            let rust = rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into());
-            format!("{}: {rust}", pin.name.trim())
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let persistent = input.invocation == NodeInvocation::Persistent;
+    let mut params = Vec::new();
+    if persistent {
+        params.push("inbox: &mut Inbox".to_string());
+    }
+    params.extend(input.inputs.iter().map(|pin| {
+        let rust = rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into());
+        format!("{}: {rust}", pin.name.trim())
+    }));
+    let params = params.join(", ");
     let return_type = if input.outputs.len() == 1 {
         rust_type_for_pin_type(&input.outputs[0].data_type).unwrap_or_else(|| "()".into())
     } else if input.outputs.len() > 1 {
@@ -501,6 +737,20 @@ fn generate_rust_script_stub(input: &CreateBaseNodeInput) -> String {
         lines.push(String::new());
     }
     lines.push(format!("/// TODO: implement the {name} node."));
+    if persistent {
+        lines.push("///".into());
+        lines.push(
+            "/// Persistent invocation: `inbox` is injected by the worker harness.".to_string(),
+        );
+        lines.push(
+            "/// Use `inbox.recv()`, `inbox.try_recv()`, or `inbox.set_wakeup(...)`;".to_string(),
+        );
+        lines.push(
+            "/// each message exposes `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`,"
+                .to_string(),
+        );
+        lines.push("/// and `msg.fail(...)`.".to_string());
+    }
     lines.push(format!("pub fn {name}({params}) -> {return_type} {{"));
     lines.push(format!("    panic!(\"{name} is not implemented yet\")"));
     lines.push("}".to_string());
@@ -823,16 +1073,21 @@ pub fn build_node_metadata(input: &CreateBaseNodeInput) -> Value {
     metadata.insert("inputs".into(), build_pin_metadata(&input.inputs));
     metadata.insert("outputs".into(), build_pin_metadata(&input.outputs));
     if input.error_enabled {
+        let error_type =
+            normalize_error_pin_type(&input.error_type).unwrap_or_else(|_| "Error".to_string());
         metadata.insert(
             "error".into(),
             json!({
                 "name": input.error_name.trim(),
-                "type": input.error_type.trim(),
+                "type": error_type,
             }),
         );
     }
     if input.is_abstract {
         metadata.insert("abstract".into(), json!(true));
+    }
+    if input.invocation == NodeInvocation::Persistent {
+        metadata.insert("invocation".into(), json!("persistent"));
     }
     if !input.comment.trim().is_empty() {
         metadata.insert("comment".into(), json!(input.comment.trim()));
@@ -893,6 +1148,19 @@ fn entry_exists(project: &ProjectModel, relative_path: &str) -> bool {
         .entries
         .iter()
         .any(|entry| entry.relative_path == relative_path)
+}
+
+fn project_type_declarations(project: &ProjectModel) -> Vec<NominalTypeDecl> {
+    let mut seen = std::collections::HashSet::new();
+    let mut declarations = Vec::new();
+    for node in &project.nodes {
+        for declaration in &node.types {
+            if seen.insert(declaration.name.clone()) {
+                declarations.push(declaration.clone());
+            }
+        }
+    }
+    declarations
 }
 
 pub fn validate_base_node_input(
@@ -968,6 +1236,16 @@ pub fn validate_base_node_input(
     if input.exec_out > 1 {
         errors.push("Exec output count must be 0 or 1.".into());
     }
+    let exec = ExecSpec {
+        exec_in: input.exec_in as usize,
+        exec_out: input.exec_out as usize,
+    };
+    if let Err(error) =
+        validate_invocation_for_node(input.invocation, NodeKind::Script, input.is_abstract, exec)
+    {
+        errors.push(format!("Invocation: {error}"));
+    }
+    let catalog_types = project_type_declarations(project);
 
     let mut input_names = std::collections::HashSet::new();
     for (index, pin) in input.inputs.iter().enumerate() {
@@ -975,6 +1253,10 @@ pub fn validate_base_node_input(
         let prefix = format!("Input {}", index + 1);
         if pin_name.is_empty() {
             errors.push(format!("{prefix} name is required."));
+        } else if input.invocation == NodeInvocation::Persistent && pin_name == "inbox" {
+            errors.push(format!(
+                "{prefix} name 'inbox' is reserved for the persistent invocation inbox parameter."
+            ));
         } else if !is_node_identifier(pin_name) {
             errors.push(format!(
                 "{prefix} name '{pin_name}' must be a valid {label} identifier."
@@ -987,7 +1269,9 @@ pub fn validate_base_node_input(
         let pin_type = pin.data_type.trim();
         if pin_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) = validate_pin_type_for_language(language, pin_type) {
+        } else if let Some(error) =
+            validate_pin_type_for_language_in_context(language, pin_type, &[], &catalog_types)
+        {
             errors.push(format!("{prefix} type: {error}"));
         }
     }
@@ -1004,7 +1288,9 @@ pub fn validate_base_node_input(
         let pin_type = pin.data_type.trim();
         if pin_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) = validate_pin_type_for_language(language, pin_type) {
+        } else if let Some(error) =
+            validate_pin_type_for_language_in_context(language, pin_type, &[], &catalog_types)
+        {
             errors.push(format!("{prefix} type: {error}"));
         }
     }
@@ -1017,6 +1303,8 @@ pub fn validate_base_node_input(
         }
         if error_type.is_empty() {
             errors.push("Error pin type is required.".into());
+        } else if let Err(message) = normalize_error_pin_type(error_type) {
+            errors.push(format!("Error pin type: {message}"));
         }
         if !error_name.is_empty() && output_names.contains(error_name) {
             errors.push(format!(
@@ -1058,9 +1346,10 @@ pub fn simple_contract_input(
         outputs: Vec::new(),
         error_enabled: false,
         error_name: "error".into(),
-        error_type: "string".into(),
+        error_type: "Error".into(),
         is_abstract: false,
         comment: String::new(),
+        invocation: NodeInvocation::Stateless,
     }
 }
 
@@ -1135,9 +1424,11 @@ pub fn prepare_base_node(
             .collect(),
         error_enabled: input.error_enabled,
         error_name: input.error_name.trim().to_string(),
-        error_type: input.error_type.trim().to_string(),
+        error_type: normalize_error_pin_type(&input.error_type)
+            .unwrap_or_else(|_| "Error".to_string()),
         is_abstract: input.is_abstract,
         comment: input.comment.trim().to_string(),
+        invocation: input.invocation,
     };
     let mut normalized = normalized;
     if normalized.is_abstract {
@@ -1313,9 +1604,10 @@ mod tests {
             }],
             error_enabled: false,
             error_name: "error".into(),
-            error_type: "string".into(),
+            error_type: "Error".into(),
             is_abstract: false,
             comment: String::new(),
+            invocation: NodeInvocation::Stateless,
         }
     }
 
@@ -1525,6 +1817,231 @@ mod tests {
         assert_eq!(
             rust_literal("list<Value>", &json!([null])),
             "vec![SaberValue::Null]"
+        );
+    }
+
+    #[test]
+    fn error_pin_legacy_string_normalizes_and_invalid_types_are_rejected() {
+        let model = project(&[("nodes", FileKind::Dir)]);
+        let mut legacy = base_contract("guarded", "python");
+        legacy.error_enabled = true;
+        legacy.error_name = "error".into();
+        legacy.error_type = "string".into();
+        assert!(validate_base_node_input(&model, "nodes", &legacy).is_empty());
+        let prepared = prepare_base_node(&model, "nodes", &legacy, None, None).unwrap();
+        assert_eq!(prepared.metadata["error"]["type"], "Error");
+
+        let mut invalid = legacy.clone();
+        invalid.error_type = "int".into();
+        let errors = validate_base_node_input(&model, "nodes", &invalid).join("\n");
+        assert!(errors.contains("Error pin type"), "{errors}");
+        assert!(normalize_error_pin_type("Error").unwrap() == "Error");
+    }
+
+    #[test]
+    fn persistent_invocation_validation_metadata_and_python_stub() {
+        let model = project(&[("nodes", FileKind::Dir)]);
+        let mut persistent = base_contract("server", "python");
+        persistent.invocation = NodeInvocation::Persistent;
+        persistent.inputs = vec![
+            PinInput {
+                name: "op".into(),
+                data_type: "string".into(),
+                mock: None,
+            },
+            PinInput {
+                name: "value".into(),
+                data_type: "int".into(),
+                mock: None,
+            },
+        ];
+        persistent.outputs = vec![PinInput {
+            name: "result".into(),
+            data_type: "int".into(),
+            mock: None,
+        }];
+        assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
+        let prepared = prepare_base_node(&model, "nodes", &persistent, None, None).unwrap();
+        assert_eq!(prepared.metadata["invocation"], "persistent");
+        let stub = &prepared.script_content;
+        assert!(
+            stub.contains("def server(inbox, op: str, value: int) -> int:"),
+            "{stub}"
+        );
+        for needle in [
+            "inbox.recv()",
+            "inbox.try_recv()",
+            "inbox.set_wakeup(",
+            "msg.op",
+            "msg.inputs",
+            "msg.args",
+            "msg.reply(",
+            "msg.fail(",
+        ] {
+            assert!(stub.contains(needle), "missing {needle}: {stub}");
+        }
+
+        // Stateless omits the invocation field and keeps the old signature.
+        let mut stateless = persistent.clone();
+        stateless.invocation = NodeInvocation::Stateless;
+        stateless.inputs.clear();
+        stateless.outputs.clear();
+        let prepared = prepare_base_node(&model, "nodes", &stateless, None, None).unwrap();
+        assert!(prepared.metadata.get("invocation").is_none());
+        assert!(prepared.script_content.contains("def server() -> None:"));
+        assert!(!prepared.script_content.contains("inbox"));
+
+        // Zero inputs/outputs and tuple outputs for persistent Python nodes.
+        let mut empty = persistent.clone();
+        empty.inputs.clear();
+        empty.outputs.clear();
+        assert!(generate_base_script_stub(&empty).contains("def server(inbox) -> None:"));
+        let mut tuple = persistent.clone();
+        tuple.outputs = vec![
+            PinInput {
+                name: "a".into(),
+                data_type: "int".into(),
+                mock: None,
+            },
+            PinInput {
+                name: "b".into(),
+                data_type: "string".into(),
+                mock: None,
+            },
+        ];
+        assert!(
+            generate_base_script_stub(&tuple)
+                .contains("def server(inbox, op: str, value: int) -> tuple[int, str]:")
+        );
+
+        // Invalid combinations: non-1/1 exec, abstract, reserved inbox input.
+        let mut bad_exec = persistent.clone();
+        bad_exec.exec_in = 0;
+        let errors = validate_base_node_input(&model, "nodes", &bad_exec).join("\n");
+        assert!(
+            errors.contains("Invocation") && errors.contains("exec"),
+            "{errors}"
+        );
+        let mut abstract_persistent = persistent.clone();
+        abstract_persistent.is_abstract = true;
+        let errors = validate_base_node_input(&model, "nodes", &abstract_persistent).join("\n");
+        assert!(
+            errors.contains("Invocation") && errors.contains("abstract"),
+            "{errors}"
+        );
+        let mut inbox_pin = persistent.clone();
+        inbox_pin.inputs[0].name = "inbox".into();
+        let errors = validate_base_node_input(&model, "nodes", &inbox_pin).join("\n");
+        assert!(errors.contains("reserved"), "{errors}");
+        assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
+    }
+
+    #[test]
+    fn persistent_invocation_rust_stubs_and_type_mapping() {
+        let model = project(&[("nodes", FileKind::Dir)]);
+        let mut persistent = base_contract("server", "rust");
+        persistent.invocation = NodeInvocation::Persistent;
+        persistent.inputs = vec![
+            PinInput {
+                name: "op".into(),
+                data_type: "string".into(),
+                mock: None,
+            },
+            PinInput {
+                name: "value".into(),
+                data_type: "int".into(),
+                mock: None,
+            },
+        ];
+        persistent.outputs = vec![PinInput {
+            name: "result".into(),
+            data_type: "int".into(),
+            mock: None,
+        }];
+        assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
+        let prepared = prepare_base_node(&model, "nodes", &persistent, None, None).unwrap();
+        assert_eq!(prepared.metadata["invocation"], "persistent");
+        let stub = &prepared.script_content;
+        assert!(
+            stub.contains("pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64"),
+            "{stub}"
+        );
+        for needle in [
+            "inbox.recv()",
+            "inbox.try_recv()",
+            "inbox.set_wakeup(",
+            "msg.op",
+            "msg.inputs",
+            "msg.args",
+            "msg.reply(",
+            "msg.fail(",
+        ] {
+            assert!(stub.contains(needle), "missing {needle}: {stub}");
+        }
+
+        let mut unit = persistent.clone();
+        unit.inputs.clear();
+        unit.outputs.clear();
+        assert!(
+            generate_base_script_stub(&unit).contains("pub fn server(inbox: &mut Inbox) -> ()")
+        );
+        let mut tuple = persistent.clone();
+        tuple.outputs = vec![
+            PinInput {
+                name: "a".into(),
+                data_type: "int".into(),
+                mock: None,
+            },
+            PinInput {
+                name: "b".into(),
+                data_type: "string".into(),
+                mock: None,
+            },
+        ];
+        assert!(
+            generate_base_script_stub(&tuple).contains(
+                "pub fn server(inbox: &mut Inbox, op: String, value: i64) -> (i64, String)"
+            )
+        );
+
+        // Nominal/prelude types map to SaberValue/object in stubs.
+        let mut rust = base_contract("convert", "rust");
+        rust.inputs = vec![
+            PinInput {
+                name: "err".into(),
+                data_type: "Error".into(),
+                mock: None,
+            },
+            PinInput {
+                name: "point".into(),
+                data_type: "Point".into(),
+                mock: None,
+            },
+            PinInput {
+                name: "items".into(),
+                data_type: "list<Result<Point>>".into(),
+                mock: None,
+            },
+        ];
+        rust.outputs = vec![PinInput {
+            name: "out".into(),
+            data_type: "Result<Point>".into(),
+            mock: None,
+        }];
+        let rust_stub = generate_base_script_stub(&rust);
+        assert!(
+            rust_stub.contains(
+                "pub fn convert(err: SaberValue, point: SaberValue, items: Vec<SaberValue>) -> SaberValue"
+            ),
+            "{rust_stub}"
+        );
+        let mut python = rust.clone();
+        python.language = "python".into();
+        python.script_file = "convert.py".into();
+        let python_stub = generate_base_script_stub(&python);
+        assert!(
+            python_stub.contains("def convert(err: object, point: object, items: list) -> object:"),
+            "{python_stub}"
         );
     }
 }

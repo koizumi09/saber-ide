@@ -12,8 +12,8 @@
 //! authoritative for full type checking and execution semantics.
 
 use crate::model::{
-    CatalogIssue, FileEntry, FileKind, IssueSeverity, NodeDefinition, NodeIssue, NodeTestSuite,
-    NominalTypeDecl, ProjectModel, Severity, WorkspaceFiles,
+    CatalogIssue, FileEntry, FileKind, IssueSeverity, NodeDefinition, NodeIssue, NodeKind,
+    NodeTestSuite, NominalTypeDecl, ProjectModel, Severity, WorkspaceFiles,
 };
 use crate::tests_file::{TESTS_FILE, index_test_suites, sibling_catalog_path};
 use serde::Deserialize;
@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 
 mod metadata;
 mod node;
-mod nominal;
+pub(crate) mod nominal;
 mod pins;
 mod primitive;
 #[cfg(test)]
@@ -30,8 +30,68 @@ mod tests;
 
 use node::parse_node_definition;
 use nominal::parse_top_level_types;
+
+pub use metadata::{
+    normalize_effects, normalize_effects_for_exec, normalize_invocation, parse_invocation,
+    validate_effect_label, validate_invocation_for_node, validate_pin_value_class_for_type,
+    validate_value_class_name,
+};
+pub use pins::normalize_error_pin_type;
+
 pub const SABER_FILE: &str = ".saber";
 pub const CATALOG_SCHEMA_VERSION: u32 = 1;
+
+/// Refuse kind conversions that would rewrite fixed primitive/built-in nodes
+/// or turn an authored catalog node into a fixed built-in contract. Any
+/// `intrinsic` on the source definition is treated as immutable and preserved.
+pub fn validate_node_kind_conversion(
+    definition: &NodeDefinition,
+    target_kind: NodeKind,
+) -> Result<(), String> {
+    match definition.kind {
+        NodeKind::Primitive => {
+            return Err(format!(
+                "Node '{}' is a primitive with a fixed intrinsic contract and cannot change kind.",
+                definition.name
+            ));
+        }
+        NodeKind::Builtin => {
+            return Err(format!(
+                "Node '{}' is a built-in node and cannot change kind.",
+                definition.name
+            ));
+        }
+        NodeKind::Script | NodeKind::Graph => {}
+    }
+    match target_kind {
+        NodeKind::Primitive => {
+            return Err(
+                "Catalog nodes cannot be converted to primitive nodes; intrinsic contracts are fixed."
+                    .into(),
+            );
+        }
+        NodeKind::Builtin => {
+            return Err("Catalog nodes cannot be converted to built-in nodes.".into());
+        }
+        NodeKind::Script | NodeKind::Graph => {}
+    }
+    if definition.intrinsic.is_some() {
+        return Err(format!(
+            "Node '{}' has an intrinsic and cannot change kind.",
+            definition.name
+        ));
+    }
+    Ok(())
+}
+
+/// Abstract modifier is only valid on script and graph node contracts.
+pub fn validate_abstract_for_kind(kind: NodeKind, is_abstract: bool) -> Result<(), String> {
+    if is_abstract && matches!(kind, NodeKind::Primitive | NodeKind::Builtin) {
+        Err("Primitive and built-in nodes cannot be marked abstract.".into())
+    } else {
+        Ok(())
+    }
+}
 
 const TOP_LEVEL_FIELDS: &[&str] = &["version", "nodes", "types", "extensions"];
 
@@ -53,11 +113,11 @@ pub fn builtin_nodes() -> Vec<NodeDefinition> {
         NodeDefinition::builtin("queue_add", 1, 1)
             .with_inputs(&[("queue", "queue"), ("callable", "callable")])
             .with_outputs(&[("job", "job")])
-            .with_error("error", "string"),
+            .with_error("error", "Error"),
         NodeDefinition::builtin("queue_pop", 1, 1)
             .with_inputs(&[("queue", "queue")])
             .with_outputs(&[("callable", "callable")])
-            .with_error("error", "string"),
+            .with_error("error", "Error"),
         NodeDefinition::builtin("queue_close", 1, 1).with_inputs(&[("queue", "queue")]),
         NodeDefinition::builtin("queue_wait", 1, 1)
             .with_inputs(&[("queue", "queue")])

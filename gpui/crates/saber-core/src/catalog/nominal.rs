@@ -18,7 +18,7 @@ use super::metadata::parse_type_params_value;
 use super::{add_issue, as_string, is_pascal_type_identifier};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CType {
+pub(crate) enum CType {
     Bool,
     Int,
     Float,
@@ -32,7 +32,7 @@ pub(super) enum CType {
 }
 
 impl CType {
-    pub(super) fn contains_resource(&self) -> bool {
+    pub(crate) fn contains_resource(&self) -> bool {
         match self {
             Self::Resource(_) => true,
             Self::List(item) | Self::Map(item) => item.contains_resource(),
@@ -41,7 +41,7 @@ impl CType {
         }
     }
 
-    pub(super) fn contains_type_param(&self, type_params: &[String]) -> bool {
+    pub(crate) fn contains_type_param(&self, type_params: &[String]) -> bool {
         match self {
             Self::Nominal { name, args } => {
                 if args.is_empty() && type_params.iter().any(|param| param == name) {
@@ -54,7 +54,7 @@ impl CType {
         }
     }
 
-    pub(super) fn format(&self) -> String {
+    pub(crate) fn format(&self) -> String {
         match self {
             Self::Bool => "bool".into(),
             Self::Int => "int".into(),
@@ -286,7 +286,7 @@ impl<'a> TypeParser<'a> {
     }
 }
 
-pub(super) fn parse_ctype(
+pub(crate) fn parse_ctype(
     text: &str,
     params: &[String],
     registry: &CatalogTypeRegistry,
@@ -310,24 +310,93 @@ struct CatalogNominalEntry {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct CatalogTypeRegistry {
+pub(crate) struct CatalogTypeRegistry {
     entries: BTreeMap<String, CatalogNominalEntry>,
 }
 
 impl CatalogTypeRegistry {
-    pub(super) fn arity(&self, name: &str) -> Option<usize> {
+    /// Build a lightweight registry from already-parsed catalog type declarations.
+    /// Aliases are parsed best-effort against the declared placeholders; invalid
+    /// alias targets keep the placeholder entry.
+    pub(crate) fn from_declarations(types: &[NominalTypeDecl]) -> Self {
+        let mut registry = Self::default();
+        for decl in types {
+            registry.register_placeholder(&decl.name, decl.type_params.clone());
+        }
+        for decl in types {
+            if let Some(alias) = &decl.alias_type
+                && let Ok(parsed) = parse_ctype(alias.trim(), &decl.type_params, &registry)
+            {
+                registry.declare_alias(&decl.name, decl.type_params.clone(), parsed);
+            }
+        }
+        registry
+    }
+
+    /// Expand transparent nominal aliases recursively; records, enums, and
+    /// prelude types stay nominal. Cycles fall back to the nominal name.
+    pub(crate) fn expand_aliases(&self, spec: &CType) -> CType {
+        self.expand_aliases_inner(spec, &mut Vec::new())
+    }
+
+    fn expand_aliases_inner(&self, spec: &CType, stack: &mut Vec<String>) -> CType {
+        match spec {
+            CType::List(item) => CType::List(Box::new(self.expand_aliases_inner(item, stack))),
+            CType::Map(item) => CType::Map(Box::new(self.expand_aliases_inner(item, stack))),
+            CType::Nominal { name, args } => {
+                let args: Vec<CType> = args
+                    .iter()
+                    .map(|arg| self.expand_aliases_inner(arg, stack))
+                    .collect();
+                if matches!(name.as_str(), "Value" | "Result" | "Error") {
+                    return CType::Nominal {
+                        name: name.clone(),
+                        args,
+                    };
+                }
+                let Some(entry) = self.entries.get(name) else {
+                    return CType::Nominal {
+                        name: name.clone(),
+                        args,
+                    };
+                };
+                let Some(alias) = &entry.alias else {
+                    return CType::Nominal {
+                        name: name.clone(),
+                        args,
+                    };
+                };
+                if stack.iter().any(|seen| seen == name) || entry.type_params.len() != args.len() {
+                    return CType::Nominal {
+                        name: name.clone(),
+                        args,
+                    };
+                }
+                let bindings: BTreeMap<String, CType> =
+                    entry.type_params.iter().cloned().zip(args).collect();
+                let resolved = substitute_ctype(alias, &bindings);
+                stack.push(name.clone());
+                let expanded = self.expand_aliases_inner(&resolved, stack);
+                stack.pop();
+                expanded
+            }
+            other => other.clone(),
+        }
+    }
+
+    pub(crate) fn arity(&self, name: &str) -> Option<usize> {
         self.entries.get(name).map(|entry| entry.type_params.len())
     }
 
-    pub(super) fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
     }
 
-    pub(super) fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         self.entries.keys().cloned().collect()
     }
 
-    pub(super) fn register_placeholder(&mut self, name: &str, type_params: Vec<String>) {
+    pub(crate) fn register_placeholder(&mut self, name: &str, type_params: Vec<String>) {
         self.entries.insert(
             name.to_string(),
             CatalogNominalEntry {
@@ -337,7 +406,7 @@ impl CatalogTypeRegistry {
         );
     }
 
-    pub(super) fn declare_alias(&mut self, name: &str, type_params: Vec<String>, alias: CType) {
+    pub(crate) fn declare_alias(&mut self, name: &str, type_params: Vec<String>, alias: CType) {
         self.entries.insert(
             name.to_string(),
             CatalogNominalEntry {

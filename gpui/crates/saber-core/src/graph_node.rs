@@ -6,7 +6,8 @@ use crate::canvas::{
     measure_node,
 };
 use crate::catalog::{
-    basename, builtin_nodes, escapes_root, normalize_relative_path, parent_directory,
+    basename, builtin_nodes, escapes_root, normalize_error_pin_type, normalize_relative_path,
+    parent_directory,
 };
 use crate::excalidraw::serialize_canvas_graph;
 use crate::graph_file::{CreateGraphInput, prepare_new_graph, validate_new_graph_input};
@@ -273,6 +274,8 @@ fn validate_common(
             }
             if error_type.is_empty() {
                 errors.push("Error pin type is required.".into());
+            } else if let Err(message) = normalize_error_pin_type(error_type) {
+                errors.push(format!("Error pin type: {message}"));
             }
             if !error_name.is_empty() && output_names.contains(error_name) {
                 errors.push(format!(
@@ -410,11 +413,13 @@ fn metadata_for_graph(graph_file: &str, input: &GraphNodeInput) -> Value {
         ),
     );
     if input.error_enabled && input.mode == GraphNodeMode::Control {
+        let error_type =
+            normalize_error_pin_type(&input.error_type).unwrap_or_else(|_| "Error".to_string());
         metadata.insert(
             "error".into(),
             json!({
                 "name": input.error_name.trim(),
-                "type": input.error_type.trim(),
+                "type": error_type,
             }),
         );
     }
@@ -797,7 +802,7 @@ mod tests {
             }],
             error_enabled: false,
             error_name: "error".into(),
-            error_type: "string".into(),
+            error_type: "Error".into(),
             is_abstract: false,
             comment: String::new(),
         }
@@ -975,5 +980,23 @@ mod tests {
             graph_node_for_path(&project, "graphs/flow.excalidraw").map(|n| n.name.as_str()),
             Some("flow")
         );
+    }
+
+    #[test]
+    fn normalizes_graph_error_pin_type_to_error() {
+        let project = project();
+        let mut legacy = input("flow");
+        legacy.error_enabled = true;
+        legacy.error_type = "string".into();
+        assert!(validate_graph_node_input(&project, "graphs/flow.excalidraw", &legacy).is_empty());
+        let prepared =
+            prepare_graph_node(&project, "graphs/flow.excalidraw", &legacy, None).unwrap();
+        assert_eq!(prepared.metadata["error"]["type"], "Error");
+
+        let mut invalid = legacy.clone();
+        invalid.error_type = "bool".into();
+        let errors =
+            validate_graph_node_input(&project, "graphs/flow.excalidraw", &invalid).join("\n");
+        assert!(errors.contains("Error pin type"), "{errors}");
     }
 }
