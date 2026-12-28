@@ -367,7 +367,7 @@ pub fn create_node_from_definition(
     let kind = match definition.kind {
         NodeKind::Script => CanvasNodeKind::Script,
         NodeKind::Graph => CanvasNodeKind::Graph,
-        NodeKind::Builtin => CanvasNodeKind::Builtin,
+        NodeKind::Primitive | NodeKind::Builtin => CanvasNodeKind::Builtin,
     };
     let is_event = definition.name == "emit" || definition.name == "listen";
     CanvasNode {

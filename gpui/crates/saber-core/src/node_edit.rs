@@ -22,7 +22,7 @@ pub fn sync_node_from_definition(
     node.kind = match definition.kind {
         NodeKind::Script => CanvasNodeKind::Script,
         NodeKind::Graph => CanvasNodeKind::Graph,
-        NodeKind::Builtin => CanvasNodeKind::Builtin,
+        NodeKind::Primitive | NodeKind::Builtin => CanvasNodeKind::Builtin,
     };
     node.definition = Some(definition.clone());
     let expected = expected_pins_for_definition(definition);

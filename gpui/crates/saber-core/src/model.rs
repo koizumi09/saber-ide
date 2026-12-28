@@ -28,6 +28,12 @@ pub struct PinSpec {
     pub default: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mock: Option<serde_json::Value>,
+    #[serde(
+        default,
+        rename = "valueClass",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub value_class: Option<String>,
 }
 
 impl PinSpec {
@@ -38,6 +44,7 @@ impl PinSpec {
             has_default: None,
             default: None,
             mock: None,
+            value_class: None,
         }
     }
 }
@@ -47,7 +54,75 @@ impl PinSpec {
 pub enum NodeKind {
     Script,
     Graph,
+    Primitive,
     Builtin,
+}
+
+/// Node invocation contract from Frozen Semantics 1.3. Stateless is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeInvocation {
+    #[default]
+    Stateless,
+    Persistent,
+}
+
+impl NodeInvocation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stateless => "stateless",
+            Self::Persistent => "persistent",
+        }
+    }
+}
+
+/// Kind of a user-declared nominal type in top-level catalog `types`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypeDeclKind {
+    Record,
+    Enum,
+    Alias,
+}
+
+impl TypeDeclKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Record => "record",
+            Self::Enum => "enum",
+            Self::Alias => "alias",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub data_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumVariantDecl {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<TypeField>,
+}
+
+/// Parsed top-level nominal type declaration (Frozen Semantics 1.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NominalTypeDecl {
+    pub name: String,
+    pub kind: TypeDeclKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<TypeField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<EnumVariantDecl>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "type")]
+    pub alias_type: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +169,22 @@ pub struct NodeDefinition {
     #[serde(default)]
     pub outputs: Vec<PinSpec>,
     pub error: Option<PinSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intrinsic: Option<String>,
+    #[serde(default, rename = "typeParams", skip_serializing_if = "Vec::is_empty")]
+    pub type_params: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
+    #[serde(default)]
+    pub invocation: NodeInvocation,
+    #[serde(
+        default,
+        rename = "typeConstraints",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub type_constraints: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<NominalTypeDecl>,
     pub catalog_path: Option<String>,
     pub fragment_path: Option<String>,
     pub directory: String,
@@ -117,6 +208,12 @@ impl NodeDefinition {
             inputs: Vec::new(),
             outputs: Vec::new(),
             error: None,
+            intrinsic: None,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            invocation: NodeInvocation::Stateless,
+            type_constraints: std::collections::BTreeMap::new(),
+            types: Vec::new(),
             catalog_path: None,
             fragment_path: None,
             directory: String::new(),

@@ -2209,7 +2209,7 @@ pub fn import_excalidraw_graph(
         let layout = layout_pins(&pins);
         let definition_kind = definition.map(|definition| definition.kind);
         let node_kind = match definition_kind {
-            Some(NodeKind::Builtin) => CanvasNodeKind::Builtin,
+            Some(NodeKind::Builtin) | Some(NodeKind::Primitive) => CanvasNodeKind::Builtin,
             Some(NodeKind::Script) => CanvasNodeKind::Script,
             Some(NodeKind::Graph) => CanvasNodeKind::Graph,
             None => CanvasNodeKind::Unresolved,

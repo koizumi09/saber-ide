@@ -848,10 +848,15 @@ pub fn update_catalog_json(
     let Some(existing_text) = existing_text else {
         let mut nodes = Map::new();
         nodes.insert(node_name.to_string(), metadata.clone());
-        let document = json!({ "nodes": Value::Object(nodes) });
+        let mut document = Map::new();
+        document.insert(
+            "version".into(),
+            json!(crate::catalog::CATALOG_SCHEMA_VERSION),
+        );
+        document.insert("nodes".into(), Value::Object(nodes));
         return Ok(format!(
             "{}\n",
-            serde_json::to_string_pretty(&document).unwrap_or_default()
+            serde_json::to_string_pretty(&Value::Object(document)).unwrap_or_default()
         ));
     };
     let parsed: Value = serde_json::from_str(existing_text)
