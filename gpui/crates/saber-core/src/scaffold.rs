@@ -14,6 +14,10 @@ use serde_json::{Map, Value, json};
 
 const RESERVED_NODE_NAMES: &[&str] = &["start", "branch", "return", "literal", "fork", "join"];
 
+fn is_dynamic_type_name(type_name: &str) -> bool {
+    crate::schema::type_system().is_dynamic_pin_type(type_name.trim())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PinInput {
     pub name: String,
@@ -285,6 +289,7 @@ fn rust_type_of_ctype(ty: &CType) -> Option<String> {
         CType::String => "String".to_string(),
         CType::Bytes => "Vec<u8>".to_string(),
         CType::Value => "SaberValue".to_string(),
+        CType::Dynamic => return None,
         CType::List(item) => format!("Vec<{}>", rust_type_of_ctype(item)?),
         CType::Map(item) => format!("HashMap<String, {}>", rust_type_of_ctype(item)?),
         CType::Resource(_) => return None,
@@ -318,6 +323,11 @@ fn validate_parsed_pin_type(
     parsed: Result<ParsedPinType, String>,
 ) -> Option<String> {
     if language != "rust" {
+        if let Err(error) = &parsed
+            && error.to_ascii_lowercase().contains("dynamic")
+        {
+            return Some(error.clone());
+        }
         return None;
     }
     match parsed {
@@ -325,6 +335,10 @@ fn validate_parsed_pin_type(
             "resource type '{}' is not allowed on script nodes",
             type_name.trim()
         )),
+        Ok(parsed) if matches!(parsed.ctype, CType::Dynamic) => Some(
+            "dynamic pins are only allowed on non-abstract Python script nodes; Rust scripts cannot use dynamic"
+                .into(),
+        ),
         Ok(_) => None,
         Err(error) => Some(error),
     }
@@ -352,6 +366,41 @@ pub fn validate_pin_type_for_language_in_context(
         type_name,
         parse_pin_type_with_context(type_name.trim(), type_params, Some(types)),
     )
+}
+
+/// Validate a pin type in its node contract context. `dynamic` is permitted
+/// only on non-abstract Python script nodes; nested dynamic types are always
+/// rejected, and Rust/graph/abstract/primitive contexts reject dynamic too.
+pub fn validate_pin_type_for_node_context(
+    language: Option<&str>,
+    is_abstract: bool,
+    type_name: &str,
+    type_params: &[String],
+    types: &[NominalTypeDecl],
+) -> Option<String> {
+    let parsed = parse_pin_type_with_context(type_name.trim(), type_params, Some(types));
+    match &parsed {
+        Ok(parsed) if matches!(parsed.ctype, CType::Dynamic) => {
+            if language == Some("python") && !is_abstract {
+                None
+            } else {
+                let context = match language {
+                    Some("rust") => "Rust script nodes cannot use dynamic",
+                    Some("python") if is_abstract => "abstract nodes cannot use dynamic",
+                    Some(other) => match other {
+                        "graph" => "graph nodes cannot use dynamic",
+                        _ => "only non-abstract Python script nodes can use dynamic",
+                    },
+                    None => "graph/abstract nodes cannot use dynamic",
+                };
+                Some(format!(
+                    "dynamic pins are only allowed on non-abstract Python script nodes ({context})"
+                ))
+            }
+        }
+        Err(error) if error.to_ascii_lowercase().contains("dynamic") => Some(error.clone()),
+        _ => validate_parsed_pin_type(language.unwrap_or("python"), type_name, parsed),
+    }
 }
 
 /// Validate a pin type string against catalog type context. Returns the
@@ -391,6 +440,7 @@ fn python_annotation_of_ctype(ty: &CType) -> Option<&'static str> {
         CType::String => Some("str"),
         CType::Bytes => Some("bytes"),
         CType::Value => Some("object"),
+        CType::Dynamic => None,
         CType::List(_) => Some("list"),
         CType::Map(_) => Some("dict"),
         CType::Nominal { name, .. } if name == "None" => Some("None"),
@@ -924,7 +974,7 @@ fn entry_exists(project: &ProjectModel, relative_path: &str) -> bool {
         .any(|entry| entry.relative_path == relative_path)
 }
 
-fn project_type_declarations(project: &ProjectModel) -> Vec<NominalTypeDecl> {
+pub(crate) fn project_type_declarations(project: &ProjectModel) -> Vec<NominalTypeDecl> {
     let mut seen = std::collections::HashSet::new();
     let mut declarations = Vec::new();
     for node in &project.nodes {
@@ -1043,10 +1093,24 @@ pub fn validate_base_node_input(
         let pin_type = pin.data_type.trim();
         if pin_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) =
-            validate_pin_type_for_language_in_context(language, pin_type, &[], &catalog_types)
-        {
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            Some(language),
+            input.is_abstract,
+            pin_type,
+            &[],
+            &catalog_types,
+        ) {
             errors.push(format!("{prefix} type: {error}"));
+        }
+        if is_dynamic_type_name(pin_type) {
+            if pin.value_class.is_some() {
+                errors.push(format!(
+                    "{prefix} value class: dynamic pins have fixed valueClass 'immutable' and cannot declare valueClass"
+                ));
+            }
+            if pin.mock.is_some() {
+                errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
+            }
         }
     }
 
@@ -1062,10 +1126,24 @@ pub fn validate_base_node_input(
         let pin_type = pin.data_type.trim();
         if pin_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) =
-            validate_pin_type_for_language_in_context(language, pin_type, &[], &catalog_types)
-        {
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            Some(language),
+            input.is_abstract,
+            pin_type,
+            &[],
+            &catalog_types,
+        ) {
             errors.push(format!("{prefix} type: {error}"));
+        }
+        if is_dynamic_type_name(pin_type) {
+            if pin.value_class.is_some() {
+                errors.push(format!(
+                    "{prefix} value class: dynamic pins have fixed valueClass 'immutable' and cannot declare valueClass"
+                ));
+            }
+            if pin.mock.is_some() {
+                errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
+            }
         }
     }
 
@@ -1842,6 +1920,69 @@ mod tests {
         assert!(
             python_stub.contains("def convert(err: object, point: object, items: list) -> object:"),
             "{python_stub}"
+        );
+    }
+    #[test]
+    fn dynamic_pin_type_scaffold_validation_and_stubs() {
+        assert!(rust_type_for_pin_type("dynamic").is_none());
+        assert!(rust_type_for_pin_type_in_context("dynamic", &[], &[]).is_none());
+        assert!(validate_pin_type_for_language("rust", "dynamic").is_some());
+        assert!(validate_pin_type_for_language("python", "dynamic").is_none());
+        assert!(validate_pin_type_for_language("python", "list<dynamic>").is_some());
+        assert!(
+            validate_pin_type_for_node_context(Some("python"), false, "dynamic", &[], &[])
+                .is_none()
+        );
+        assert!(
+            validate_pin_type_for_node_context(Some("python"), true, "dynamic", &[], &[]).is_some()
+        );
+        assert!(
+            validate_pin_type_for_node_context(Some("rust"), false, "dynamic", &[], &[]).is_some()
+        );
+        assert!(validate_pin_type_for_node_context(None, false, "dynamic", &[], &[]).is_some());
+
+        let model = project(&[("scripts", FileKind::Dir)]);
+        let mut python = base_contract("echo", "python");
+        python.inputs[0].data_type = "dynamic".into();
+        python.outputs[0].data_type = "dynamic".into();
+        assert!(validate_base_node_input(&model, "scripts", &python).is_empty());
+        let stub = generate_base_script_stub(&python);
+        assert!(stub.contains("def echo(x)"), "{stub}");
+        assert!(!stub.contains("dynamic"), "{stub}");
+
+        let mut rust = base_contract("echo", "rust");
+        rust.inputs[0].data_type = "dynamic".into();
+        let errors = validate_base_node_input(&model, "scripts", &rust).join("\n");
+        assert!(
+            errors.contains("dynamic") && errors.contains("Python"),
+            "{errors}"
+        );
+
+        let mut abstract_python = base_contract("echo", "python");
+        abstract_python.is_abstract = true;
+        abstract_python.outputs[0].data_type = "dynamic".into();
+        let errors = validate_base_node_input(&model, "scripts", &abstract_python).join("\n");
+        assert!(
+            errors.contains("dynamic") && errors.contains("abstract"),
+            "{errors}"
+        );
+
+        let mut bad_mock = base_contract("echo", "python");
+        bad_mock.outputs[0].data_type = "dynamic".into();
+        bad_mock.outputs[0].mock = Some(json!(1));
+        let errors = validate_base_node_input(&model, "scripts", &bad_mock).join("\n");
+        assert!(
+            errors.contains("dynamic") && errors.contains("mock"),
+            "{errors}"
+        );
+
+        let mut bad_class = base_contract("echo", "python");
+        bad_class.inputs[0].data_type = "dynamic".into();
+        bad_class.inputs[0].value_class = Some("immutable".into());
+        let errors = validate_base_node_input(&model, "scripts", &bad_class).join("\n");
+        assert!(
+            errors.contains("dynamic") && errors.contains("valueClass"),
+            "{errors}"
         );
     }
 }

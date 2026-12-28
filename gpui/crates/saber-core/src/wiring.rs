@@ -3,6 +3,7 @@
 
 use crate::canvas::{CanvasGraph, CanvasNode, CanvasPin, CanvasWire, PinKind, WireStyle};
 use crate::literals::infer_literal_type;
+use crate::validation::{WireDataTypeCheck, check_wire_data_type, node_allows_dynamic_pins};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectionCheck {
@@ -95,11 +96,37 @@ pub fn validate_connection_pins(
         } else {
             target_pin.data_type.clone().unwrap_or_else(|| "?".into())
         };
-        if source_type != target_type {
-            return ConnectionCheck {
-                ok: false,
-                reason: None,
-            };
+        let source_allows_dynamic = node_allows_dynamic_pins(source_node);
+        let target_allows_dynamic = node_allows_dynamic_pins(target_node);
+        match check_wire_data_type(
+            &source_type,
+            &target_type,
+            source_pin.is_error,
+            target_pin.is_error,
+            source_allows_dynamic,
+            target_allows_dynamic,
+        ) {
+            WireDataTypeCheck::Ok => {}
+            WireDataTypeCheck::Mismatch { .. } => {
+                return ConnectionCheck {
+                    ok: false,
+                    reason: None,
+                };
+            }
+            WireDataTypeCheck::DynamicCannotTargetResource { .. } => {
+                return ConnectionCheck::rejected("dynamic cannot target resources");
+            }
+            WireDataTypeCheck::ResourceCannotEnterDynamic { .. } => {
+                return ConnectionCheck::rejected("resources cannot be passed to dynamic pins");
+            }
+            WireDataTypeCheck::DynamicErrorPin => {
+                return ConnectionCheck::rejected("error pins cannot use dynamic");
+            }
+            WireDataTypeCheck::DynamicToConcreteTarget { .. } => {
+                return ConnectionCheck::rejected(
+                    "dynamic output must be annotated concrete before non-Python targets",
+                );
+            }
         }
     }
     if let Some(limit) = connection_limit_reason(graph, source_pin, target_pin) {

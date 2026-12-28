@@ -84,7 +84,7 @@ fn is_canonical_coercible_type(ty: &CType) -> bool {
             true
         }
         CType::List(item) | CType::Map(item) => is_canonical_coercible_type(item),
-        CType::Resource(_) | CType::Nominal { .. } => false,
+        CType::Resource(_) | CType::Nominal { .. } | CType::Dynamic => false,
     }
 }
 
@@ -214,6 +214,16 @@ pub(super) fn parse_pins(
                 );
             } else if parsed_type
                 .as_ref()
+                .is_some_and(|parsed| matches!(parsed, CType::Dynamic))
+            {
+                add_issue(
+                    issues,
+                    IssueSeverity::Error,
+                    "invalid-default",
+                    format!("{context}.default: dynamic pins cannot have default values"),
+                );
+            } else if parsed_type
+                .as_ref()
                 .is_some_and(is_canonical_coercible_type)
             {
                 match crate::graph_vars::parse_canonical_value_type(&data_type) {
@@ -267,6 +277,16 @@ pub(super) fn parse_pins(
                     IssueSeverity::Error,
                     "invalid-mock",
                     format!("{context}.mock: resource types cannot have mock values"),
+                );
+            } else if parsed_type
+                .as_ref()
+                .is_some_and(|parsed| matches!(parsed, CType::Dynamic))
+            {
+                add_issue(
+                    issues,
+                    IssueSeverity::Error,
+                    "invalid-mock",
+                    format!("{context}.mock: dynamic pins cannot have mock values"),
                 );
             } else if parsed_type
                 .as_ref()

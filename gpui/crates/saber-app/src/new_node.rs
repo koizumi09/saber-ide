@@ -114,12 +114,12 @@ impl NewNodeState {
             exec_out: true,
             inputs: vec![NewNodePinField {
                 name: TextField::new("x"),
-                data_type: TextField::new("int"),
+                data_type: TextField::new("dynamic"),
                 mock: TextField::new(""),
             }],
             outputs: vec![NewNodePinField {
                 name: TextField::new("result"),
-                data_type: TextField::new("int"),
+                data_type: TextField::new("dynamic"),
                 mock: TextField::new(""),
             }],
             error_enabled: false,
@@ -354,6 +354,13 @@ impl NewNodeState {
             }
             self.language_version = TextField::new(language.default_version());
         }
+        if language != NewNodeLanguage::Python {
+            for pin in self.inputs.iter_mut().chain(self.outputs.iter_mut()) {
+                if pin.data_type.value.trim() == "dynamic" {
+                    pin.data_type = TextField::new("int");
+                }
+            }
+        }
         if !self.script_touched {
             self.sync_script_from_name();
         } else if !self.script_file.value.is_empty() {
@@ -380,7 +387,11 @@ impl NewNodeState {
     pub(crate) fn add_pin(&mut self, outputs: bool) {
         let pin = NewNodePinField {
             name: TextField::new(""),
-            data_type: TextField::new("int"),
+            data_type: TextField::new(if self.language == NewNodeLanguage::Python {
+                "dynamic"
+            } else {
+                "int"
+            }),
             mock: TextField::new(""),
         };
         if outputs {

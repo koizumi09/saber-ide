@@ -368,6 +368,7 @@ impl SaberApp {
             self.context_menu = None;
             self.canvas_context_menu = None;
             self.sidebar_context_menu = None;
+            self.nodes_context_menu = None;
             cx.stop_propagation();
             cx.notify();
             return;

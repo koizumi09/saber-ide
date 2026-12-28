@@ -1,5 +1,6 @@
 use super::*;
 use crate::intrinsic_picker::INTRINSIC_PICKER_WINDOW;
+use saber_core::model::NodeInvocation;
 
 impl SaberApp {
     fn render_insert_search_popover(
@@ -413,6 +414,7 @@ impl SaberApp {
         .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn edit_contract_text_field(
         &self,
         id: String,
@@ -420,15 +422,21 @@ impl SaberApp {
         focused: bool,
         placeholder: &'static str,
         target: EditContractFocus,
+        context: EditContractContext,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         input_box(id, &field.value, field.cursor, focused, placeholder)
             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
-                if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                if let Some(state) = app.edit_contract_state_mut(context) {
                     state.focus = target;
-                    cx.notify();
+                    state.error = None;
                 }
-                app.begin_modal_field_editing();
+                if context == EditContractContext::Modal {
+                    app.begin_modal_field_editing();
+                } else {
+                    app.inspector_contract_focused = true;
+                }
+                cx.notify();
             }))
             .into_any_element()
     }
@@ -455,9 +463,10 @@ impl SaberApp {
             .into_any_element()
     }
 
-    fn render_edit_contract_modal(
+    pub(crate) fn render_edit_contract_fields(
         &self,
         state: &EditNodeContractState,
+        context: EditContractContext,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let definition = state.definition.clone();
@@ -470,51 +479,7 @@ impl SaberApp {
                 validate_node_contract_edit(&project.model, &definition, &state.contract())
             })
             .unwrap_or_default();
-        let kind_label = if is_graph {
-            "Graph node".to_string()
-        } else {
-            format!(
-                "{} node{}",
-                state.language.label(),
-                definition
-                    .language_version
-                    .as_deref()
-                    .map(|version| format!(" · {version}"))
-                    .unwrap_or_default()
-            )
-        };
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(14.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child(format!("Edit Node Contract · {}", definition.name)),
-            )
-            .child(self.render_modal_filter_row(cx))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(rgb(MUTED))
-                    .child(format!(
-                        "{} · {} · {}",
-                        kind_label,
-                        definition.directory.trim_end_matches('/').to_string()
-                            + if definition.directory.is_empty() {
-                                "(project root)"
-                            } else {
-                                ""
-                            },
-                        definition
-                            .catalog_path
-                            .clone()
-                            .or_else(|| definition.fragment_path.clone())
-                            .unwrap_or_default()
-                    )),
-            );
+        let mut body = div().flex().flex_col().gap_2();
 
         if is_graph {
             body = body.child(
@@ -538,11 +503,11 @@ impl SaberApp {
                                 "Pure (exec 0/0)".into(),
                                 state.graph_mode == GraphNodeMode::Pure,
                                 cx,
-                                |app, _window, cx| {
-                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                move |app, _window, cx| {
+                                    app.edit_contract_with(context, |state| {
                                         state.set_graph_mode(GraphNodeMode::Pure);
-                                        cx.notify();
-                                    }
+                                    });
+                                    cx.notify();
                                 },
                             ))
                             .child(self.small_button(
@@ -550,11 +515,11 @@ impl SaberApp {
                                 "Control (exec 1/1)".into(),
                                 state.graph_mode == GraphNodeMode::Control,
                                 cx,
-                                |app, _window, cx| {
-                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                move |app, _window, cx| {
+                                    app.edit_contract_with(context, |state| {
                                         state.set_graph_mode(GraphNodeMode::Control);
-                                        cx.notify();
-                                    }
+                                    });
+                                    cx.notify();
                                 },
                             )),
                     ),
@@ -566,6 +531,7 @@ impl SaberApp {
                 active == EditContractFocus::LanguageVersion,
                 "3.14",
                 EditContractFocus::LanguageVersion,
+                context,
                 cx,
             );
             let script_input = self.edit_contract_text_field(
@@ -574,6 +540,7 @@ impl SaberApp {
                 active == EditContractFocus::ScriptFile,
                 "math.py",
                 EditContractFocus::ScriptFile,
+                context,
                 cx,
             );
             body = body.child(
@@ -601,13 +568,11 @@ impl SaberApp {
                                         "Python".into(),
                                         state.language == NewNodeLanguage::Python,
                                         cx,
-                                        |app, _window, cx| {
-                                            if let Some(Modal::EditContract(state)) =
-                                                app.modal.as_mut()
-                                            {
+                                        move |app, _window, cx| {
+                                            app.edit_contract_with(context, |state| {
                                                 state.set_language(NewNodeLanguage::Python);
-                                                cx.notify();
-                                            }
+                                            });
+                                            cx.notify();
                                         },
                                     ))
                                     .child(self.small_button(
@@ -615,13 +580,11 @@ impl SaberApp {
                                         "Rust".into(),
                                         state.language == NewNodeLanguage::Rust,
                                         cx,
-                                        |app, _window, cx| {
-                                            if let Some(Modal::EditContract(state)) =
-                                                app.modal.as_mut()
-                                            {
+                                        move |app, _window, cx| {
+                                            app.edit_contract_with(context, |state| {
                                                 state.set_language(NewNodeLanguage::Rust);
-                                                cx.notify();
-                                            }
+                                            });
+                                            cx.notify();
                                         },
                                     )),
                             ),
@@ -673,10 +636,10 @@ impl SaberApp {
                         state.exec_in,
                         true,
                         cx,
-                        |app, _cx| {
-                            if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                        move |app, _cx| {
+                            app.edit_contract_with(context, |state| {
                                 state.toggle_exec_in();
-                            }
+                            });
                         },
                     ))
                     .child(self.new_node_checkbox(
@@ -685,17 +648,17 @@ impl SaberApp {
                         state.exec_out,
                         true,
                         cx,
-                        |app, _cx| {
-                            if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                        move |app, _cx| {
+                            app.edit_contract_with(context, |state| {
                                 state.toggle_exec_out();
-                            }
+                            });
                         },
                     )),
             );
         }
 
         if !is_graph {
-            let persistent = state.invocation == saber_core::model::NodeInvocation::Persistent;
+            let persistent = state.invocation == NodeInvocation::Persistent;
             body = body.child(
                 div()
                     .flex()
@@ -716,13 +679,11 @@ impl SaberApp {
                                 "Stateless".into(),
                                 !persistent,
                                 cx,
-                                |app, _window, cx| {
-                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-                                        state.set_invocation(
-                                            saber_core::model::NodeInvocation::Stateless,
-                                        );
-                                        cx.notify();
-                                    }
+                                move |app, _window, cx| {
+                                    app.edit_contract_with(context, |state| {
+                                        state.set_invocation(NodeInvocation::Stateless);
+                                    });
+                                    cx.notify();
                                 },
                             ))
                             .child(self.small_button(
@@ -730,13 +691,11 @@ impl SaberApp {
                                 "Persistent".into(),
                                 persistent,
                                 cx,
-                                |app, _window, cx| {
-                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-                                        state.set_invocation(
-                                            saber_core::model::NodeInvocation::Persistent,
-                                        );
-                                        cx.notify();
-                                    }
+                                move |app, _window, cx| {
+                                    app.edit_contract_with(context, |state| {
+                                        state.set_invocation(NodeInvocation::Persistent);
+                                    });
+                                    cx.notify();
                                 },
                             )),
                     )
@@ -755,6 +714,7 @@ impl SaberApp {
             active == EditContractFocus::Comment,
             "optional comment…",
             EditContractFocus::Comment,
+            context,
             cx,
         );
         body = body.child(
@@ -780,6 +740,7 @@ impl SaberApp {
                 active == EditContractFocus::Effects,
                 "e.g. fs.read, time",
                 EditContractFocus::Effects,
+                context,
                 cx,
             )
         };
@@ -789,6 +750,7 @@ impl SaberApp {
             active == EditContractFocus::TypeParams,
             "e.g. T, U",
             EditContractFocus::TypeParams,
+            context,
             cx,
         );
         body = body
@@ -868,6 +830,7 @@ impl SaberApp {
                     active == name_target,
                     "name",
                     name_target,
+                    context,
                     cx,
                 );
                 let type_input = self.edit_contract_text_field(
@@ -879,6 +842,7 @@ impl SaberApp {
                     active == type_target,
                     "int",
                     type_target,
+                    context,
                     cx,
                 );
                 let value_class_target = if outputs {
@@ -895,10 +859,10 @@ impl SaberApp {
                     active == value_class_target || pin.value_class.is_some(),
                     cx,
                     move |app, _window, cx| {
-                        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                        app.edit_contract_with(context, |state| {
                             state.cycle_value_class(outputs, index, false);
-                            cx.notify();
-                        }
+                        });
+                        cx.notify();
                     },
                 );
                 section = section.child(
@@ -918,10 +882,10 @@ impl SaberApp {
                             false,
                             cx,
                             move |app, _window, cx| {
-                                if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                app.edit_contract_with(context, |state| {
                                     state.remove_pin(outputs, index);
-                                    cx.notify();
-                                }
+                                });
+                                cx.notify();
                             },
                         )),
                 );
@@ -940,10 +904,10 @@ impl SaberApp {
                 false,
                 cx,
                 move |app, _window, cx| {
-                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                    app.edit_contract_with(context, |state| {
                         state.add_pin(outputs);
-                        cx.notify();
-                    }
+                    });
+                    cx.notify();
                 },
             ));
             body = body.child(section);
@@ -967,13 +931,14 @@ impl SaberApp {
                 state.error_enabled && control_mode,
                 control_mode,
                 cx,
-                |app, _cx| {
-                    if let Some(Modal::EditContract(state)) = app.modal.as_mut()
-                        && (state.definition.kind != NodeKind::Graph
-                            || state.graph_mode == GraphNodeMode::Control)
-                    {
-                        state.error_enabled = !state.error_enabled;
-                    }
+                move |app, _cx| {
+                    app.edit_contract_with(context, |state| {
+                        if state.definition.kind != NodeKind::Graph
+                            || state.graph_mode == GraphNodeMode::Control
+                        {
+                            state.error_enabled = !state.error_enabled;
+                        }
+                    });
                 },
             ));
         if !control_mode {
@@ -991,6 +956,7 @@ impl SaberApp {
                 active == EditContractFocus::ErrorName,
                 "error",
                 EditContractFocus::ErrorName,
+                context,
                 cx,
             );
             let error_type = self.readonly_value_field("Error");
@@ -1059,22 +1025,364 @@ impl SaberApp {
                     .child(error),
             );
         }
-        let can_submit = live_errors.is_empty();
+        body.into_any_element()
+    }
+
+    fn render_edit_contract_modal(
+        &self,
+        state: &EditNodeContractState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let definition = state.definition.clone();
+        let is_graph = state.is_graph();
+        let submitting = self.edit_contract_submitting;
+        let active = state.focus;
+        let live_errors = self
+            .project
+            .as_ref()
+            .map(|project| {
+                validate_node_contract_edit(&project.model, &definition, &state.contract())
+            })
+            .unwrap_or_default();
+        let kind_label = if is_graph {
+            "Graph node".to_string()
+        } else {
+            format!(
+                "{} node{}",
+                state.language.label(),
+                definition
+                    .language_version
+                    .as_deref()
+                    .map(|version| format!(" · {version}"))
+                    .unwrap_or_default()
+            )
+        };
+        let connection_configured = self.config.opencode.is_some();
+        let connection_executable = self
+            .config
+            .opencode_connection()
+            .executable
+            .unwrap_or_else(|| "opencode".to_string());
+        let can_agent = state.can_use_agent();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(format!("Edit Node · {}", definition.name)),
+            )
+            .child(self.render_modal_filter_row(cx))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(MUTED))
+                    .child(format!(
+                        "{} · {} · {}",
+                        kind_label,
+                        definition.directory.trim_end_matches('/').to_string()
+                            + if definition.directory.is_empty() {
+                                "(project root)"
+                            } else {
+                                ""
+                            },
+                        definition
+                            .catalog_path
+                            .clone()
+                            .or_else(|| definition.fragment_path.clone())
+                            .unwrap_or_default()
+                    )),
+            );
+        if can_agent {
+            body = body.child(
+                div()
+                    .id("edit-contract-agent-toggle")
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                        if app.edit_contract_submitting {
+                            return;
+                        }
+                        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                            state.agent_enabled = !state.agent_enabled;
+                            if !state.agent_enabled
+                                && state.focus == EditContractFocus::Prompt
+                            {
+                                state.focus = state
+                                    .fields()
+                                    .first()
+                                    .copied()
+                                    .unwrap_or(EditContractFocus::Comment);
+                            }
+                            state.error = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .text_size(px(14.0))
+                            .text_color(rgb(if state.agent_enabled {
+                                ACCENT
+                            } else {
+                                MUTED
+                            }))
+                            .child(if state.agent_enabled { "☑" } else { "☐" }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("Edit node with Agent"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(if !state.agent_enabled {
+                                        "Manual mode: edit the contract below; Save rewrites the catalog and script signature."
+                                    } else {
+                                        "OpenCode updates the script body/signature and tests from your prompt. The catalog stays protected and is synced from the script signature after the session."
+                                    }),
+                            ),
+                    ),
+            );
+            if state.agent_enabled {
+                let status_row = if connection_configured {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .relative()
+                                .child(chamfer_surface(
+                                    Some(rgb(0x1d3328)),
+                                    Some((1.0, rgb(OK))),
+                                    4.0,
+                                ))
+                                .text_size(px(10.0))
+                                .text_color(rgb(OK))
+                                .child("OpenCode configured"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_family("monospace")
+                                .text_color(rgb(MUTED))
+                                .child(connection_executable.clone()),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .p_2()
+                        .relative()
+                        .child(chamfer_surface(
+                            Some(rgb(0x2d2418)),
+                            Some((1.0, rgb(WARNING))),
+                            4.0,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(WARNING))
+                                .child(
+                                    "No OpenCode connection is configured. Connect OpenCode in Settings first.",
+                                ),
+                        )
+                        .child(self.small_button(
+                            "edit-contract-open-settings".into(),
+                            "Open Settings".into(),
+                            false,
+                            cx,
+                            |app, window, cx| {
+                                app.open_settings_opencode_from_modal(window, cx);
+                            },
+                        ))
+                        .into_any_element()
+                };
+                let prompt_field = self.edit_contract_multiline_field(
+                    "edit-contract-prompt",
+                    &state.prompt,
+                    active == EditContractFocus::Prompt,
+                    "Describe how the agent should change this node's implementation and tests. The IDE adds Saber's contract, file, and permission instructions.",
+                    cx,
+                );
+                let autonomous_note = if state.autonomous {
+                    "Fully autonomous: one-shot, no interactive questions."
+                } else {
+                    "Interactive: OpenCode may ask clarifying questions in the session."
+                };
+                let permission_note = format!(
+                    "The agent can edit only {} and the sibling .tests. The catalog/fragment is protected; after the session the IDE syncs the contract from the script signature.",
+                    if let Some(script) = definition.script.as_deref() {
+                        script.to_string()
+                    } else {
+                        format!("<script>{}", state.language.extension())
+                    }
+                );
+                body = body
+                    .child(status_row)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Prompt"),
+                            )
+                            .child(prompt_field),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(self.new_node_checkbox(
+                                "edit-contract-autonomous".into(),
+                                "Build autonomously (one-shot, no interactive questions)",
+                                state.autonomous,
+                                !submitting,
+                                cx,
+                                |app, _cx| {
+                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                        state.autonomous = !state.autonomous;
+                                    }
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(autonomous_note),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_2()
+                            .relative()
+                            .child(chamfer_surface(
+                                Some(rgb(PANEL_ALT)),
+                                Some((1.0, rgb(BORDER))),
+                                4.0,
+                            ))
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child(permission_note),
+                    );
+            }
+        }
+        if state.has_concrete_python_pins() {
+            let definition_for_annotate = definition.clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("Legacy unannotated Python script? Preserve the concrete catalog types in the script signature."),
+                    )
+                    .child(self.small_button(
+                        "edit-contract-annotate-script".into(),
+                        "Preserve types in script".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            match app.annotate_node_script_from_contract(&definition_for_annotate) {
+                                Ok(_) => {
+                                    app.status = format!(
+                                        "Annotated script from contract for '{}'",
+                                        definition_for_annotate.name
+                                    );
+                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                        state.error = None;
+                                    }
+                                }
+                                Err(error) => {
+                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                        state.error = Some(error);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        },
+                    )),
+            );
+        }
+        if !is_graph {
+            body = body.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Pin types accept bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, catalog nominal/type-parameter names, and dynamic (Python only, renders as no script annotation)."),
+            );
+        }
+        body = body.child(self.render_edit_contract_fields(state, EditContractContext::Modal, cx));
+        let can_submit = if state.agent_enabled && can_agent {
+            !submitting
+        } else {
+            live_errors.is_empty() && !submitting
+        };
         let cancel = self.new_node_action_button(
             "edit-contract-cancel",
             "Cancel",
             false,
-            true,
+            !submitting,
             cx,
             |app, window, cx| {
+                if app.edit_contract_submitting {
+                    return;
+                }
                 app.modal = None;
                 window.focus(&app.focus_handle, cx);
                 cx.notify();
             },
         );
+        let submit_label = if submitting {
+            if state.agent_enabled && can_agent {
+                if state.autonomous {
+                    "Starting build…"
+                } else {
+                    "Starting session…"
+                }
+            } else {
+                "Saving…"
+            }
+        } else if state.agent_enabled && can_agent {
+            if state.autonomous {
+                "Run Agent Build"
+            } else {
+                "Open Agent Session"
+            }
+        } else {
+            "Save Contract"
+        };
         let submit = self.new_node_action_button(
             "edit-contract-submit",
-            "Save Contract",
+            submit_label,
             true,
             can_submit,
             cx,
@@ -1084,7 +1392,7 @@ impl SaberApp {
         );
         let scroll = div()
             .id("edit-contract-modal-scroll")
-            .max_h(px(390.0))
+            .max_h(px(500.0))
             .overflow_y_scroll()
             .pr_1()
             .child(body);
@@ -1101,6 +1409,75 @@ impl SaberApp {
                     .child(cancel)
                     .child(submit),
             )
+            .into_any_element()
+    }
+
+    fn edit_contract_multiline_field(
+        &self,
+        id: &'static str,
+        field: &TextField,
+        focused: bool,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = if focused {
+            let (before, after) = render_field_parts(&field.value, field.cursor);
+            format!("{before}▌{after}")
+        } else {
+            field.value.clone()
+        };
+        let lines: Vec<AnyElement> = if text.is_empty() {
+            vec![
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child(placeholder)
+                    .into_any_element(),
+            ]
+        } else {
+            text.split('\n')
+                .map(|line| {
+                    div()
+                        .min_h(px(15.0))
+                        .text_size(px(11.5))
+                        .font_family("monospace")
+                        .text_color(rgb(TEXT))
+                        .whitespace_nowrap()
+                        .child(if line.is_empty() {
+                            " ".to_string()
+                        } else {
+                            line.to_string()
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        };
+        div()
+            .id(id)
+            .w_full()
+            .min_h(px(86.0))
+            .max_h(px(130.0))
+            .overflow_hidden()
+            .p_2()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(CANVAS)),
+                Some((1.0, rgb(if focused { ACCENT } else { BORDER }))),
+                4.0,
+            ))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .cursor(CursorStyle::IBeam)
+            .children(lines)
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                    state.focus = EditContractFocus::Prompt;
+                    state.error = None;
+                    cx.notify();
+                }
+                app.begin_modal_field_editing();
+            }))
             .into_any_element()
     }
 
@@ -3228,7 +3605,7 @@ impl SaberApp {
                             if state.is_abstract {
                                 state.agent_enabled = false;
                                 state.contract_expanded = false;
-                                state.invocation = saber_core::model::NodeInvocation::Stateless;
+                                state.invocation = NodeInvocation::Stateless;
                             }
                             state.error = None;
                         }
@@ -3631,8 +4008,7 @@ impl SaberApp {
                                 ),
                         );
                         if !state.is_abstract {
-                            let persistent =
-                                state.invocation == saber_core::model::NodeInvocation::Persistent;
+                            let persistent = state.invocation == NodeInvocation::Persistent;
                             contract = contract.child(
                                 div()
                                     .flex()
@@ -3659,7 +4035,7 @@ impl SaberApp {
                                                         app.modal.as_mut()
                                                     {
                                                         state.set_invocation(
-                                                            saber_core::model::NodeInvocation::Stateless,
+                                                            NodeInvocation::Stateless,
                                                         );
                                                         cx.notify();
                                                     }
@@ -3675,7 +4051,7 @@ impl SaberApp {
                                                         app.modal.as_mut()
                                                     {
                                                         state.set_invocation(
-                                                            saber_core::model::NodeInvocation::Persistent,
+                                                            NodeInvocation::Persistent,
                                                         );
                                                         cx.notify();
                                                     }

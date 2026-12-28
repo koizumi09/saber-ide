@@ -139,11 +139,21 @@ impl SaberApp {
         definition: NodeDefinition,
         cx: &mut Context<Self>,
     ) {
+        let key = format!("def:{}:{}", definition.name, definition.directory);
+        if self
+            .inspector_concrete_contract
+            .as_ref()
+            .is_some_and(|binding| binding.key != key)
+        {
+            self.inspector_concrete_contract = None;
+            self.inspector_contract_focused = false;
+        }
         self.inspected_node = Some(definition.clone());
         if let Some(graph) = self.active_graph_mut() {
             graph.clear_selection();
         }
         self.sidebar_context_menu = None;
+        self.nodes_context_menu = None;
         self.status = format!("Inspecting node '{}'", definition.name);
         cx.notify();
     }
@@ -886,6 +896,69 @@ impl SaberApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_nodes_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.nodes_context_menu.as_ref() else {
+            return div().into_any_element();
+        };
+        let definition = self.project.as_ref().and_then(|project| {
+            project
+                .model
+                .nodes
+                .iter()
+                .find(|definition| definition.name == menu.name)
+                .cloned()
+        });
+        let Some(definition) = definition else {
+            return div().into_any_element();
+        };
+        let editable = matches!(definition.kind, NodeKind::Script | NodeKind::Graph);
+        let mut items = Vec::new();
+        if editable {
+            items.push(self.context_menu_item(
+                "nodes-ctx-edit",
+                "Edit Node…",
+                cx,
+                |app, window, cx| app.nodes_context_menu_edit_contract(window, cx),
+            ));
+        }
+        items.push(self.context_menu_item(
+            "nodes-ctx-inspect",
+            "Inspect",
+            cx,
+            |app, _window, cx| app.nodes_context_menu_inspect(cx),
+        ));
+        div()
+            .id("nodes-context-menu")
+            .occlude()
+            .absolute()
+            .left(px(menu.x))
+            .top(px(menu.y))
+            .w(px(200.0))
+            .py_1()
+            .child(chamfer_surface(
+                Some(rgb(PANEL)),
+                Some((1.0, rgb(BORDER))),
+                6.0,
+            ))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .children(items)
+            .into_any_element()
+    }
+
     fn variable_row(
         &self,
         variable: &saber_core::model::GraphVariableDef,
@@ -1462,6 +1535,7 @@ impl SaberApp {
             let has_issues = !definition.issues.is_empty();
             let definition_for_click = definition.clone();
             let definition_for_drag = definition.clone();
+            let definition_for_menu = definition.clone();
             let row_id = format!("sidebar-node-{}", definition.name);
             let filtering = self.section_filter_is_filtering(HintSurface::Nodes);
             let badge = filtering
@@ -1514,6 +1588,19 @@ impl SaberApp {
                             .text_size(px(9.0))
                             .text_color(rgb(MUTED))
                             .child(meta),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                            app.open_nodes_context_menu_at(
+                                definition_for_menu.name.clone(),
+                                event.position.x.as_f32(),
+                                event.position.y.as_f32(),
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
                     )
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
                         app.inspect_sidebar_node(definition_for_click.clone(), cx);

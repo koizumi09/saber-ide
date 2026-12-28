@@ -947,6 +947,16 @@ impl SaberApp {
             let script = definition.and_then(|def| def.script.clone());
             let graph_path = definition.and_then(|def| def.graph.clone());
             let mut menu_items: Vec<AnyElement> = Vec::new();
+            if definition.is_some_and(|definition| {
+                matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+            }) {
+                menu_items.push(self.context_menu_item(
+                    "ctx-edit-node",
+                    "Edit Node…",
+                    cx,
+                    |app, window, cx| app.context_menu_edit_contract(window, cx),
+                ));
+            }
             menu_items.push(self.context_menu_item(
                 "ctx-duplicate",
                 "Duplicate",

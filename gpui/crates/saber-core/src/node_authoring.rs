@@ -14,4 +14,5 @@ pub use crate::catalog::{
 pub use crate::scaffold::{
     rust_type_for_pin_type, rust_type_for_pin_type_in_context, validate_pin_type,
     validate_pin_type_for_language, validate_pin_type_for_language_in_context,
+    validate_pin_type_for_node_context,
 };

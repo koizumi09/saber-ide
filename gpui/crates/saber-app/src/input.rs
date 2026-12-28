@@ -352,6 +352,7 @@ impl SaberApp {
             && self.context_menu.is_none()
             && self.canvas_context_menu.is_none()
             && self.sidebar_context_menu.is_none()
+            && self.nodes_context_menu.is_none()
             && self.sidebar_file_menu.is_none()
             && let Some(surface) = self.active_section_filter_surface()
             && self.handle_section_filter_key(surface, event, window, cx)
@@ -376,6 +377,7 @@ impl SaberApp {
             let mut submit_modal = false;
             let mut save_settings = false;
             let new_node_submitting = self.new_node_submitting;
+            let edit_contract_submitting = self.edit_contract_submitting;
             let node_search_count = match &self.modal {
                 Some(Modal::NodeSearch { mode, query, .. }) => match mode {
                     SearchMode::Insert => self.palette_definitions(&query.value).len() + 1,
@@ -719,11 +721,32 @@ impl SaberApp {
                     }
                 },
                 Modal::EditContract(state) => match key.as_str() {
-                    "escape" => close_modal = true,
-                    "enter" => submit_modal = true,
-                    "tab" => state.cycle_focus(keystroke.modifiers.shift),
+                    "escape" => {
+                        if !edit_contract_submitting {
+                            close_modal = true;
+                        }
+                    }
+                    "enter"
+                        if state.focus == EditContractFocus::Prompt
+                            && !ctrl
+                            && !edit_contract_submitting =>
+                    {
+                        state.apply_text_key("enter", None, false, false);
+                    }
+                    "enter" => {
+                        if !edit_contract_submitting {
+                            submit_modal = true;
+                        }
+                    }
+                    "tab" => {
+                        if !edit_contract_submitting {
+                            state.cycle_focus(keystroke.modifiers.shift);
+                        }
+                    }
                     _ => {
-                        state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                        if !edit_contract_submitting {
+                            state.apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                        }
                     }
                 },
                 Modal::UseGraphNode(state) => match key.as_str() {
@@ -853,12 +876,14 @@ impl SaberApp {
             && (self.context_menu.is_some()
                 || self.canvas_context_menu.is_some()
                 || self.sidebar_context_menu.is_some()
+                || self.nodes_context_menu.is_some()
                 || self.menu_open)
         {
             let had_menu = self.menu_open;
             self.context_menu = None;
             self.canvas_context_menu = None;
             self.sidebar_context_menu = None;
+            self.nodes_context_menu = None;
             self.menu_open = false;
             self.status = if had_menu {
                 "Closed menu".into()
@@ -893,7 +918,9 @@ impl SaberApp {
             return;
         }
 
-        if self.inspector_contract_focused && self.handle_abstract_inspector_key(event, window, cx)
+        if self.inspector_contract_focused
+            && (self.handle_inspector_concrete_key(event, window, cx)
+                || self.handle_abstract_inspector_key(event, window, cx))
         {
             cx.stop_propagation();
             return;

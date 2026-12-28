@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::scaffold::{
     PinInput, is_language_keyword, is_node_identifier, script_extension,
-    validate_pin_type_for_language_in_context,
+    validate_pin_type_for_node_context,
 };
 use crate::schema::is_reserved_type_name;
 use serde_json::{Map, Value, json};
@@ -256,8 +256,9 @@ fn validate_script_contract(
         }
         if data_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) = validate_pin_type_for_language_in_context(
-            language,
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            Some(language),
+            definition.abstract_node,
             data_type,
             &type_params,
             &definition.types,
@@ -278,8 +279,9 @@ fn validate_script_contract(
         }
         if data_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) = validate_pin_type_for_language_in_context(
-            language,
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            Some(language),
+            definition.abstract_node,
             data_type,
             &type_params,
             &definition.types,

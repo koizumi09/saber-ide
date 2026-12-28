@@ -17,11 +17,17 @@ struct TypeSystemDoc {
     prelude_types: Vec<String>,
     #[serde(rename = "dynamicType", default = "default_dynamic_type")]
     dynamic_type: String,
+    #[serde(rename = "dynamicPinType", default = "default_dynamic_pin_type")]
+    dynamic_pin_type: String,
     canonical: CanonicalTypes,
 }
 
 fn default_dynamic_type() -> String {
     "Value".to_string()
+}
+
+fn default_dynamic_pin_type() -> String {
+    "dynamic".to_string()
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -42,6 +48,7 @@ struct NamedType {
 pub struct TypeSystemSchema {
     pub prelude_types: Vec<String>,
     pub dynamic_type: String,
+    pub dynamic_pin_type: String,
     primitive_names: Vec<String>,
     resource_names: Vec<String>,
     container_names: Vec<String>,
@@ -67,6 +74,7 @@ impl TypeSystemSchema {
         Self {
             prelude_types: doc.prelude_types,
             dynamic_type: doc.dynamic_type,
+            dynamic_pin_type: doc.dynamic_pin_type,
             primitive_names: doc
                 .canonical
                 .primitives
@@ -101,12 +109,17 @@ impl TypeSystemSchema {
         self.container_names.iter().any(|item| item == name)
     }
 
+    pub fn is_dynamic_pin_type(&self, name: &str) -> bool {
+        self.dynamic_pin_type == name
+    }
+
     pub fn is_prelude_type(&self, name: &str) -> bool {
         self.prelude_types.iter().any(|item| item == name)
     }
 
     pub fn is_reserved_type_name(&self, name: &str) -> bool {
         name == "any"
+            || self.is_dynamic_pin_type(name)
             || self.is_primitive(name)
             || self.is_resource(name)
             || self.is_container(name)

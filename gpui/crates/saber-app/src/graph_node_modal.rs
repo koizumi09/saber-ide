@@ -315,6 +315,7 @@ impl SaberApp {
         }
         self.modal = Some(Modal::UseGraphNode(state));
         self.sidebar_context_menu = None;
+        self.nodes_context_menu = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }

@@ -58,7 +58,7 @@ Relevant environment overrides: `SABER_CLI`, `SABER_BACKEND`, `SABER_PYTHON`, `S
 - `canvas.rs`, `edge_path.rs`, `wiring.rs`, `order.rs`, `navigation.rs`, `comments.rs` — canvas geometry, pin layout, edge routing (straight/curved/orthogonal with rounded elbows and waypoints), connection validation, node ordering, directional navigation, comment/sticky styling.
 - `validation.rs`, `diagnostics.rs` — interactive graph validation and compiler check diagnostic parsing.
 - `graph_vars.rs`, `graph_signals.rs`, `tests_file.rs` — `.vars`, `.signals`, and `.tests` sidecar parsing/updating.
-- `node_edit.rs`, `node_contract.rs`, `abstract_node.rs`, `graph_node.rs`, `scaffold.rs`, `agent_node.rs` — node/graph contract editing, abstract-node contracts/mocks/stubs, graph-node conversion, Python/Rust/abstract script scaffolding, OpenCode prompt/path preparation.
+- `node_edit.rs`, `node_contract.rs`, `script_contract.rs`, `contract_sync.rs`, `abstract_node.rs`, `graph_node.rs`, `scaffold.rs`, `agent_node.rs` — node/graph contract editing, Python/Rust top-level function signature parsing/rewriting (preserving bodies and shared script files), bidirectional catalog↔script contract synchronization, abstract-node contracts/mocks/stubs, graph-node conversion, Python/Rust/abstract script scaffolding, OpenCode prompt/path preparation.
 - `excalidraw.rs`, `graph_file.rs`, `history.rs`, `clipboard.rs`, `literals.rs`, `keybindings.rs` — file helpers, snapshot undo/redo history, copy/paste, literal handling, keybinding model.
 - Shared schema is consumed from `schema/type-system.json` and `schema/intrinsics.json`; do not duplicate canonical types/Rust mappings or intrinsic contracts. Do not edit submodule contents from this repo — update `../saber-schema`, push, and bump this repo's and the compiler's `schema` pointers to the same commit.
 
@@ -74,6 +74,7 @@ Relevant environment overrides: `SABER_CLI`, `SABER_BACKEND`, `SABER_PYTHON`, `S
 Keep code split by concern; add new behavior to the matching module instead of growing `lib.rs`:
 
 - `lib.rs` — app state, project loading/diagnostics, `SaberApp`, `Render` root.
+- `contract_actions.rs` — app-side contract sync helpers (apply contract edits to script+catalog with rollback, re-derive catalog contracts after script saves and agent sessions, annotation migration).
 - `graph_actions.rs` — graph/tab/file/check/run commands.
 - `commands.rs` — Settings/OpenCode/node-test/file/modal workflows.
 - `modal_actions.rs` — dialog submit/confirm/sidecar actions.
@@ -93,6 +94,8 @@ Keep code split by concern; add new behavior to the matching module instead of g
 Core invariants and gotchas:
 
 - **Shared schema is consumed, not duplicated** (see above).
+- **Python dynamic pins:** `dynamicPinType` in the shared schema (`dynamic`, distinct from canonical `Value`) is a top-level pin type allowed only on non-abstract Python script nodes. Unannotated/ambiguous Python params/returns map to `dynamic`; explicit scalar/`list[T]`/`dict[str, T]` annotations are optional runtime assertions. `dynamic` never binds type params or nests in containers. Static wires allow concrete→dynamic and dynamic→dynamic; dynamic→concrete is permitted only Python-script→Python-script with runtime coercion/validation at the target boundary; dynamic→non-Python/resources/errors is rejected. IDE catalog validation, canvas wiring, compiler binding, wire codec, and runtime mirror this policy.
+- **Node contract editing:** manual edits from the Edit Node modal, right-click canvas/Nodes-panel entry, or folded Inspector Contract field rewrite the script signature together with the catalog; saving a script re-derives the catalog contract automatically. Python annotations are authoritative on sync (absence/unrecognized → `dynamic`); the modal exposes an annotation-migration action for legacy concrete pins. Agentic edits let OpenCode edit script + tests with the catalog protected, then sync from the rewritten script after the session.
 - **Graph persistence** stays compatible with legacy files: `.excalidraw` + `.saber`/`.tests`/`.vars`/`.signals` sidecars; preserve legacy import normalization (variable pin labels, `var_set` output pin synthesis, etc.).
 - **Variables:** `var`/`var_set` nodes are persisted; Python variable initial values use Python literals, Rust/agnostic use JSON/canonical; queues use getter entries only. Node pin types use the canonical type picker with resources (`queue`, `callable`, `job`) hidden on script pins.
 - **Abstract nodes** are marked `"abstract": true` in `.saber`; output pins carry `mock` values; runtime/failures and contract validation must stay in sync with the compiler repo.

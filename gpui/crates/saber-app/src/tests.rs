@@ -1036,7 +1036,7 @@ async fn new_text_file_and_script_scaffold_work(cx: &mut TestAppContext) {
         assert_eq!(tab.path, "fresh_node.py");
         match &tab.body {
             TabBody::Text(text) => {
-                assert!(text.content.contains("def fresh_node(x: int) -> int:"));
+                assert!(text.content.contains("def fresh_node(x):"));
                 assert!(text.content.contains("NotImplementedError"));
             }
             _ => panic!("expected script text tab"),
@@ -1071,6 +1071,8 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
     let mut state = NewNodeState::new(String::new(), None);
     assert!(state.agent_enabled);
     assert!(!state.contract_expanded);
+    assert_eq!(state.inputs[0].data_type.value, "dynamic");
+    assert_eq!(state.outputs[0].data_type.value, "dynamic");
     for ch in "add_one".chars() {
         let text = ch.to_string();
         state.apply_text_key("a", Some(&text), false, false);
@@ -1082,6 +1084,11 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
     state.set_language(NewNodeLanguage::Rust);
     assert_eq!(state.script_file.value, "add_one.rs");
     assert_eq!(state.language_version.value, "1.85");
+    assert_eq!(state.inputs[0].data_type.value, "int");
+    assert_eq!(state.outputs[0].data_type.value, "int");
+    state.add_pin(false);
+    assert_eq!(state.inputs.last().unwrap().data_type.value, "int");
+    state.remove_pin(false, 1);
 
     state.focus = NewNodeFocus::ScriptFile;
     state.script_file = TextField::new("custom.rs");
@@ -1125,6 +1132,8 @@ fn new_node_persistent_invocation_and_fixed_error_type_contract() {
     state.agent_enabled = false;
     state.name = TextField::new("add_one");
     state.sync_script_from_name();
+    state.inputs[0].data_type = TextField::new("int");
+    state.outputs[0].data_type = TextField::new("int");
     let contract = state.contract();
     assert_eq!(
         contract.invocation,
@@ -1747,6 +1756,8 @@ async fn abstract_node_creation_contract_editing_toggle_and_stub_regeneration(
         state.agent_enabled = false;
         state.name = TextField::new("placeholder");
         state.sync_script_from_name();
+        state.inputs[0].data_type = TextField::new("int");
+        state.outputs[0].data_type = TextField::new("int");
         state.comment = TextField::new("TODO implement");
         state.outputs[0].mock = TextField::new("\"not an int\"");
         assert!(
@@ -1976,6 +1987,7 @@ async fn inline_rename_script_node_updates_catalog_tests_graphs_and_script_file(
         state.is_abstract = true;
         state.name = TextField::new("trim_text");
         state.sync_script_from_name();
+        state.inputs[0].data_type = TextField::new("int");
         state.outputs[0].name = TextField::new("value");
         state.outputs[0].data_type = TextField::new("string");
         state.outputs[0].mock = TextField::new("\"ok\"");
@@ -2282,6 +2294,7 @@ async fn deleting_last_abstract_instance_removes_unmodified_stub_and_keeps_modif
         state.is_abstract = true;
         state.name = TextField::new("temp_script");
         state.sync_script_from_name();
+        state.inputs[0].data_type = TextField::new("int");
         state.outputs[0].name = TextField::new("value");
         state.outputs[0].data_type = TextField::new("string");
         state.outputs[0].mock = TextField::new("\"ok\"");
@@ -7105,4 +7118,368 @@ fn node_tests_eligibility_and_structured_report_output() {
             "missing `{expected}` in {lines:#?}"
         );
     }
+}
+
+#[gpui::test]
+async fn edit_contract_modal_rewrites_script_signature_and_catalog(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("edit-contract-sync");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    let definition = app.read_with(cx, |app, _| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap()
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_contract_for_definition(&definition, window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::EditContract(state)) = app.modal.as_mut() else {
+            panic!("expected edit contract modal");
+        };
+        state.outputs[0].data_type = TextField::new("string");
+        state.comment = TextField::new("returns text");
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_edit_contract_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(
+            app.status.contains("Updated contract for 'increment'"),
+            "{}",
+            app.status
+        );
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .unwrap();
+        assert_eq!(definition.outputs[0].data_type, "string");
+        assert_eq!(definition.comment.as_deref(), Some("returns text"));
+    });
+    let script =
+        std::fs::read_to_string(std::path::Path::new(&root).join("scripts/math.py")).unwrap();
+    assert!(script.contains("def increment(x: int) -> str:"), "{script}");
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+    assert_eq!(parsed["nodes"]["increment"]["outputs"][0]["type"], "string");
+    assert_eq!(parsed["nodes"]["increment"]["comment"], "returns text");
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn edit_contract_modal_reports_agent_validation_errors_without_launching(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("edit-contract-agent-validation");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    let definition = app.read_with(cx, |app, _| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap()
+    });
+    app.update(cx, |app, _cx| {
+        app.persist_config = false;
+        app.config.opencode = None;
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_contract_for_definition(&definition, window, cx);
+            if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                state.agent_enabled = true;
+                state.prompt = TextField::new("");
+            }
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_edit_contract_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let Some(Modal::EditContract(state)) = app.modal.as_ref() else {
+            panic!("expected edit contract modal to stay open");
+        };
+        assert!(
+            state
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("Prompt is required")),
+            "{:?}",
+            state.error
+        );
+        assert!(app.agent_sessions.is_empty());
+        assert!(!app.edit_contract_submitting);
+    });
+    app.update(cx, |app, _cx| {
+        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+            state.prompt = TextField::new("handle empty input");
+        }
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_edit_contract_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let Some(Modal::EditContract(state)) = app.modal.as_ref() else {
+            panic!("expected edit contract modal to stay open");
+        };
+        assert!(
+            state
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("No OpenCode connection")),
+            "{:?}",
+            state.error
+        );
+        assert!(app.agent_sessions.is_empty());
+        assert!(!app.edit_contract_submitting);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn saving_script_tab_syncs_catalog_contract_from_signature(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("script-save-sync");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, cx| {
+        app.open_file("scripts/math.py", cx);
+    });
+    app.update(cx, |app, _cx| {
+        let Some(tab) = app
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.path == "scripts/math.py")
+        else {
+            panic!("expected script tab");
+        };
+        let TabBody::Text(text) = &mut tab.body else {
+            panic!("expected text script tab");
+        };
+        text.content = text.content.replace(
+            "def increment(x: int) -> int:",
+            "def increment(x: str) -> int:",
+        );
+    });
+    app.update(cx, |app, _cx| {
+        app.save_tab("scripts/math.py").unwrap();
+    });
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.status.contains("Synced contract for 'increment'"),
+            "{}",
+            app.status
+        );
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .unwrap();
+        assert_eq!(definition.inputs[0].data_type, "string");
+    });
+    let script =
+        std::fs::read_to_string(std::path::Path::new(&root).join("scripts/math.py")).unwrap();
+    assert!(script.contains("def increment(x: str) -> int:"), "{script}");
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+    assert_eq!(parsed["nodes"]["increment"]["inputs"][0]["type"], "string");
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn sidebar_node_context_menu_opens_edit_contract_modal(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("nodes-context-edit");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    app.update(cx, |app, _cx| {
+        app.nodes_context_menu = Some(NodesContextMenu {
+            name: "increment".into(),
+            x: 20.0,
+            y: 30.0,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.nodes_context_menu_edit_contract(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.nodes_context_menu.is_none());
+        match app.modal.as_ref() {
+            Some(Modal::EditContract(state)) => {
+                assert_eq!(state.definition.name, "increment");
+                assert!(!state.agent_enabled);
+            }
+            _ => panic!("expected edit contract modal from nodes context menu"),
+        }
+    });
+
+    // Canvas node right-click handler routes through the same definition edit.
+    app.update(cx, |app, _cx| {
+        app.modal = None;
+        app.nodes_context_menu = None;
+    });
+    let node_id = app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap();
+        app.insert_definition_at(definition, Vec2::new(300.0, 220.0), cx)
+            .unwrap()
+    });
+    app.update(cx, |app, _cx| {
+        app.context_menu = Some(NodeContextMenu {
+            node_id,
+            x: 20.0,
+            y: 30.0,
+        });
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.context_menu_edit_contract(window, cx);
+        });
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.context_menu.is_none());
+        assert!(matches!(app.modal, Some(Modal::EditContract(_))));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn inspector_contract_starts_folded_expands_and_saves(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("inspector-contract-fold");
+    let root = temp_root.to_string_lossy().to_string();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+
+    let definition = app.read_with(cx, |app, _| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        app.inspect_sidebar_node(definition.clone(), cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.inspector_concrete_contract.is_none());
+        assert!(!app.inspector_contract_focused);
+    });
+
+    let key = format!("def:{}:{}", definition.name, definition.directory);
+    app.update(cx, |app, cx| {
+        app.toggle_inspector_concrete_contract(key.clone(), &definition, cx);
+    });
+    app.read_with(cx, |app, _| {
+        let binding = app
+            .inspector_concrete_contract
+            .as_ref()
+            .expect("expanded inspector contract binding");
+        assert_eq!(binding.key, key);
+        assert!(binding.expanded);
+        assert!(app.inspector_contract_focused);
+    });
+    app.update(cx, |app, cx| {
+        if let Some(binding) = app.inspector_concrete_contract.as_mut() {
+            binding.state.comment = TextField::new("edited inline");
+        }
+        app.submit_inspector_concrete_contract(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.inspector_concrete_contract.is_none());
+        assert!(!app.inspector_contract_focused);
+        assert!(app.status.contains("Updated contract for 'increment'"));
+        assert_eq!(
+            app.inspected_node
+                .as_ref()
+                .and_then(|node| node.comment.as_deref()),
+            Some("edited inline")
+        );
+    });
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    assert!(catalog.contains("\"comment\": \"edited inline\""));
+
+    // Collapsing keeps the binding; expanding a different node replaces it.
+    app.update(cx, |app, cx| {
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap();
+        app.toggle_inspector_concrete_contract(key.clone(), &definition, cx);
+    });
+    app.update(cx, |app, cx| {
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap();
+        app.toggle_inspector_concrete_contract(key.clone(), &definition, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(
+            app.inspector_concrete_contract
+                .as_ref()
+                .is_some_and(|binding| !binding.expanded)
+        );
+        assert!(!app.inspector_contract_focused);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
 }

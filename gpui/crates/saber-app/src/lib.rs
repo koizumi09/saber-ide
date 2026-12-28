@@ -15,6 +15,7 @@ mod catalog_rename;
 pub(crate) use catalog_rename::RenameCatalogNodeState;
 mod catalog_ui;
 mod commands;
+mod contract_actions;
 mod sidecar;
 mod signals_editor;
 #[cfg(test)]
@@ -42,7 +43,9 @@ mod modal_ui;
 mod new_node;
 pub(crate) use new_node::{NewNodeFocus, NewNodeLanguage, NewNodeState};
 mod node_contract_modal;
-pub(crate) use node_contract_modal::{EditContractFocus, EditNodeContractState};
+pub(crate) use node_contract_modal::{
+    EditContractContext, EditContractFocus, EditNodeContractState, InspectorConcreteContractEdit,
+};
 mod settings_ui;
 mod shell_ui;
 mod signal_modal;
@@ -283,6 +286,13 @@ struct CanvasContextMenu {
 #[derive(Clone, Debug)]
 struct SidebarContextMenu {
     path: String,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Debug)]
+struct NodesContextMenu {
+    name: String,
     x: f32,
     y: f32,
 }
@@ -687,6 +697,7 @@ pub struct SaberApp {
     context_menu: Option<NodeContextMenu>,
     canvas_context_menu: Option<CanvasContextMenu>,
     sidebar_context_menu: Option<SidebarContextMenu>,
+    nodes_context_menu: Option<NodesContextMenu>,
     terminal: TerminalDock,
     settings_executable: TextField,
     settings_server_url: TextField,
@@ -703,6 +714,7 @@ pub struct SaberApp {
     agent_sessions: Vec<AgentSessionEntry>,
     agent_creating: bool,
     new_node_submitting: bool,
+    edit_contract_submitting: bool,
     builtins: BuiltinsState,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
@@ -714,6 +726,7 @@ pub struct SaberApp {
     hovered_comment: Option<String>,
     inspected_node: Option<NodeDefinition>,
     inspector_contract_edit: Option<AbstractInspectorEdit>,
+    inspector_concrete_contract: Option<InspectorConcreteContractEdit>,
     inspector_contract_focused: bool,
     sidebar_drag_world: Option<Vec2>,
     variables_panel_collapsed: bool,
@@ -1566,6 +1579,7 @@ impl SaberApp {
             context_menu: None,
             canvas_context_menu: None,
             sidebar_context_menu: None,
+            nodes_context_menu: None,
             terminal: TerminalDock::new(),
             settings_executable: TextField::new(
                 initial_connection
@@ -1586,6 +1600,7 @@ impl SaberApp {
             agent_sessions: Vec::new(),
             agent_creating: false,
             new_node_submitting: false,
+            edit_contract_submitting: false,
             builtins: BuiltinsState::NotLoaded,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
@@ -1597,6 +1612,7 @@ impl SaberApp {
             hovered_comment: None,
             inspected_node: None,
             inspector_contract_edit: None,
+            inspector_concrete_contract: None,
             inspector_contract_focused: false,
             sidebar_drag_world: None,
             variables_panel_collapsed: false,
@@ -1625,6 +1641,10 @@ impl SaberApp {
         });
         self.config.add_recent_project(&canonical_root);
         self.save_config_best_effort();
+        self.inspector_concrete_contract = None;
+        if self.inspector_contract_edit.is_none() {
+            self.inspector_contract_focused = false;
+        }
         self.reload_all_graph_diagnostics(true);
         Ok(())
     }
@@ -1643,6 +1663,9 @@ impl SaberApp {
             collapsed,
             selected_directory,
         });
+        if self.inspector_concrete_contract.take().is_some() {
+            self.inspector_contract_focused = false;
+        }
         self.reload_all_graph_diagnostics(true);
         Ok(())
     }
@@ -2059,11 +2082,13 @@ impl Render for SaberApp {
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()
+                        || app.nodes_context_menu.is_some()
                         || app.menu_open
                     {
                         app.context_menu = None;
                         app.canvas_context_menu = None;
                         app.sidebar_context_menu = None;
+                        app.nodes_context_menu = None;
                         app.menu_open = false;
                         cx.notify();
                     }
@@ -2076,11 +2101,13 @@ impl Render for SaberApp {
                     if app.context_menu.is_some()
                         || app.canvas_context_menu.is_some()
                         || app.sidebar_context_menu.is_some()
+                        || app.nodes_context_menu.is_some()
                         || app.menu_open
                     {
                         app.context_menu = None;
                         app.canvas_context_menu = None;
                         app.sidebar_context_menu = None;
+                        app.nodes_context_menu = None;
                         app.menu_open = false;
                         cx.notify();
                     }
@@ -2093,6 +2120,7 @@ impl Render for SaberApp {
             .child(body)
             .child(self.render_terminal_dock(window, cx))
             .child(self.render_sidebar_context_menu(cx))
+            .child(self.render_nodes_context_menu(cx))
             .when(self.menu_open, |root| root.child(self.render_file_menu(cx)))
             .child(self.render_modal(cx))
             .child(self.render_section_hint_overlay(cx));

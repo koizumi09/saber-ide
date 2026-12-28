@@ -1,10 +1,9 @@
 use super::*;
 use crate::input::apply_text_field_key;
 use saber_core::graph_node::GraphNodeMode;
-use saber_core::model::NodeInvocation;
+use saber_core::model::{NodeInvocation, NodeKind};
 use saber_core::node_contract::{
-    NodeContractEditInput, script_relative_name, update_existing_node_contract,
-    validate_node_contract_edit,
+    NodeContractEditInput, script_relative_name, validate_node_contract_edit,
 };
 
 #[derive(Clone, Debug)]
@@ -28,6 +27,7 @@ impl ContractPinField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditContractFocus {
+    Prompt,
     LanguageVersion,
     ScriptFile,
     Comment,
@@ -59,6 +59,9 @@ pub(crate) struct EditNodeContractState {
     pub(crate) invocation: NodeInvocation,
     pub(crate) effects: TextField,
     pub(crate) type_params: TextField,
+    pub(crate) agent_enabled: bool,
+    pub(crate) prompt: TextField,
+    pub(crate) autonomous: bool,
     pub(crate) focus: EditContractFocus,
     pub(crate) error: Option<String>,
 }
@@ -124,6 +127,9 @@ impl EditNodeContractState {
             },
             effects: TextField::new(definition.effects.join(", ")),
             type_params: TextField::new(definition.type_params.join(", ")),
+            agent_enabled: false,
+            prompt: TextField::new(""),
+            autonomous: false,
             focus: if graph {
                 EditContractFocus::Comment
             } else {
@@ -135,6 +141,84 @@ impl EditNodeContractState {
 
     pub(crate) fn is_graph(&self) -> bool {
         self.definition.kind == NodeKind::Graph
+    }
+
+    pub(crate) fn can_use_agent(&self) -> bool {
+        self.definition.kind == NodeKind::Script && !self.definition.abstract_node
+    }
+
+    pub(crate) fn has_concrete_python_pins(&self) -> bool {
+        self.definition.kind == NodeKind::Script
+            && !self.definition.abstract_node
+            && self.language == NewNodeLanguage::Python
+            && self
+                .inputs
+                .iter()
+                .chain(self.outputs.iter())
+                .any(|pin| pin.data_type.value.trim() != "dynamic")
+    }
+
+    pub(crate) fn agent_contract_summary(&self) -> String {
+        let contract = self.contract();
+        let language = self.language.label();
+        let mut lines = vec![
+            format!("Node: {}", self.definition.name),
+            format!(
+                "Language: {} {}",
+                language,
+                contract.language_version.trim()
+            ),
+            format!(
+                "Script: {}",
+                if contract.script_file.trim().is_empty() {
+                    "(current script)".to_string()
+                } else {
+                    contract.script_file.clone()
+                }
+            ),
+            format!("Exec: in {}, out {}", contract.exec_in, contract.exec_out),
+            format!("Invocation: {}", contract.invocation.as_str()),
+        ];
+        if !contract.effects.is_empty() {
+            lines.push(format!("Effects: {}", contract.effects.join(", ")));
+        }
+        if !contract.type_params.is_empty() {
+            lines.push(format!("Type params: {}", contract.type_params.join(", ")));
+        }
+        let format_pins = |pins: &[saber_core::scaffold::PinInput]| -> String {
+            if pins.is_empty() {
+                "—".to_string()
+            } else {
+                pins.iter()
+                    .map(|pin| {
+                        let class = pin
+                            .value_class
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|class| !class.is_empty());
+                        match class {
+                            Some(class) => {
+                                format!("{}: {} (class {class})", pin.name, pin.data_type)
+                            }
+                            None => format!("{}: {}", pin.name, pin.data_type),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        lines.push(format!("Inputs: {}", format_pins(&contract.inputs)));
+        lines.push(format!("Outputs: {}", format_pins(&contract.outputs)));
+        if contract.error_enabled {
+            lines.push(format!(
+                "Error: {}: {}",
+                contract.error_name, contract.error_type
+            ));
+        }
+        if !contract.comment.trim().is_empty() {
+            lines.push(format!("Comment: {}", contract.comment.trim()));
+        }
+        lines.join("\n")
     }
 
     pub(crate) fn is_pure(&self) -> bool {
@@ -254,6 +338,9 @@ impl EditNodeContractState {
 
     pub(crate) fn fields(&self) -> Vec<EditContractFocus> {
         let mut fields = Vec::new();
+        if self.agent_enabled && self.can_use_agent() {
+            fields.push(EditContractFocus::Prompt);
+        }
         if !self.is_graph() {
             fields.push(EditContractFocus::LanguageVersion);
             fields.push(EditContractFocus::ScriptFile);
@@ -309,7 +396,11 @@ impl EditNodeContractState {
     pub(crate) fn add_pin(&mut self, outputs: bool) {
         let pin = ContractPinField {
             name: TextField::new(""),
-            data_type: TextField::new("int"),
+            data_type: TextField::new(if self.language == NewNodeLanguage::Python {
+                "dynamic"
+            } else {
+                "int"
+            }),
             value_class: None,
         };
         if outputs {
@@ -336,6 +427,13 @@ impl EditNodeContractState {
         }
         self.language = language;
         self.language_version = TextField::new(default_language_version(language.as_str()));
+        if language != NewNodeLanguage::Python {
+            for pin in self.inputs.iter_mut().chain(self.outputs.iter_mut()) {
+                if pin.data_type.value.trim() == "dynamic" {
+                    pin.data_type = TextField::new("int");
+                }
+            }
+        }
         let current = self.script_file.value.trim().to_string();
         if !current.is_empty() {
             let stem = current
@@ -363,6 +461,13 @@ impl EditNodeContractState {
         alt: bool,
     ) {
         let changed = match self.focus {
+            EditContractFocus::Prompt if key == "enter" => {
+                self.prompt.insert("\n");
+                true
+            }
+            EditContractFocus::Prompt => {
+                apply_text_field_key(&mut self.prompt, key, key_char, ctrl, alt)
+            }
             EditContractFocus::LanguageVersion => {
                 apply_text_field_key(&mut self.language_version, key, key_char, ctrl, alt)
             }
@@ -442,15 +547,55 @@ impl EditNodeContractState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditContractContext {
+    Modal,
+    Inspector,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct InspectorConcreteContractEdit {
+    pub(crate) key: String,
+    pub(crate) state: EditNodeContractState,
+    pub(crate) expanded: bool,
+}
+
 impl SaberApp {
+    pub(crate) fn edit_contract_state_mut(
+        &mut self,
+        context: EditContractContext,
+    ) -> Option<&mut EditNodeContractState> {
+        match context {
+            EditContractContext::Modal => match self.modal.as_mut() {
+                Some(Modal::EditContract(state)) => Some(state.as_mut()),
+                _ => None,
+            },
+            EditContractContext::Inspector => self
+                .inspector_concrete_contract
+                .as_mut()
+                .filter(|binding| binding.expanded)
+                .map(|binding| &mut binding.state),
+        }
+    }
+
+    pub(crate) fn edit_contract_with(
+        &mut self,
+        context: EditContractContext,
+        f: impl FnOnce(&mut EditNodeContractState),
+    ) {
+        if let Some(state) = self.edit_contract_state_mut(context) {
+            f(state);
+        }
+    }
+
     pub(crate) fn open_edit_contract_for_definition(
         &mut self,
         definition: &NodeDefinition,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if definition.kind == NodeKind::Builtin {
-            self.status = "Built-in nodes do not have editable contracts".into();
+        if matches!(definition.kind, NodeKind::Builtin | NodeKind::Primitive) {
+            self.status = "Built-in and primitive nodes do not have editable contracts".into();
             cx.notify();
             return;
         }
@@ -465,71 +610,361 @@ impl SaberApp {
         cx.notify();
     }
 
+    fn set_edit_contract_modal_error(&mut self, error: String) {
+        if let Some(Modal::EditContract(state)) = self.modal.as_mut() {
+            state.error = Some(error);
+        }
+    }
+
     pub(crate) fn submit_edit_contract_modal(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.edit_contract_submitting {
+            return;
+        }
         let Some(Modal::EditContract(state)) = self.modal.as_ref() else {
             return;
         };
+        if state.agent_enabled && state.can_use_agent() {
+            self.submit_edit_contract_agentic(window, cx);
+            return;
+        }
         let definition = state.definition.clone();
         let input = state.contract();
         let Some(project_model) = self.project.as_ref().map(|project| project.model.clone()) else {
+            self.set_edit_contract_modal_error("No project open".into());
+            cx.notify();
             return;
         };
         let errors = validate_node_contract_edit(&project_model, &definition, &input);
         if !errors.is_empty() {
-            if let Some(Modal::EditContract(state)) = self.modal.as_mut() {
-                state.error = Some(errors.join("\n"));
+            self.set_edit_contract_modal_error(errors.join("\n"));
+            cx.notify();
+            return;
+        }
+        match self.apply_contract_edit_to_files(&definition, &input) {
+            Ok(messages) => {
+                self.modal = None;
+                self.status = if messages.is_empty() {
+                    format!("Updated contract for '{}'", definition.name)
+                } else {
+                    messages.join(" · ")
+                };
+                window.focus(&self.focus_handle, cx);
             }
+            Err(error) => {
+                self.set_edit_contract_modal_error(error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn submit_edit_contract_agentic(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::EditContract(state)) = self.modal.as_ref() else {
+            return;
+        };
+        if !state.can_use_agent() {
+            return;
+        }
+        let definition = state.definition.clone();
+        let prompt_text = state.prompt.value.trim().to_string();
+        let autonomous = state.autonomous;
+        let contract_summary = state.agent_contract_summary();
+        if prompt_text.is_empty() {
+            self.set_edit_contract_modal_error("Prompt is required.".into());
+            cx.notify();
+            return;
+        }
+        if self.config.opencode.is_none() {
+            self.set_edit_contract_modal_error(
+                "No OpenCode connection is configured. Connect OpenCode in Settings first.".into(),
+            );
             cx.notify();
             return;
         }
         let Some(root) = self.project_root() else {
+            self.set_edit_contract_modal_error("No project open".into());
+            cx.notify();
             return;
         };
-        let contract_path = definition
-            .fragment_path
+        let Some(script_path) = definition.script.clone() else {
+            self.set_edit_contract_modal_error("Node has no script file.".into());
+            cx.notify();
+            return;
+        };
+        let Some(catalog_path) = definition
+            .catalog_path
             .clone()
-            .or_else(|| definition.catalog_path.clone());
-        let Some(contract_path) = contract_path else {
-            if let Some(Modal::EditContract(state)) = self.modal.as_mut() {
-                state.error = Some("Node has no catalog or fragment file.".into());
+            .or_else(|| definition.fragment_path.clone())
+        else {
+            self.set_edit_contract_modal_error("Node has no catalog or fragment file.".into());
+            cx.notify();
+            return;
+        };
+        let tests_path = tests_path_for_catalog(&catalog_path);
+        let mut editable = vec![script_path.clone()];
+        if !editable.contains(&tests_path) {
+            editable.push(tests_path);
+        }
+        let mut protected = vec![catalog_path.clone()];
+        if let Some(fragment) = definition.fragment_path.as_ref()
+            && !protected.contains(fragment)
+        {
+            protected.push(fragment.clone());
+        }
+        let context = format!(
+            "Editing node '{}' in directory '{}'.\nCurrent catalog contract (context only; update the script signature when the contract should change):\n{}\n\nUpdate the script function body/signature and node tests for this node. The catalog/pending fragment is protected and must not be edited directly; after the session completes the IDE syncs catalog contract fields from the script signature.",
+            definition.name,
+            if definition.directory.is_empty() {
+                "(project root)"
+            } else {
+                definition.directory.as_str()
+            },
+            contract_summary
+        );
+        let title = format!("Saber · edit node {}", definition.name);
+        let name = definition.name.clone();
+        let connection = self.config.opencode_connection();
+        let connection_for_entry = connection.clone();
+        self.edit_contract_submitting = true;
+        if let Some(Modal::EditContract(state)) = self.modal.as_mut() {
+            state.error = None;
+        }
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match saber_host::opencode::test_connection(&connection) {
+                        Ok(status) if status.ok => {}
+                        Ok(status) => {
+                            return Err(status
+                                .message
+                                .unwrap_or_else(|| "OpenCode connection test failed.".into()));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    let prompt = compose_agent_session_prompt(
+                        &root,
+                        &context,
+                        &editable,
+                        &protected,
+                        &prompt_text,
+                        autonomous,
+                    );
+                    let session = saber_host::opencode::create_session(
+                        &root,
+                        &connection,
+                        &title,
+                        &prompt,
+                        autonomous,
+                        &editable,
+                        &protected,
+                    );
+                    Ok(session)
+                })
+                .await;
+            this.update(cx, |app, cx| {
+                app.edit_contract_submitting = false;
+                match result {
+                    Err(error) => {
+                        app.set_edit_contract_modal_error(error);
+                    }
+                    Ok(session_result) => match session_result {
+                        Err(error) => {
+                            app.set_edit_contract_modal_error(format!(
+                                "Starting the OpenCode session failed: {error}"
+                            ));
+                        }
+                        Ok(session) => {
+                            app.modal = None;
+                            let frontend_url = session.frontend_url.clone();
+                            let session_id = session.session_id.clone();
+                            let session_title = session.title.clone();
+                            app.open_file(&script_path, cx);
+                            app.agent_sessions.push(AgentSessionEntry {
+                                title: session.title,
+                                session_id: session_id.clone(),
+                                server_url: session.server_url,
+                                frontend_url: frontend_url.clone(),
+                                state: AgentSessionState::PromptSubmitted,
+                                outcome: None,
+                                message: None,
+                                connection: connection_for_entry,
+                            });
+                            app.status = format!(
+                                "Opened OpenCode session \"{session_title}\" to edit node '{name}'"
+                            );
+                            if autonomous {
+                                app.wait_agent_session(session_id, cx);
+                            } else if let Some(url) = &frontend_url
+                                && let Err(error) = saber_host::workspace::open_external_url(url)
+                            {
+                                app.status =
+                                    format!("{} (could not open browser: {error})", app.status);
+                            }
+                        }
+                    },
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn toggle_inspector_concrete_contract(
+        &mut self,
+        key: String,
+        definition: &NodeDefinition,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(binding) = self.inspector_concrete_contract.as_mut()
+            && binding.key == key
+        {
+            binding.expanded = !binding.expanded;
+            if binding.expanded {
+                if binding.state.definition != *definition {
+                    binding.state = EditNodeContractState::from_definition(definition);
+                }
+                self.inspector_contract_focused = true;
+            } else {
+                self.inspector_contract_focused = false;
+            }
+            self.inspector_contract_edit = None;
+            cx.notify();
+            return;
+        }
+        self.inspector_contract_edit = None;
+        self.inspector_concrete_contract = Some(InspectorConcreteContractEdit {
+            key,
+            state: EditNodeContractState::from_definition(definition),
+            expanded: true,
+        });
+        self.inspector_contract_focused = true;
+        cx.notify();
+    }
+
+    pub(crate) fn submit_inspector_concrete_contract(&mut self, cx: &mut Context<Self>) {
+        let Some(binding) = self
+            .inspector_concrete_contract
+            .as_ref()
+            .filter(|binding| binding.expanded)
+        else {
+            return;
+        };
+        let definition = binding.state.definition.clone();
+        let input = binding.state.contract();
+        let Some(project_model) = self.project.as_ref().map(|project| project.model.clone()) else {
+            if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                binding.state.error = Some("No project open".into());
             }
             cx.notify();
             return;
         };
-        let result = read_text_file(&root, &contract_path).and_then(|existing| {
-            let updated = update_existing_node_contract(&existing, &definition, &input)?;
-            write_text_file(&root, &contract_path, &updated)
-        });
-        match result {
-            Ok(()) => {
-                let _ = self.reload_project_model_only();
-                self.refresh_open_graph_definitions();
-                if let Some(current) = &self.inspected_node {
-                    self.inspected_node = self
-                        .project
-                        .as_ref()
-                        .and_then(|project| {
-                            project.model.nodes.iter().find(|candidate| {
-                                candidate.name == current.name
-                                    && candidate.directory == current.directory
-                            })
-                        })
-                        .cloned();
-                }
-                self.modal = None;
-                self.status = format!("Updated contract for '{}'", definition.name);
-                window.focus(&self.focus_handle, cx);
+        let errors = validate_node_contract_edit(&project_model, &definition, &input);
+        if !errors.is_empty() {
+            if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                binding.state.error = Some(errors.join("\n"));
+            }
+            cx.notify();
+            return;
+        }
+        match self.apply_contract_edit_to_files(&definition, &input) {
+            Ok(messages) => {
+                self.inspector_concrete_contract = None;
+                self.inspector_contract_focused = false;
+                self.status = if messages.is_empty() {
+                    format!("Updated contract for '{}'", definition.name)
+                } else {
+                    messages.join(" · ")
+                };
             }
             Err(error) => {
-                if let Some(Modal::EditContract(state)) = self.modal.as_mut() {
-                    state.error = Some(error);
+                if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                    binding.state.error = Some(error);
                 }
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn discard_inspector_concrete_contract(&mut self, cx: &mut Context<Self>) {
+        if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+            binding.state = EditNodeContractState::from_definition(&binding.state.definition);
+            binding.expanded = false;
+        }
+        self.inspector_contract_focused = false;
+        self.status = "Discarded contract edits".into();
+        cx.notify();
+    }
+
+    pub(crate) fn handle_inspector_concrete_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.inspector_contract_focused {
+            return false;
+        }
+        let current_key = if let Some(definition) = self.inspected_node.as_ref()
+            && matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+            && !definition.abstract_node
+        {
+            Some(format!("def:{}:{}", definition.name, definition.directory))
+        } else {
+            self.active_graph().and_then(|graph| {
+                let node_id = graph.selected_node.clone()?;
+                let definition = graph.graph.node(&node_id)?.definition.as_ref()?;
+                (matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+                    && !definition.abstract_node)
+                    .then(|| format!("node:{node_id}"))
+            })
+        };
+        if !self
+            .inspector_concrete_contract
+            .as_ref()
+            .is_some_and(|binding| {
+                binding.expanded && current_key.as_deref() == Some(binding.key.as_str())
+            })
+        {
+            self.inspector_contract_focused = false;
+            return false;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.to_ascii_lowercase();
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        match key.as_str() {
+            "escape" => {
+                if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                    binding.expanded = false;
+                }
+                self.inspector_contract_focused = false;
+            }
+            "enter" => {
+                self.inspector_contract_focused = false;
+                self.submit_inspector_concrete_contract(cx);
+                return true;
+            }
+            "tab" => {
+                if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                    binding.state.cycle_focus(keystroke.modifiers.shift);
+                }
+            }
+            _ => {
+                if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                    binding
+                        .state
+                        .apply_text_key(&key, keystroke.key_char.as_deref(), ctrl, alt);
+                }
+            }
+        }
+        cx.notify();
+        true
     }
 }

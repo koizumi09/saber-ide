@@ -282,6 +282,11 @@ pub(super) fn parse_type_constraints_value(
             let parsed = parse_ctype(text.trim(), &[], registry).map_err(|message| {
                 format!("{context}.typeConstraints.{param}[{index}]: {message}")
             })?;
+            if parsed == CType::Dynamic {
+                return Err(format!(
+                    "{context}.typeConstraints.{param}[{index}]: dynamic pins are not allowed in type constraints"
+                ));
+            }
             normalized.push(parsed.format());
         }
         constraints.insert(param.clone(), normalized);
@@ -314,6 +319,11 @@ pub(super) fn validate_pin_value_class(
         return Ok(());
     };
     let class = text.as_str();
+    if matches!(parsed_type, CType::Dynamic) {
+        return Err(format!(
+            "{context}.valueClass: dynamic pins have fixed valueClass 'immutable' and cannot declare valueClass '{text}'"
+        ));
+    }
     if !matches!(parsed_type, CType::List(_) | CType::Map(_))
         && parsed_type.contains_type_param(type_params)
     {

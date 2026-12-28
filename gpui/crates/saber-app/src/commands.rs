@@ -424,7 +424,8 @@ impl SaberApp {
                             };
                             app.agent_sessions[index].outcome = wait.outcome;
                             app.agent_sessions[index].message = wait.message.clone();
-                            app.status = if wait.ok {
+                            let succeeded = wait.ok;
+                            app.status = if succeeded {
                                 format!("OpenCode session {session_id} succeeded")
                             } else {
                                 format!(
@@ -432,6 +433,9 @@ impl SaberApp {
                                     wait.message.unwrap_or_default()
                                 )
                             };
+                            if succeeded {
+                                app.sync_all_script_contracts_from_disk(cx);
+                            }
                         }
                         Err(error) => {
                             app.agent_sessions[index].state = AgentSessionState::Failed;
@@ -965,6 +969,7 @@ impl SaberApp {
         let y = screen_y.clamp(4.0, (viewport.height.as_f32() - menu_height - 4.0).max(4.0));
         self.context_menu = None;
         self.canvas_context_menu = None;
+        self.nodes_context_menu = None;
         self.sidebar_file_menu = None;
         self.sidebar_context_menu = Some(SidebarContextMenu { path, x, y });
         window.focus(&self.focus_handle, cx);

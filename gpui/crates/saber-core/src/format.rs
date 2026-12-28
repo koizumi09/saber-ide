@@ -174,6 +174,14 @@ mod tests {
             "plain: bool"
         );
         assert_eq!(
+            format_pin_spec_line(&PinSpec::new("raw", "dynamic")),
+            "raw: dynamic"
+        );
+        assert_eq!(
+            format_pin_spec_text(&[PinSpec::new("x", "dynamic"), PinSpec::new("y", "int")]),
+            "x: dynamic, y: int"
+        );
+        assert_eq!(
             format_pin_spec_line(definition.error.as_ref().unwrap()),
             "error: Error · class: immutable"
         );

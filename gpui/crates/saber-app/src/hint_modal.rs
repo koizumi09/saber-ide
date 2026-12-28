@@ -570,6 +570,14 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 "submit",
             )];
             let mut fields = Vec::new();
+            if state.agent_enabled && state.can_use_agent() {
+                fields.push(HintSubEntry {
+                    key: "edit-contract-prompt".into(),
+                    label: "Agent prompt".into(),
+                    detail: Some(state.prompt.value.clone()),
+                    action: HintAction::Modal("focus:prompt".into()),
+                });
+            }
             if !state.is_graph() {
                 fields.push(HintSubEntry {
                     key: "edit-contract-language-version".into(),
@@ -733,6 +741,37 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                         },
                     ],
                 ));
+            }
+            if state.can_use_agent() {
+                let mut agent_fields = vec![HintSubEntry {
+                    key: "edit-contract-agent-toggle".into(),
+                    label: format!(
+                        "Edit node with Agent: {}",
+                        if state.agent_enabled { "on" } else { "off" }
+                    ),
+                    detail: None,
+                    action: HintAction::Modal("edit-contract-toggle-agent".into()),
+                }];
+                if state.agent_enabled {
+                    agent_fields.push(HintSubEntry {
+                        key: "edit-contract-autonomous".into(),
+                        label: format!(
+                            "Autonomous: {}",
+                            if state.autonomous { "on" } else { "off" }
+                        ),
+                        detail: None,
+                        action: HintAction::Modal("edit-contract-toggle-autonomous".into()),
+                    });
+                }
+                if state.has_concrete_python_pins() {
+                    agent_fields.push(HintSubEntry {
+                        key: "edit-contract-annotate-script".into(),
+                        label: "Preserve types in script".into(),
+                        detail: None,
+                        action: HintAction::Modal("edit-contract-annotate-script".into()),
+                    });
+                }
+                entries.push(HintEntry::group("group:agent", "Agent", None, agent_fields));
             }
             entries.push(action_entry(
                 "edit-contract-cancel",
@@ -1579,6 +1618,52 @@ pub(crate) fn dispatch_modal_hint(
         }
         return;
     }
+    if action == "edit-contract-toggle-agent" {
+        if let Some(Modal::EditContract(state)) = app.modal.as_mut()
+            && state.can_use_agent()
+        {
+            state.agent_enabled = !state.agent_enabled;
+            if !state.agent_enabled && state.focus == EditContractFocus::Prompt {
+                state.focus = state
+                    .fields()
+                    .first()
+                    .copied()
+                    .unwrap_or(EditContractFocus::Comment);
+            }
+            state.error = None;
+        }
+        return;
+    }
+    if action == "edit-contract-toggle-autonomous" {
+        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+            state.autonomous = !state.autonomous;
+            state.error = None;
+        }
+        return;
+    }
+    if action == "edit-contract-annotate-script" {
+        let definition = match app.modal.as_ref() {
+            Some(Modal::EditContract(state)) => Some(state.definition.clone()),
+            _ => None,
+        };
+        if let Some(definition) = definition {
+            match app.annotate_node_script_from_contract(&definition) {
+                Ok(_) => {
+                    app.status =
+                        format!("Annotated script from contract for '{}'", definition.name);
+                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                        state.error = None;
+                    }
+                }
+                Err(error) => {
+                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                        state.error = Some(error);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if let Some(rest) = action.strip_prefix("edit-contract-mode:") {
         if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
             state.set_graph_mode(if rest == "pure" {
@@ -2051,6 +2136,7 @@ fn edit_contract_focus_from_token(token: &str) -> EditContractFocus {
             .unwrap_or(EditContractFocus::Comment);
     }
     match token {
+        "prompt" => EditContractFocus::Prompt,
         "language-version" => EditContractFocus::LanguageVersion,
         "script-file" => EditContractFocus::ScriptFile,
         "effects" => EditContractFocus::Effects,

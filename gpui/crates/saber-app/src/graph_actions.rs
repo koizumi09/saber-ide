@@ -554,11 +554,12 @@ impl SaberApp {
     ) {
         let size = self.canvas_size.get();
         let menu_width = 214.0f32;
-        let menu_height = 196.0f32;
+        let menu_height = 224.0f32;
         let x = local.x.clamp(4.0, (size.x - menu_width - 4.0).max(4.0));
         let y = local.y.clamp(4.0, (size.y - menu_height - 4.0).max(4.0));
         self.canvas_context_menu = None;
         self.sidebar_context_menu = None;
+        self.nodes_context_menu = None;
         self.context_menu = Some(NodeContextMenu { node_id, x, y });
         cx.notify();
     }
@@ -576,6 +577,7 @@ impl SaberApp {
         let y = local.y.clamp(4.0, (size.y - menu_height - 4.0).max(4.0));
         self.context_menu = None;
         self.sidebar_context_menu = None;
+        self.nodes_context_menu = None;
         self.canvas_context_menu = Some(CanvasContextMenu { world, x, y });
         if let Some(graph) = self.active_graph_mut() {
             graph.pointer_world = world;
@@ -633,6 +635,91 @@ impl SaberApp {
         let script = definition.and_then(|def| def.script.clone());
         let graph_path = definition.and_then(|def| def.graph.clone());
         Some((node.clone(), script, graph_path))
+    }
+
+    pub(crate) fn context_menu_edit_contract(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((node, _, _)) = self.context_menu_node() else {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        };
+        self.context_menu = None;
+        let Some(definition) = node.definition.clone() else {
+            self.status = format!("Node '{}' has no editable definition", node.title);
+            cx.notify();
+            return;
+        };
+        self.open_edit_contract_for_definition(&definition, window, cx);
+    }
+
+    pub(crate) fn open_nodes_context_menu_at(
+        &mut self,
+        name: String,
+        screen_x: f32,
+        screen_y: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let viewport = window.viewport_size();
+        let menu_width = 180.0f32;
+        let menu_height = 72.0f32;
+        let x = screen_x.clamp(4.0, (viewport.width.as_f32() - menu_width - 4.0).max(4.0));
+        let y = screen_y.clamp(4.0, (viewport.height.as_f32() - menu_height - 4.0).max(4.0));
+        self.context_menu = None;
+        self.canvas_context_menu = None;
+        self.sidebar_context_menu = None;
+        self.sidebar_file_menu = None;
+        self.nodes_context_menu = Some(NodesContextMenu { name, x, y });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn nodes_context_menu_edit_contract(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.nodes_context_menu.take() else {
+            return;
+        };
+        let definition = self.project.as_ref().and_then(|project| {
+            project
+                .model
+                .nodes
+                .iter()
+                .find(|definition| definition.name == menu.name)
+                .cloned()
+        });
+        let Some(definition) = definition else {
+            self.status = format!("Node '{}' is no longer in the project", menu.name);
+            cx.notify();
+            return;
+        };
+        self.open_edit_contract_for_definition(&definition, window, cx);
+    }
+
+    pub(crate) fn nodes_context_menu_inspect(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = self.nodes_context_menu.take() else {
+            return;
+        };
+        let definition = self.project.as_ref().and_then(|project| {
+            project
+                .model
+                .nodes
+                .iter()
+                .find(|definition| definition.name == menu.name)
+                .cloned()
+        });
+        if let Some(definition) = definition {
+            self.inspect_sidebar_node(definition, cx);
+        } else {
+            self.status = format!("Node '{}' is no longer in the project", menu.name);
+            cx.notify();
+        }
     }
 
     pub(crate) fn context_menu_copy(&mut self, cx: &mut Context<Self>) {
@@ -1335,6 +1422,7 @@ impl SaberApp {
         self.context_menu = None;
         self.canvas_context_menu = None;
         self.sidebar_context_menu = None;
+        self.nodes_context_menu = None;
         self.sidebar_file_menu = None;
         self.terminal.focused = false;
         match self.write_excalidraw_snapshot(path) {
@@ -1454,6 +1542,7 @@ impl SaberApp {
             return Ok(());
         }
         self.status = format!("Saved {path}");
+        self.sync_contracts_after_script_save(path);
         Ok(())
     }
 

@@ -10,7 +10,7 @@ use crate::model::{ExecSpec, NodeDefinition, NodeInvocation, NodeKind};
 use crate::scaffold::{
     CreateBaseNodeInput, PinInput, canonical_mock_type, generate_base_script_stub,
     is_language_keyword, is_node_identifier, parse_mock_text, resolve_abstract_mock,
-    validate_mock_value, validate_pin_type_for_language_in_context,
+    validate_mock_value, validate_pin_type_for_node_context,
 };
 use serde_json::{Map, Value, json};
 
@@ -136,8 +136,9 @@ pub fn validate_abstract_contract(
             let data_type = pin.data_type.trim();
             if data_type.is_empty() {
                 errors.push(format!("{prefix} type is required."));
-            } else if let Some(error) = validate_pin_type_for_language_in_context(
-                language,
+            } else if let Some(error) = validate_pin_type_for_node_context(
+                definition.language.as_deref(),
+                true,
                 data_type,
                 &definition.type_params,
                 &definition.types,
@@ -156,8 +157,17 @@ pub fn validate_abstract_contract(
             } else if !input_names.insert(name.to_string()) {
                 errors.push(format!("{prefix} name '{name}' is duplicated."));
             }
-            if pin.data_type.trim().is_empty() {
+            let data_type = pin.data_type.trim();
+            if data_type.is_empty() {
                 errors.push(format!("{prefix} type is required."));
+            } else if let Some(error) = validate_pin_type_for_node_context(
+                None,
+                true,
+                data_type,
+                &definition.type_params,
+                &definition.types,
+            ) {
+                errors.push(format!("{prefix} type: {error}"));
             }
         }
     }
@@ -173,8 +183,9 @@ pub fn validate_abstract_contract(
         let data_type = pin.data_type.trim();
         if data_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
-        } else if let Some(error) = validate_pin_type_for_language_in_context(
-            definition.language.as_deref().unwrap_or("graph"),
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            definition.language.as_deref(),
+            true,
             data_type,
             &definition.type_params,
             &definition.types,

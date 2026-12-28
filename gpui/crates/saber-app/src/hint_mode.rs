@@ -477,6 +477,42 @@ impl SaberApp {
     fn hint_entries_inspector(&self) -> Vec<HintEntry> {
         let mut entries = Vec::new();
         if let Some(definition) = self.inspected_node.as_ref() {
+            if matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+                && !definition.abstract_node
+            {
+                let key = format!("def:{}:{}", definition.name, definition.directory);
+                let expanded = self
+                    .inspector_concrete_contract
+                    .as_ref()
+                    .is_some_and(|binding| binding.key == key && binding.expanded);
+                entries.push(HintEntry::action(
+                    format!("inspector-contract-toggle-{key}"),
+                    if expanded {
+                        "Fold contract"
+                    } else {
+                        "Expand contract"
+                    },
+                    Some(format!(
+                        "{} · {} in/{} out",
+                        definition.name, definition.exec.exec_in, definition.exec.exec_out
+                    )),
+                    HintAction::Inspector("contract-toggle".into()),
+                ));
+                if expanded {
+                    entries.push(HintEntry::action(
+                        "inspector-contract-save",
+                        "Save contract",
+                        None,
+                        HintAction::Inspector("contract-save".into()),
+                    ));
+                    entries.push(HintEntry::action(
+                        "inspector-contract-discard",
+                        "Discard contract edits",
+                        None,
+                        HintAction::Inspector("contract-discard".into()),
+                    ));
+                }
+            }
             entries.push(HintEntry::action(
                 "inspector-edit-contract",
                 if definition.abstract_node {
@@ -622,6 +658,43 @@ impl SaberApp {
                     None,
                     HintAction::Inspector("abstract-toggle".into()),
                 ));
+            }
+            if let Some(definition) = node.definition.as_ref()
+                && !definition.abstract_node
+                && matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+            {
+                let key = format!("node:{node_id}");
+                let expanded = self
+                    .inspector_concrete_contract
+                    .as_ref()
+                    .is_some_and(|binding| binding.key == key && binding.expanded);
+                entries.push(HintEntry::action(
+                    format!("inspector-contract-toggle-{key}"),
+                    if expanded {
+                        "Fold contract"
+                    } else {
+                        "Expand contract"
+                    },
+                    Some(format!(
+                        "{} · {} in/{} out",
+                        definition.name, definition.exec.exec_in, definition.exec.exec_out
+                    )),
+                    HintAction::Inspector("contract-toggle".into()),
+                ));
+                if expanded {
+                    entries.push(HintEntry::action(
+                        "inspector-contract-save",
+                        "Save contract",
+                        None,
+                        HintAction::Inspector("contract-save".into()),
+                    ));
+                    entries.push(HintEntry::action(
+                        "inspector-contract-discard",
+                        "Discard contract edits",
+                        None,
+                        HintAction::Inspector("contract-discard".into()),
+                    ));
+                }
             }
             if let Some(binding) = self
                 .inspector_contract_edit
@@ -1309,6 +1382,7 @@ impl SaberApp {
             || self.context_menu.is_some()
             || self.canvas_context_menu.is_some()
             || self.sidebar_context_menu.is_some()
+            || self.nodes_context_menu.is_some()
             || self.sidebar_file_menu.is_some()
         {
             return;
@@ -1491,6 +1565,7 @@ impl SaberApp {
                 || self.context_menu.is_some()
                 || self.canvas_context_menu.is_some()
                 || self.sidebar_context_menu.is_some()
+                || self.nodes_context_menu.is_some()
                 || self.sidebar_file_menu.is_some())
         {
             return false;
@@ -1593,6 +1668,9 @@ impl SaberApp {
                         session.active_group = None;
                     }
                     if surface == HintSurface::Inspector {
+                        if let Some(binding) = self.inspector_concrete_contract.as_mut() {
+                            binding.expanded = false;
+                        }
                         self.inspector_contract_focused = false;
                     }
                     cx.notify();
@@ -2044,6 +2122,32 @@ impl SaberApp {
             }
             "abstract-save" => {
                 self.submit_abstract_contract(AbstractEditorContext::Inspector, window, cx);
+            }
+            "contract-toggle" => {
+                if let Some(definition) = self.inspected_node.clone()
+                    && matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+                    && !definition.abstract_node
+                {
+                    let key = format!("def:{}:{}", definition.name, definition.directory);
+                    self.toggle_inspector_concrete_contract(key, &definition, cx);
+                } else if let Some((node_id, definition)) = self.active_graph().and_then(|graph| {
+                    let node_id = graph.selected_node.clone()?;
+                    let node = graph.graph.node(&node_id)?;
+                    let definition = node.definition.as_ref()?.clone();
+                    (matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+                        && !definition.abstract_node)
+                        .then_some((node_id, definition))
+                }) {
+                    let key = format!("node:{node_id}");
+                    self.toggle_inspector_concrete_contract(key, &definition, cx);
+                }
+            }
+            "contract-save" => {
+                self.inspector_contract_focused = false;
+                self.submit_inspector_concrete_contract(cx);
+            }
+            "contract-discard" => {
+                self.discard_inspector_concrete_contract(cx);
             }
             "abstract-toggle" => {
                 if let Some(node_id) = self

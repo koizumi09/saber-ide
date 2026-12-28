@@ -15,7 +15,7 @@ use super::metadata::{
     parse_effects_value, parse_invocation_value, parse_type_constraints_value,
     parse_type_params_value,
 };
-use super::nominal::{CatalogTypeRegistry, parse_script_pin_types};
+use super::nominal::{CatalogTypeRegistry, parse_script_pin_types, validate_dynamic_pin_policy};
 use super::pins::{parse_error_spec, parse_exec, parse_pins};
 use super::primitive::{PrimitiveContractCheck, validate_primitive_contract};
 use super::{
@@ -524,6 +524,26 @@ pub(super) fn parse_node_definition(
             existing_paths,
             &mut definition.issues,
         );
+        let dynamic_allowed =
+            definition.language.as_deref() == Some("python") && !definition.abstract_node;
+        let dynamic_reason = if definition.abstract_node {
+            "abstract nodes cannot use dynamic pins"
+        } else if definition.language.as_deref() == Some("rust") {
+            "Rust script nodes cannot use dynamic pins"
+        } else {
+            "only Python script nodes can use dynamic pins"
+        };
+        validate_dynamic_pin_policy(
+            &[
+                ("inputs", definition.inputs.as_slice()),
+                ("outputs", definition.outputs.as_slice()),
+            ],
+            &definition.type_params,
+            registry,
+            dynamic_allowed,
+            dynamic_reason,
+            &mut definition.issues,
+        );
         parse_script_pin_types(
             &definition.inputs,
             &definition.outputs,
@@ -571,6 +591,17 @@ pub(super) fn parse_node_definition(
                 ),
             }
         }
+        validate_dynamic_pin_policy(
+            &[
+                ("inputs", definition.inputs.as_slice()),
+                ("outputs", definition.outputs.as_slice()),
+            ],
+            &definition.type_params,
+            registry,
+            false,
+            "primitive nodes cannot use dynamic pins",
+            &mut definition.issues,
+        );
         return definition;
     }
 
@@ -612,5 +643,16 @@ pub(super) fn parse_node_definition(
             "pure graph nodes require at least one output".into(),
         );
     }
+    validate_dynamic_pin_policy(
+        &[
+            ("inputs", definition.inputs.as_slice()),
+            ("outputs", definition.outputs.as_slice()),
+        ],
+        &definition.type_params,
+        registry,
+        false,
+        "graph nodes cannot use dynamic pins",
+        &mut definition.issues,
+    );
     definition
 }

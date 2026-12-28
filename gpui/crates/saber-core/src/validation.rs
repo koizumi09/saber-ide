@@ -13,6 +13,107 @@ use std::collections::{HashMap, HashSet};
 
 const RESOURCE_TYPES: &[&str] = &["queue", "callable", "job"];
 
+fn is_resource_type(type_name: &str) -> bool {
+    RESOURCE_TYPES.contains(&type_name.trim())
+}
+
+fn is_dynamic_type(type_name: &str) -> bool {
+    crate::schema::type_system().is_dynamic_pin_type(type_name.trim())
+}
+
+/// Whether a canvas node is a non-abstract Python script node, the only node
+/// class that may declare `dynamic` pins.
+pub(crate) fn node_allows_dynamic_pins(node: &CanvasNode) -> bool {
+    node.definition.as_ref().is_some_and(|definition| {
+        definition.kind == crate::model::NodeKind::Script
+            && definition.language.as_deref() == Some("python")
+            && !definition.abstract_node
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WireDataTypeCheck {
+    Ok,
+    Mismatch {
+        source_type: String,
+        target_type: String,
+    },
+    DynamicCannotTargetResource {
+        resource: String,
+    },
+    ResourceCannotEnterDynamic {
+        resource: String,
+    },
+    DynamicErrorPin,
+    DynamicToConcreteTarget {
+        target_type: String,
+    },
+}
+
+/// Mirrored compiler wire compatibility for data pins, including `dynamic`.
+pub(crate) fn check_wire_data_type(
+    source_type: &str,
+    target_type: &str,
+    source_is_error: bool,
+    target_is_error: bool,
+    source_allows_dynamic: bool,
+    target_allows_dynamic: bool,
+) -> WireDataTypeCheck {
+    let source_type = source_type.trim();
+    let target_type = target_type.trim();
+    let source_dynamic = is_dynamic_type(source_type);
+    let target_dynamic = is_dynamic_type(target_type);
+
+    if (source_dynamic || target_dynamic) && (source_is_error || target_is_error) {
+        return WireDataTypeCheck::DynamicErrorPin;
+    }
+    if source_dynamic && target_dynamic {
+        return WireDataTypeCheck::Ok;
+    }
+    if target_dynamic {
+        // Concrete -> dynamic: resources and error values are not allowed into
+        // dynamic; concrete data (including Value) is allowed.
+        if is_resource_type(source_type) {
+            return WireDataTypeCheck::ResourceCannotEnterDynamic {
+                resource: source_type.to_string(),
+            };
+        }
+        if source_type == "Error" {
+            return WireDataTypeCheck::DynamicErrorPin;
+        }
+        return WireDataTypeCheck::Ok;
+    }
+    if source_dynamic {
+        // Dynamic -> concrete: Value is always allowed; resources/errors are
+        // never allowed; other concrete data requires Python non-abstract
+        // script nodes on both ends.
+        if target_type == "Value" {
+            return WireDataTypeCheck::Ok;
+        }
+        if is_resource_type(target_type) {
+            return WireDataTypeCheck::DynamicCannotTargetResource {
+                resource: target_type.to_string(),
+            };
+        }
+        if target_type == "Error" {
+            return WireDataTypeCheck::DynamicErrorPin;
+        }
+        if source_allows_dynamic && target_allows_dynamic {
+            return WireDataTypeCheck::Ok;
+        }
+        return WireDataTypeCheck::DynamicToConcreteTarget {
+            target_type: target_type.to_string(),
+        };
+    }
+    if source_type != target_type {
+        return WireDataTypeCheck::Mismatch {
+            source_type: source_type.to_string(),
+            target_type: target_type.to_string(),
+        };
+    }
+    WireDataTypeCheck::Ok
+}
+
 fn add(
     diagnostics: &mut Vec<CanvasDiagnostic>,
     severity: Severity,
@@ -299,6 +400,17 @@ pub fn validate_canvas_graph(
                         ),
                         Some(pin.id.clone()),
                     );
+                } else if is_dynamic_type(&data_type) {
+                    add(
+                        &mut diagnostics,
+                        Severity::Error,
+                        "dynamic-pin-not-allowed",
+                        format!(
+                            "start input '{}' cannot use dynamic: graph start/return signatures cannot use dynamic pins",
+                            if name.is_empty() { &pin.id } else { &name }
+                        ),
+                        Some(pin.id.clone()),
+                    );
                 }
             }
             continue;
@@ -363,6 +475,17 @@ pub fn validate_canvas_graph(
                         "return-output-type-missing",
                         format!(
                             "return output '{}' needs a type",
+                            if name.is_empty() { &pin.id } else { &name }
+                        ),
+                        Some(pin.id.clone()),
+                    );
+                } else if is_dynamic_type(&data_type) {
+                    add(
+                        &mut diagnostics,
+                        Severity::Error,
+                        "dynamic-pin-not-allowed",
+                        format!(
+                            "return output '{}' cannot use dynamic: graph start/return signatures cannot use dynamic pins",
                             if name.is_empty() { &pin.id } else { &name }
                         ),
                         Some(pin.id.clone()),
@@ -847,8 +970,21 @@ pub fn validate_canvas_graph(
             } else {
                 target_pin.data_type.clone().unwrap_or_else(|| "?".into())
             };
-            if source_type != target_type {
-                add(
+            let source_allows_dynamic = node_allows_dynamic_pins(source_node);
+            let target_allows_dynamic = node_allows_dynamic_pins(target_node);
+            match check_wire_data_type(
+                &source_type,
+                &target_type,
+                source_pin.is_error,
+                target_pin.is_error,
+                source_allows_dynamic,
+                target_allows_dynamic,
+            ) {
+                WireDataTypeCheck::Ok => {}
+                WireDataTypeCheck::Mismatch {
+                    source_type,
+                    target_type,
+                } => add(
                     &mut diagnostics,
                     Severity::Error,
                     "data-type-mismatch",
@@ -857,10 +993,50 @@ pub fn validate_canvas_graph(
                         wire.id
                     ),
                     Some(wire.id.clone()),
-                );
+                ),
+                WireDataTypeCheck::DynamicCannotTargetResource { resource } => add(
+                    &mut diagnostics,
+                    Severity::Error,
+                    "data-type-mismatch",
+                    format!(
+                        "wire '{}' connects dynamic to resource type '{resource}'; dynamic cannot target resources",
+                        wire.id
+                    ),
+                    Some(wire.id.clone()),
+                ),
+                WireDataTypeCheck::ResourceCannotEnterDynamic { resource } => add(
+                    &mut diagnostics,
+                    Severity::Error,
+                    "data-type-mismatch",
+                    format!(
+                        "wire '{}' passes resource type '{resource}' into dynamic; resources cannot be passed to dynamic pins",
+                        wire.id
+                    ),
+                    Some(wire.id.clone()),
+                ),
+                WireDataTypeCheck::DynamicErrorPin => add(
+                    &mut diagnostics,
+                    Severity::Error,
+                    "data-type-mismatch",
+                    format!(
+                        "wire '{}' cannot connect an error pin with a dynamic pin",
+                        wire.id
+                    ),
+                    Some(wire.id.clone()),
+                ),
+                WireDataTypeCheck::DynamicToConcreteTarget { target_type } => add(
+                    &mut diagnostics,
+                    Severity::Error,
+                    "data-type-mismatch",
+                    format!(
+                        "wire '{}' connects dynamic output to concrete type '{target_type}'; dynamic output must be annotated concrete before non-Python targets",
+                        wire.id
+                    ),
+                    Some(wire.id.clone()),
+                ),
             }
-            let source_is_resource = RESOURCE_TYPES.contains(&source_type.as_str());
-            let target_is_resource = RESOURCE_TYPES.contains(&target_type.as_str());
+            let source_is_resource = is_resource_type(&source_type);
+            let target_is_resource = is_resource_type(&target_type);
             let source_script = source_node
                 .definition
                 .as_ref()
@@ -1112,6 +1288,7 @@ pub fn severity_map_for_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::CanvasNodeKind;
     use crate::catalog::load_project_from_dir;
     use crate::excalidraw::import_excalidraw_file;
 
@@ -1146,6 +1323,305 @@ mod tests {
             diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.code == "start-missing")
+        );
+    }
+    fn wire_node(
+        id: &str,
+        language: Option<&str>,
+        abstract_node: bool,
+        graph_kind: bool,
+        input_type: &str,
+        output_type: &str,
+    ) -> CanvasNode {
+        let mut definition = NodeDefinition::builtin(id, 0, 0);
+        definition.kind = if graph_kind {
+            crate::model::NodeKind::Graph
+        } else {
+            crate::model::NodeKind::Script
+        };
+        definition.language = language.map(str::to_string);
+        definition.language_version = language.map(|_| "3.14".into());
+        definition.abstract_node = abstract_node;
+        definition.inputs = vec![crate::model::PinSpec::new("in", input_type)];
+        definition.outputs = vec![crate::model::PinSpec::new("out", output_type)];
+        CanvasNode {
+            id: id.into(),
+            title: id.into(),
+            kind: CanvasNodeKind::Script,
+            definition: Some(definition),
+            pins: vec![
+                CanvasPin {
+                    id: format!("{id}-in"),
+                    kind: PinKind::Data,
+                    side: PinSide::Input,
+                    label: Some("in".into()),
+                    data_type: Some(input_type.into()),
+                    is_error: false,
+                    ordinal: 0,
+                },
+                CanvasPin {
+                    id: format!("{id}-out"),
+                    kind: PinKind::Data,
+                    side: PinSide::Output,
+                    label: Some("out".into()),
+                    data_type: Some(output_type.into()),
+                    is_error: false,
+                    ordinal: 0,
+                },
+            ],
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            literal_value: None,
+            event_name: None,
+            signal_id: None,
+            event_mode: None,
+            expose_reference: None,
+            callable_frozen: None,
+            variable_name: None,
+        }
+    }
+
+    fn builtin_wire_node(id: &str, input_type: &str, output_type: &str) -> CanvasNode {
+        let mut definition = NodeDefinition::builtin(id, 0, 0);
+        definition.inputs = vec![crate::model::PinSpec::new("in", input_type)];
+        definition.outputs = vec![crate::model::PinSpec::new("out", output_type)];
+        CanvasNode {
+            id: id.into(),
+            title: id.into(),
+            kind: CanvasNodeKind::Builtin,
+            definition: Some(definition),
+            pins: vec![
+                CanvasPin {
+                    id: format!("{id}-in"),
+                    kind: PinKind::Data,
+                    side: PinSide::Input,
+                    label: Some("in".into()),
+                    data_type: Some(input_type.into()),
+                    is_error: false,
+                    ordinal: 0,
+                },
+                CanvasPin {
+                    id: format!("{id}-out"),
+                    kind: PinKind::Data,
+                    side: PinSide::Output,
+                    label: Some("out".into()),
+                    data_type: Some(output_type.into()),
+                    is_error: false,
+                    ordinal: 0,
+                },
+            ],
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            literal_value: None,
+            event_name: None,
+            signal_id: None,
+            event_mode: None,
+            expose_reference: None,
+            callable_frozen: None,
+            variable_name: None,
+        }
+    }
+
+    fn wire_diagnostics(source: CanvasNode, target: CanvasNode) -> Vec<CanvasDiagnostic> {
+        let graph = CanvasGraph {
+            nodes: vec![source, target],
+            wires: vec![crate::canvas::CanvasWire {
+                id: "wire-1".into(),
+                source_node_id: "source".into(),
+                source_pin_id: "source-out".into(),
+                target_node_id: "target".into(),
+                target_pin_id: "target-in".into(),
+                kind: PinKind::Data,
+                is_error: false,
+                data_type: None,
+                waypoints: vec![],
+                style: crate::canvas::WireStyle::Straight,
+            }],
+            comments: vec![],
+        };
+        validate_canvas_graph(&graph, None, None, None)
+            .into_iter()
+            .filter(|diagnostic| diagnostic.code == "data-type-mismatch")
+            .collect()
+    }
+
+    fn source_node(
+        language: Option<&str>,
+        abstract_node: bool,
+        graph_kind: bool,
+        out: &str,
+    ) -> CanvasNode {
+        wire_node("source", language, abstract_node, graph_kind, "int", out)
+    }
+
+    fn target_node(
+        language: Option<&str>,
+        abstract_node: bool,
+        graph_kind: bool,
+        input: &str,
+    ) -> CanvasNode {
+        wire_node("target", language, abstract_node, graph_kind, input, "int")
+    }
+
+    #[test]
+    fn dynamic_wire_compatibility_matrix() {
+        // Python non-abstract dynamic -> Python non-abstract concrete.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            target_node(Some("python"), false, false, "int"),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // Python dynamic -> dynamic.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            target_node(Some("python"), false, false, "dynamic"),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // Concrete data -> Python dynamic.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "int"),
+            target_node(Some("python"), false, false, "dynamic"),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+        // Value <-> dynamic in both directions.
+        for (out, input) in [("Value", "dynamic"), ("dynamic", "Value")] {
+            let diagnostics = wire_diagnostics(
+                source_node(Some("python"), false, false, out),
+                target_node(Some("python"), false, false, input),
+            );
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        }
+
+        // Python dynamic -> concrete Rust script rejected.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            target_node(Some("rust"), false, false, "int"),
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("dynamic output must be annotated concrete before non-Python targets"),
+            "{diagnostics:?}"
+        );
+
+        // Python dynamic -> abstract Python concrete rejected.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            target_node(Some("python"), true, false, "int"),
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+
+        // Python dynamic -> graph node input rejected.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            target_node(None, false, true, "int"),
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+
+        // Python dynamic -> builtin input rejected.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            builtin_wire_node("target", "bool", "bool"),
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+
+        // Python dynamic -> return input rejected.
+        let mut return_node = builtin_wire_node("target", "int", "int");
+        return_node.title = "return".into();
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            return_node,
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+
+        // Dynamic cannot target resources.
+        let diagnostics = wire_diagnostics(
+            source_node(Some("python"), false, false, "dynamic"),
+            target_node(Some("python"), false, false, "queue"),
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("dynamic cannot target resources"),
+            "{diagnostics:?}"
+        );
+
+        // Resources cannot be passed into dynamic pins.
+        let diagnostics = wire_diagnostics(
+            builtin_wire_node("source", "int", "queue"),
+            target_node(Some("python"), false, false, "dynamic"),
+        );
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics[0].message.contains("resource"),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn graph_start_and_return_reject_dynamic_pin_types() {
+        let mut start = CanvasNode {
+            id: "start".into(),
+            title: "start".into(),
+            kind: CanvasNodeKind::Builtin,
+            definition: Some(NodeDefinition::builtin("start", 0, 1)),
+            pins: vec![CanvasPin {
+                id: "start-out".into(),
+                kind: PinKind::Data,
+                side: PinSide::Output,
+                label: Some("x".into()),
+                data_type: Some("dynamic".into()),
+                is_error: false,
+                ordinal: 0,
+            }],
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            literal_value: None,
+            event_name: None,
+            signal_id: None,
+            event_mode: None,
+            expose_reference: None,
+            callable_frozen: None,
+            variable_name: None,
+        };
+        start.pins.push(CanvasPin {
+            id: "start-exec".into(),
+            kind: PinKind::Exec,
+            side: PinSide::Output,
+            label: Some("0".into()),
+            data_type: None,
+            is_error: false,
+            ordinal: 0,
+        });
+        let mut return_node = builtin_wire_node("return", "dynamic", "int");
+        return_node.title = "return".into();
+        return_node
+            .pins
+            .retain(|pin| pin.side == PinSide::Input && pin.kind == PinKind::Data);
+        let graph = CanvasGraph {
+            nodes: vec![start, return_node],
+            wires: vec![],
+            comments: vec![],
+        };
+        let diagnostics = validate_canvas_graph(&graph, None, None, None);
+        assert!(
+            diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code == "dynamic-pin-not-allowed")
+                .count()
+                >= 2,
+            "{diagnostics:?}"
         );
     }
 }

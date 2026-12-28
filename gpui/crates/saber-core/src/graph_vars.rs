@@ -69,6 +69,11 @@ fn parse_canonical_type_inner(text: &str) -> Result<CanonicalValueType, String> 
     if text.is_empty() {
         return Err("type cannot be empty".into());
     }
+    if crate::schema::type_system().is_dynamic_pin_type(text) {
+        return Err(format!(
+            "type '{text}' is a dynamic pin type; dynamic is not allowed for variables, values, defaults, or mocks"
+        ));
+    }
     match text {
         "bool" => return Ok(CanonicalValueType::Bool),
         "int" => return Ok(CanonicalValueType::Int),

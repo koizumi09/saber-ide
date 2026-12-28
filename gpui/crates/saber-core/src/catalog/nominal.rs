@@ -25,6 +25,7 @@ pub(crate) enum CType {
     String,
     Bytes,
     Value,
+    Dynamic,
     List(Box<CType>),
     Map(Box<CType>),
     Resource(String),
@@ -62,6 +63,7 @@ impl CType {
             Self::String => "string".into(),
             Self::Bytes => "bytes".into(),
             Self::Value => "Value".into(),
+            Self::Dynamic => "dynamic".into(),
             Self::List(item) => format!("list<{}>", item.format()),
             Self::Map(item) => format!("map<string, {}>", item.format()),
             Self::Resource(name) => name.clone(),
@@ -240,6 +242,15 @@ impl<'a> TypeParser<'a> {
             return Err("any is retired; use Value instead".into());
         }
         let schema = type_system();
+        if schema.is_dynamic_pin_type(&name) {
+            if depth > 0 {
+                return Err(
+                    "dynamic pin type is only allowed at the top level (not nested in list, map, Result, or generic arguments)"
+                        .into(),
+                );
+            }
+            return Ok(CType::Dynamic);
+        }
         if schema.is_primitive(&name) {
             if name == schema.dynamic_type {
                 return Ok(CType::Value);
@@ -391,6 +402,7 @@ impl CatalogTypeRegistry {
         for decl in types {
             if let Some(alias) = &decl.alias_type
                 && let Ok(parsed) = parse_ctype(alias.trim(), &decl.type_params, &registry)
+                && parsed != CType::Dynamic
             {
                 registry.declare_alias(&decl.name, decl.type_params.clone(), parsed);
             }
@@ -525,6 +537,10 @@ impl CatalogTypeRegistry {
             CType::String => schema.value_class("string").unwrap_or("immutable").into(),
             CType::Bytes => schema.value_class("bytes").unwrap_or("immutable").into(),
             CType::Value => schema.value_class("Value").unwrap_or("immutable").into(),
+            CType::Dynamic => schema
+                .value_class(&schema.dynamic_pin_type)
+                .unwrap_or("immutable")
+                .into(),
             CType::List(_) => schema.value_class("list").unwrap_or("immutable").into(),
             CType::Map(_) => schema.value_class("map").unwrap_or("immutable").into(),
             CType::Resource(name) => schema.value_class(name).unwrap_or("immutable").into(),
@@ -842,6 +858,15 @@ pub(super) fn parse_top_level_types(
         let mut parse_type = |text: &str, field_context: &str| -> Option<CType> {
             match parse_ctype(text.trim(), &decl.type_params, &registry) {
                 Ok(parsed) => {
+                    if parsed == CType::Dynamic {
+                        push_issue(
+                            issues,
+                            format!(
+                                "{field_context}: dynamic type is only allowed as a top-level pin type on non-abstract Python script nodes"
+                            ),
+                        );
+                        return None;
+                    }
                     if parsed.contains_resource() {
                         push_issue(
                             issues,
@@ -886,6 +911,35 @@ pub(super) fn parse_top_level_types(
         }
     }
     (registry, declarations)
+}
+
+pub(super) fn validate_dynamic_pin_policy(
+    sides: &[(&str, &[PinSpec])],
+    type_params: &[String],
+    registry: &CatalogTypeRegistry,
+    allowed: bool,
+    reason: &str,
+    issues: &mut Vec<NodeIssue>,
+) {
+    if allowed {
+        return;
+    }
+    for (side, pins) in sides {
+        for (index, pin) in pins.iter().enumerate() {
+            if let Ok(parsed) = parse_ctype(&pin.data_type, type_params, registry)
+                && parsed == CType::Dynamic
+            {
+                add_issue(
+                    issues,
+                    IssueSeverity::Error,
+                    "dynamic-pin-not-allowed",
+                    format!(
+                        "{side}[{index}].type: dynamic pins are only allowed on non-abstract Python script nodes ({reason})"
+                    ),
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn parse_script_pin_types(

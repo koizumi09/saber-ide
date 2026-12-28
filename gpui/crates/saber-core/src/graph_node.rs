@@ -14,8 +14,9 @@ use crate::graph_file::{CreateGraphInput, prepare_new_graph, validate_new_graph_
 use crate::graph_vars::serialize_graph_vars;
 use crate::model::{FileKind, GraphVariableDef, NodeKind, ProjectModel};
 use crate::scaffold::{
-    PinInput, canonical_mock_type, catalog_path_for_directory, resolve_abstract_mock,
-    update_catalog_json, validate_mock_value,
+    PinInput, canonical_mock_type, catalog_path_for_directory, project_type_declarations,
+    resolve_abstract_mock, update_catalog_json, validate_mock_value,
+    validate_pin_type_for_node_context,
 };
 use serde_json::{Map, Value, json};
 
@@ -233,6 +234,7 @@ fn validate_common(
         ));
     }
 
+    let catalog_types = project_type_declarations(project);
     let mut input_names = std::collections::HashSet::new();
     for (index, pin) in input.inputs.iter().enumerate() {
         let pin_name = pin.name.trim();
@@ -245,6 +247,22 @@ fn validate_common(
         }
         if pin_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            None,
+            input.is_abstract,
+            pin_type,
+            &[],
+            &catalog_types,
+        ) {
+            errors.push(format!("{prefix} type: {error}"));
+        }
+        if pin.mock.is_some() && crate::schema::type_system().is_dynamic_pin_type(pin_type) {
+            errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
+        }
+        if pin.value_class.is_some() && crate::schema::type_system().is_dynamic_pin_type(pin_type) {
+            errors.push(format!(
+                "{prefix} value class: dynamic pins have fixed valueClass 'immutable' and cannot declare valueClass"
+            ));
         }
     }
 
@@ -260,6 +278,22 @@ fn validate_common(
         }
         if pin_type.is_empty() {
             errors.push(format!("{prefix} type is required."));
+        } else if let Some(error) = validate_pin_type_for_node_context(
+            None,
+            input.is_abstract,
+            pin_type,
+            &[],
+            &catalog_types,
+        ) {
+            errors.push(format!("{prefix} type: {error}"));
+        }
+        if pin.mock.is_some() && crate::schema::type_system().is_dynamic_pin_type(pin_type) {
+            errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
+        }
+        if pin.value_class.is_some() && crate::schema::type_system().is_dynamic_pin_type(pin_type) {
+            errors.push(format!(
+                "{prefix} value class: dynamic pins have fixed valueClass 'immutable' and cannot declare valueClass"
+            ));
         }
     }
 

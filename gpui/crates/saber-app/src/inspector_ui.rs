@@ -74,6 +74,34 @@ fn inspector_pin_row(side: &'static str, pin: &PinSpec) -> AnyElement {
         .into_any_element()
 }
 
+fn inspector_contract_summary(definition: &NodeDefinition) -> String {
+    let mut parts = vec![
+        format!(
+            "exec {}/{}",
+            definition.exec.exec_in, definition.exec.exec_out
+        ),
+        format_invocation_label(definition.invocation).to_string(),
+        format!(
+            "{} → {}",
+            format_pin_spec_text(&definition.inputs),
+            format_pin_spec_text(&definition.outputs)
+        ),
+    ];
+    let has_dynamic = definition
+        .inputs
+        .iter()
+        .chain(definition.outputs.iter())
+        .chain(definition.error.iter())
+        .any(|pin| pin.data_type.trim() == "dynamic");
+    if has_dynamic {
+        parts.push("dynamic".into());
+    }
+    if definition.error.is_some() {
+        parts.push("error".into());
+    }
+    parts.join(" · ")
+}
+
 impl SaberApp {
     pub(crate) fn primary_button<F>(
         &self,
@@ -746,6 +774,208 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn render_inspector_readonly_contract(&self, definition: &NodeDefinition) -> AnyElement {
+        let summary = if definition.kind == NodeKind::Primitive {
+            format_primitive_contract_summary(definition)
+        } else {
+            inspector_contract_summary(definition)
+        };
+        let mut section = div()
+            .mt_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("CONTRACT"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(0xc9d2e3))
+                    .child(summary),
+            );
+        if !definition.inputs.is_empty() || !definition.outputs.is_empty() {
+            section = section.child(div().text_size(px(9.5)).text_color(rgb(MUTED)).child(
+                format!(
+                    "in: {} · out: {}",
+                    format_pin_spec_text(&definition.inputs),
+                    format_pin_spec_text(&definition.outputs)
+                ),
+            ));
+        }
+        if let Some(error) = &definition.error {
+            section = section.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(rgb(MUTED))
+                    .child(format!("error: {}", format_pin_spec_line(error))),
+            );
+        }
+        section.into_any_element()
+    }
+
+    pub(crate) fn render_inspector_concrete_contract(
+        &self,
+        definition: &NodeDefinition,
+        key: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let binding = self
+            .inspector_concrete_contract
+            .as_ref()
+            .filter(|binding| binding.key == key);
+        let expanded = binding.is_some_and(|binding| binding.expanded);
+        let toggle_id = format!("inspector-contract-toggle-{key}");
+        let summary = inspector_contract_summary(definition);
+        let definition_for_toggle = definition.clone();
+        let key_for_toggle = key.clone();
+        let definition_for_modal = definition.clone();
+        let mut section = div().mt_3().flex().flex_col().gap_1();
+        section = section.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id(toggle_id)
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
+                            app.toggle_inspector_concrete_contract(
+                                key_for_toggle.clone(),
+                                &definition_for_toggle,
+                                cx,
+                            );
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgb(ACCENT))
+                                .child(if expanded { "▾" } else { "▸" }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(MUTED))
+                                .child("CONTRACT"),
+                        ),
+                )
+                .child(self.small_button(
+                    "inspector-contract-open-modal".into(),
+                    "Edit…".into(),
+                    false,
+                    cx,
+                    move |app, window, cx| {
+                        app.open_edit_contract_for_definition(&definition_for_modal, window, cx);
+                    },
+                )),
+        );
+        section = section.child(
+            div()
+                .text_size(px(9.5))
+                .text_color(rgb(MUTED))
+                .child(summary),
+        );
+        if expanded
+            && let Some(binding) = self
+                .inspector_concrete_contract
+                .as_ref()
+                .filter(|binding| binding.key == key && binding.expanded)
+        {
+            let disabled = !validate_node_contract_edit(
+                &self
+                    .project
+                    .as_ref()
+                    .map(|project| project.model.clone())
+                    .unwrap_or_default(),
+                &binding.state.definition,
+                &binding.state.contract(),
+            )
+            .is_empty();
+            let definition_for_annotate = binding.state.definition.clone();
+            let has_concrete_python = binding.state.has_concrete_python_pins();
+            section = section.child(
+                div()
+                    .p_1()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.render_edit_contract_fields(
+                        &binding.state,
+                        EditContractContext::Inspector,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(self.small_button(
+                                "inspector-contract-save".into(),
+                                "Save Contract".into(),
+                                !disabled,
+                                cx,
+                                move |app, _window, cx| {
+                                    app.submit_inspector_concrete_contract(cx);
+                                },
+                            ))
+                            .child(self.small_button(
+                                "inspector-contract-discard".into(),
+                                "Discard".into(),
+                                false,
+                                cx,
+                                |app, _window, cx| {
+                                    app.discard_inspector_concrete_contract(cx);
+                                },
+                            ))
+                            .when(has_concrete_python, |row| {
+                                row.child(self.small_button(
+                                    "inspector-contract-annotate-script".into(),
+                                    "Preserve types in script".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        match app.annotate_node_script_from_contract(
+                                            &definition_for_annotate,
+                                        ) {
+                                            Ok(_) => {
+                                                app.status = format!(
+                                                    "Annotated script from contract for '{}'",
+                                                    definition_for_annotate.name
+                                                );
+                                                if let Some(binding) =
+                                                    app.inspector_concrete_contract.as_mut()
+                                                {
+                                                    binding.state.error = None;
+                                                }
+                                            }
+                                            Err(error) => {
+                                                if let Some(binding) =
+                                                    app.inspector_concrete_contract.as_mut()
+                                                {
+                                                    binding.state.error = Some(error);
+                                                }
+                                            }
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                    ),
+            );
+        }
+        section.into_any_element()
+    }
+
     fn render_definition_inspector(
         &self,
         definition: &NodeDefinition,
@@ -881,100 +1111,107 @@ impl SaberApp {
             );
         }
 
-        rows.push(
-            div()
-                .mt_3()
-                .text_size(px(10.0))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
-                .child("CONTRACT")
-                .into_any_element(),
-        );
-        let detail = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(64.0))
-                        .flex_none()
-                        .text_size(px(10.0))
-                        .text_color(rgb(MUTED))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(10.5))
-                        .text_color(rgb(0xc9d2e3))
-                        .child(value),
-                )
-                .into_any_element()
-        };
-        if let Some(language) = definition.language.as_deref() {
+        if matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+            && !definition.abstract_node
+        {
+            let key = format!("def:{}:{}", definition.name, definition.directory);
+            rows.push(self.render_inspector_concrete_contract(definition, key, cx));
+        } else {
+            rows.push(
+                div()
+                    .mt_3()
+                    .text_size(px(10.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("CONTRACT")
+                    .into_any_element(),
+            );
+            let detail = |label: &'static str, value: String| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_none()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(10.5))
+                            .text_color(rgb(0xc9d2e3))
+                            .child(value),
+                    )
+                    .into_any_element()
+            };
+            if let Some(language) = definition.language.as_deref() {
+                rows.push(detail(
+                    "Language",
+                    format!(
+                        "{} {}",
+                        language,
+                        definition.language_version.as_deref().unwrap_or("")
+                    ),
+                ));
+            }
+            if let Some(script) = definition.script.as_deref() {
+                rows.push(detail("Script", script.to_string()));
+            }
+            if let Some(graph) = definition.graph.as_deref() {
+                rows.push(detail("Graph", graph.to_string()));
+            }
             rows.push(detail(
-                "Language",
+                "Exec",
                 format!(
-                    "{} {}",
-                    language,
-                    definition.language_version.as_deref().unwrap_or("")
+                    "{} in / {} out",
+                    definition.exec.exec_in, definition.exec.exec_out
                 ),
             ));
-        }
-        if let Some(script) = definition.script.as_deref() {
-            rows.push(detail("Script", script.to_string()));
-        }
-        if let Some(graph) = definition.graph.as_deref() {
-            rows.push(detail("Graph", graph.to_string()));
-        }
-        rows.push(detail(
-            "Exec",
-            format!(
-                "{} in / {} out",
-                definition.exec.exec_in, definition.exec.exec_out
-            ),
-        ));
-        rows.push(detail(
-            "Invocation",
-            format_invocation_label(definition.invocation).to_string(),
-        ));
-        if !definition.effects.is_empty() {
-            rows.push(detail("Effects", format_effects_line(&definition.effects)));
-        }
-        if !definition.type_params.is_empty() {
             rows.push(detail(
-                "Type params",
-                format_type_params_line(&definition.type_params),
+                "Invocation",
+                format_invocation_label(definition.invocation).to_string(),
             ));
-        }
-        if !definition.type_constraints.is_empty() {
-            rows.push(detail(
-                "Constraints",
-                format_type_constraints_line(&definition.type_constraints),
-            ));
-        }
-        if !definition.types.is_empty() {
-            rows.push(detail("Types", format_type_names_line(&definition.types)));
-        }
-        if definition.kind == NodeKind::Primitive {
-            rows.push(detail(
-                "Contract",
-                format_primitive_contract_summary(definition),
-            ));
-        }
-        rows.push(detail("Inputs", format_pin_spec_text(&definition.inputs)));
-        rows.push(detail("Outputs", format_pin_spec_text(&definition.outputs)));
-        if let Some(error) = &definition.error {
-            rows.push(detail("Error", format_pin_spec_line(error)));
-        }
-        if let Some(catalog) = definition
-            .fragment_path
-            .as_deref()
-            .or(definition.catalog_path.as_deref())
-        {
-            rows.push(detail("Catalog", catalog.to_string()));
+            if !definition.effects.is_empty() {
+                rows.push(detail("Effects", format_effects_line(&definition.effects)));
+            }
+            if !definition.type_params.is_empty() {
+                rows.push(detail(
+                    "Type params",
+                    format_type_params_line(&definition.type_params),
+                ));
+            }
+            if !definition.type_constraints.is_empty() {
+                rows.push(detail(
+                    "Constraints",
+                    format_type_constraints_line(&definition.type_constraints),
+                ));
+            }
+            if !definition.types.is_empty() {
+                rows.push(detail("Types", format_type_names_line(&definition.types)));
+            }
+            if definition.kind == NodeKind::Primitive {
+                rows.push(detail(
+                    "Contract",
+                    format_primitive_contract_summary(definition),
+                ));
+            }
+            rows.push(detail("Inputs", format_pin_spec_text(&definition.inputs)));
+            rows.push(detail("Outputs", format_pin_spec_text(&definition.outputs)));
+            if let Some(error) = &definition.error {
+                rows.push(detail("Error", format_pin_spec_line(error)));
+            }
+            if let Some(catalog) = definition
+                .fragment_path
+                .as_deref()
+                .or(definition.catalog_path.as_deref())
+            {
+                rows.push(detail("Catalog", catalog.to_string()));
+            }
         }
         if !definition.issues.is_empty() {
             rows.push(
@@ -1237,12 +1474,6 @@ impl SaberApp {
 
                     if let Some(definition) = node.definition.as_ref() {
                         let mut meta_rows: Vec<AnyElement> = Vec::new();
-                        if definition.kind == NodeKind::Primitive {
-                            meta_rows.push(inspector_meta_row(
-                                "Contract",
-                                format_primitive_contract_summary(definition),
-                            ));
-                        }
                         if definition.kind == NodeKind::Script
                             || definition.invocation == NodeInvocation::Persistent
                         {
@@ -1313,6 +1544,19 @@ impl SaberApp {
                                     .into_any_element(),
                             );
                             rows.extend(pin_rows);
+                        }
+                        if !definition.abstract_node
+                            && matches!(definition.kind, NodeKind::Script | NodeKind::Graph)
+                        {
+                            rows.push(self.render_inspector_concrete_contract(
+                                definition,
+                                format!("node:{node_id}"),
+                                cx,
+                            ));
+                        } else if !definition.abstract_node
+                            && matches!(definition.kind, NodeKind::Primitive | NodeKind::Builtin)
+                        {
+                            rows.push(self.render_inspector_readonly_contract(definition));
                         }
                     }
 

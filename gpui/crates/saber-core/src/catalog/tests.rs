@@ -1176,3 +1176,160 @@ fn embedded_intrinsics_match_compiler_catalog() {
     );
     assert!(schema.get("list.concat").is_none());
 }
+
+#[test]
+fn dynamic_pin_type_parser_accepts_top_level_only() {
+    use super::nominal::{CType, CatalogTypeRegistry, parse_ctype};
+    let registry = CatalogTypeRegistry::default();
+    assert_eq!(
+        parse_ctype("dynamic", &[], &registry).unwrap(),
+        CType::Dynamic
+    );
+    assert_eq!(CType::Dynamic.format(), "dynamic");
+    assert!(!CType::Dynamic.contains_resource());
+    assert!(!CType::Dynamic.contains_type_param(&["dynamic".into()]));
+    assert_eq!(registry.value_class(&CType::Dynamic), "immutable");
+
+    for nested in ["list<dynamic>", "map<string, dynamic>", "Result<dynamic>"] {
+        let error = parse_ctype(nested, &[], &registry).unwrap_err();
+        assert!(
+            error.contains("dynamic") && error.contains("top level"),
+            "{nested}: {error}"
+        );
+    }
+    // Value remains the canonical value type at top level and inside containers.
+    assert_eq!(parse_ctype("Value", &[], &registry).unwrap(), CType::Value);
+    assert_eq!(
+        parse_ctype("list<Value>", &[], &registry).unwrap().format(),
+        "list<Value>"
+    );
+}
+
+#[test]
+fn dynamic_pins_are_allowed_only_on_non_abstract_python_script_nodes() {
+    let ok = parse(
+        r#"{"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[{"name":"x","type":"dynamic"}],"outputs":[{"name":"out","type":"dynamic"}]}}}"#,
+    );
+    assert!(ok.issues.is_empty(), "{:?}", ok.issues);
+    let node = &ok.nodes[0];
+    assert!(node.issues.is_empty(), "{:?}", node.issues);
+    assert_eq!(node.inputs[0].data_type, "dynamic");
+    assert_eq!(node.outputs[0].data_type, "dynamic");
+
+    let failures: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"nodes":{"use":{"language":"rust","languageVersion":"1.85","script":"lib.rs","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"dynamic"}],"outputs":[]}}}),
+            &["dynamic", "Rust"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","abstract":true,"exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"int"}],"outputs":[{"name":"out","type":"dynamic","mock":1}]}}}),
+            &["dynamic", "abstract"],
+        ),
+        (
+            json!({"nodes":{"use":{"kind":"graph","graph":"inner.excalidraw","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"dynamic"}],"outputs":[]}}}),
+            &["dynamic", "graph"],
+        ),
+        (
+            json!({"nodes":{"use":{"kind":"primitive","intrinsic":"int.add","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"dynamic"},{"name":"y","type":"int"}],"outputs":[{"name":"sum","type":"int"}]}}}),
+            &["dynamic", "primitive"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[],"outputs":[],"error":{"name":"error","type":"dynamic"}}}}),
+            &["error", "dynamic"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"list<dynamic>"}],"outputs":[]}}}),
+            &["dynamic", "top level"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"map<string, dynamic>"}],"outputs":[]}}}),
+            &["dynamic", "top level"],
+        ),
+    ];
+    for (document, needles) in failures {
+        let parsed = parse(&document.to_string());
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn dynamic_pins_reject_defaults_mocks_and_value_class() {
+    let failures: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"dynamic","default":1}],"outputs":[]}}}),
+            &["dynamic", "default"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","abstract":true,"exec":{"in":0,"out":0},"inputs":[],"outputs":[{"name":"out","type":"dynamic","mock":1}]}}}),
+            &["dynamic", "mock"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"dynamic","valueClass":"immutable"}],"outputs":[]}}}),
+            &["dynamic", "valueClass", "immutable"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"dynamic","valueClass":"copy"}],"outputs":[]}}}),
+            &["dynamic", "valueClass"],
+        ),
+    ];
+    for (document, needles) in failures {
+        let parsed = parse(&document.to_string());
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn dynamic_is_rejected_in_nominals_constraints_and_value_types() {
+    let failures: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"types":{"Bad":{"kind":"record","fields":[{"name":"x","type":"dynamic"}]}},"nodes":{}}),
+            &["types.Bad", "dynamic"],
+        ),
+        (
+            json!({"types":{"Bad":{"kind":"alias","type":"dynamic"}},"nodes":{}}),
+            &["types.Bad", "dynamic"],
+        ),
+        (
+            json!({"types":{"Bad":{"kind":"alias","type":"list<dynamic>"}},"nodes":{}}),
+            &["types.Bad", "dynamic"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"typeParams":["dynamic"],"inputs":[],"outputs":[]}}}),
+            &["typeParams", "dynamic"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"typeParams":["T"],"typeConstraints":{"T":["dynamic"]},"inputs":[],"outputs":[]}}}),
+            &["typeConstraints", "dynamic"],
+        ),
+    ];
+    for (document, needles) in failures {
+        let parsed = parse(&document.to_string());
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+
+    assert!(crate::graph_vars::parse_canonical_value_type("dynamic").is_err());
+    assert!(crate::graph_vars::parse_canonical_value_type("list<dynamic>").is_err());
+    assert!(!crate::graph_signals::is_valid_signal_output_type(
+        "dynamic"
+    ));
+    assert!(!crate::graph_signals::is_valid_signal_output_type(
+        "list<dynamic>"
+    ));
+    assert_eq!(
+        crate::scaffold::validate_pin_type("dynamic", &[], &[]).unwrap(),
+        "dynamic"
+    );
+    assert!(
+        crate::catalog::validate_pin_value_class_for_type("dynamic", "immutable", &[], &[])
+            .is_err()
+    );
+}
