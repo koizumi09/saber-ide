@@ -1,8 +1,138 @@
 use super::*;
+use saber_core::catalog::{SABER_FILE, basename, parent_directory, resolve_relative};
 use saber_core::contract_sync::{
     annotate_script_from_contract, apply_contract_edit_texts, update_catalog_from_script,
 };
 use saber_core::node_contract::NodeContractEditInput;
+use saber_core::node_edit::sync_node_from_definition;
+use saber_core::node_rename::{rename_excalidraw_node_title, rename_tests_node_key};
+
+fn rollback_writes(root: &str, written: &[(String, Option<String>)]) {
+    for (path, old) in written.iter().rev() {
+        match old {
+            Some(old) => {
+                let _ = write_text_file(root, path, old);
+            }
+            None => {
+                let _ = delete_file(root, path);
+            }
+        }
+    }
+}
+
+/// Write every file in `writes` atomically from the caller's perspective: on
+/// any failure, restore previously written files (and remove newly created
+/// ones). Optionally delete `delete_after` once all writes succeed.
+fn apply_file_writes(
+    root: &str,
+    writes: &[(String, Option<String>, String)],
+    delete_after: Option<&str>,
+) -> Result<(), String> {
+    let mut written: Vec<(String, Option<String>)> = Vec::new();
+    for (path, old, content) in writes {
+        if let Err(error) = write_text_file(root, path, content) {
+            rollback_writes(root, &written);
+            return Err(error);
+        }
+        written.push((path.clone(), old.clone()));
+    }
+    if let Some(path) = delete_after
+        && let Err(error) = delete_file(root, path)
+    {
+        rollback_writes(root, &written);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn remove_wires_for_removed_pins(graph: &mut CanvasGraph, removed_pins: &[String]) -> bool {
+    if removed_pins.is_empty() {
+        return false;
+    }
+    let before = graph.wires.len();
+    graph.wires.retain(|wire| {
+        !removed_pins.contains(&wire.source_pin_id) && !removed_pins.contains(&wire.target_pin_id)
+    });
+    graph.wires.len() != before
+}
+
+fn refresh_wire_metadata_from_pins(graph: &mut CanvasGraph) {
+    let pins: HashMap<String, (PinKind, bool, Option<String>)> = graph
+        .nodes
+        .iter()
+        .flat_map(|node| {
+            node.pins.iter().map(|pin| {
+                (
+                    pin.id.clone(),
+                    (pin.kind, pin.is_error, pin.data_type.clone()),
+                )
+            })
+        })
+        .collect();
+    for wire in &mut graph.wires {
+        if let Some((kind, is_error, data_type)) = pins.get(&wire.source_pin_id) {
+            wire.kind = *kind;
+            wire.is_error = *is_error;
+            wire.data_type = data_type.clone();
+        }
+        if let Some((kind, is_error, data_type)) = pins.get(&wire.target_pin_id) {
+            wire.kind = *kind;
+            wire.is_error = *is_error;
+            wire.data_type = data_type.clone();
+        }
+    }
+}
+
+fn checkpoint_graph_history(graph: &mut GraphState) {
+    let snapshot = graph.graph.clone();
+    graph.history.checkpoint(snapshot, None);
+    graph.dirty = graph.history.is_dirty();
+}
+
+fn sync_definition_instances(state: &mut GraphState, definition: &NodeDefinition) {
+    let indices: Vec<usize> = state
+        .graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            if node.kind == CanvasNodeKind::Builtin {
+                return None;
+            }
+            let matches = node.definition.as_ref().is_some_and(|candidate| {
+                candidate.kind != NodeKind::Builtin
+                    && candidate.name == definition.name
+                    && candidate.catalog_path == definition.catalog_path
+            });
+            matches.then_some(index)
+        })
+        .collect();
+    if indices.is_empty() {
+        for overlay in &mut state.overlays {
+            sync_definition_instances(overlay, definition);
+        }
+        return;
+    }
+    let mut changed = false;
+    let mut removed_pins: Vec<String> = Vec::new();
+    for index in indices {
+        let base = state.graph.clone();
+        let (node_changed, removed) =
+            sync_node_from_definition(&mut state.graph.nodes[index], definition, |prefix| {
+                new_entity_id(&base, prefix)
+            });
+        changed |= node_changed;
+        removed_pins.extend(removed);
+    }
+    changed |= remove_wires_for_removed_pins(&mut state.graph, &removed_pins);
+    if changed {
+        refresh_wire_metadata_from_pins(&mut state.graph);
+        checkpoint_graph_history(state);
+    }
+    for overlay in &mut state.overlays {
+        sync_definition_instances(overlay, definition);
+    }
+}
 
 impl SaberApp {
     fn sync_one_script_definition(
@@ -171,6 +301,14 @@ impl SaberApp {
         }
     }
 
+    pub(crate) fn sync_definition_instances_in_open_graphs(&mut self, definition: &NodeDefinition) {
+        for tab in &mut self.tabs {
+            if let TabBody::Graph(state) = &mut tab.body {
+                sync_definition_instances(state, definition);
+            }
+        }
+    }
+
     fn replace_open_script_tab(&mut self, path: &str, content: &str) {
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path)
             && let TabBody::Text(text) = &mut tab.body
@@ -241,12 +379,10 @@ impl SaberApp {
             ));
         }
         let final_catalog_path = if renamed
-            && (definition.fragment_path.is_some()
-                || saber_core::catalog::basename(&catalog_path) != saber_core::catalog::SABER_FILE)
+            && (definition.fragment_path.is_some() || basename(&catalog_path) != SABER_FILE)
         {
-            let directory = saber_core::catalog::parent_directory(&catalog_path);
-            let target =
-                saber_core::catalog::resolve_relative(&directory, &format!("{new_name}.saber"));
+            let directory = parent_directory(&catalog_path);
+            let target = resolve_relative(&directory, &format!("{new_name}.saber"));
             Self::ensure_rename_target_available(
                 &root,
                 &project_model.entries,
@@ -292,8 +428,7 @@ impl SaberApp {
         if let Some(references) = references.as_ref() {
             if let Some(tests_path) = references.tests_path.as_deref()
                 && let Ok(raw) = read_text_file(&root, tests_path)
-                && let Some(updated) =
-                    saber_core::node_rename::rename_tests_node_key(&raw, &old_name, &new_name)?
+                && let Some(updated) = rename_tests_node_key(&raw, &old_name, &new_name)?
                 && updated != raw
             {
                 writes.push((tests_path.to_string(), Some(raw), updated));
@@ -302,9 +437,7 @@ impl SaberApp {
             for graph_ref in &references.graph_refs {
                 if let Ok(raw) = read_text_file(&root, &graph_ref.path)
                     && let Some((updated, count)) =
-                        saber_core::node_rename::rename_excalidraw_node_title(
-                            &raw, &old_name, &new_name,
-                        )?
+                        rename_excalidraw_node_title(&raw, &old_name, &new_name)?
                     && count > 0
                     && updated != raw
                 {
@@ -313,38 +446,11 @@ impl SaberApp {
                 }
             }
         }
-        let mut written: Vec<(String, Option<String>)> = Vec::new();
-        for (path, old, content) in &writes {
-            if let Err(error) = write_text_file(&root, path, content) {
-                for (written_path, written_old) in written.iter().rev() {
-                    match written_old {
-                        Some(old) => {
-                            let _ = write_text_file(&root, written_path, old);
-                        }
-                        None => {
-                            let _ = delete_file(&root, written_path);
-                        }
-                    }
-                }
-                return Err(error);
-            }
-            written.push((path.clone(), old.clone()));
-        }
-        if final_catalog_path != catalog_path
-            && let Err(error) = delete_file(&root, &catalog_path)
-        {
-            for (written_path, written_old) in written.iter().rev() {
-                match written_old {
-                    Some(old) => {
-                        let _ = write_text_file(&root, written_path, old);
-                    }
-                    None => {
-                        let _ = delete_file(&root, written_path);
-                    }
-                }
-            }
-            return Err(error);
-        }
+        apply_file_writes(
+            &root,
+            &writes,
+            (final_catalog_path != catalog_path).then_some(catalog_path.as_str()),
+        )?;
         if let Some(path) = script_path.as_deref()
             && script_changed
         {
@@ -461,45 +567,12 @@ impl SaberApp {
         let Some(node) = graph.graph.node_mut(&node_id) else {
             return;
         };
-        let (changed, removed_pins) =
-            saber_core::node_edit::sync_node_from_definition(node, &definition, |prefix| {
-                new_entity_id(&before, prefix)
-            });
-        if !removed_pins.is_empty() {
-            graph.graph.wires.retain(|wire| {
-                !removed_pins.contains(&wire.source_pin_id)
-                    && !removed_pins.contains(&wire.target_pin_id)
-            });
-        }
+        let (mut changed, removed_pins) =
+            sync_node_from_definition(node, &definition, |prefix| new_entity_id(&before, prefix));
+        changed |= remove_wires_for_removed_pins(&mut graph.graph, &removed_pins);
         if changed {
-            let pins: HashMap<String, (PinKind, bool, Option<String>)> = graph
-                .graph
-                .nodes
-                .iter()
-                .flat_map(|node| {
-                    node.pins.iter().map(|pin| {
-                        (
-                            pin.id.clone(),
-                            (pin.kind, pin.is_error, pin.data_type.clone()),
-                        )
-                    })
-                })
-                .collect();
-            for wire in &mut graph.graph.wires {
-                if let Some((kind, is_error, data_type)) = pins.get(&wire.source_pin_id) {
-                    wire.kind = *kind;
-                    wire.is_error = *is_error;
-                    wire.data_type = data_type.clone();
-                }
-                if let Some((kind, is_error, data_type)) = pins.get(&wire.target_pin_id) {
-                    wire.kind = *kind;
-                    wire.is_error = *is_error;
-                    wire.data_type = data_type.clone();
-                }
-            }
-            let snapshot = graph.graph.clone();
-            graph.history.checkpoint(snapshot, None);
-            graph.dirty = graph.history.is_dirty();
+            refresh_wire_metadata_from_pins(&mut graph.graph);
+            checkpoint_graph_history(graph);
         }
         self.reload_all_graph_diagnostics(true);
         self.status = if changed {

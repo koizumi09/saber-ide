@@ -3,7 +3,7 @@ use saber_core::node_rename::{
     excalidraw_node_titles, rename_excalidraw_node_title, rename_script_function,
     rename_tests_node_key, script_function_reference, tests_node_keys,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 #[derive(Clone, Debug)]
 pub(crate) struct GraphRenameRef {
@@ -56,7 +56,7 @@ pub(crate) struct RenameCatalogNodeState {
     pub error: Option<String>,
 }
 
-pub(crate) fn count_graph_refs(state: &GraphState, old_name: &str) -> usize {
+fn count_graph_refs(state: &GraphState, old_name: &str) -> usize {
     let own = state
         .graph
         .nodes
@@ -597,7 +597,7 @@ impl SaberApp {
         )?;
         let mut doc: Value = serde_json::from_str(&renamed_text)
             .map_err(|error| format!("Could not parse renamed catalog: {error}"))?;
-        if let Some((old_path, new_path)) = new_script_path.as_ref() {
+        if let Some((_, new_path)) = new_script_path.as_ref() {
             let relative = Self::relative_to_catalog_dir(&catalog_path, new_path);
             if let Some(entry) = doc
                 .get_mut("nodes")
@@ -607,9 +607,8 @@ impl SaberApp {
             {
                 entry.insert("script".into(), Value::String(relative));
             }
-            let _ = old_path;
         }
-        if let Some((old_path, new_path)) = new_graph_path.as_ref() {
+        if let Some((_, new_path)) = new_graph_path.as_ref() {
             let relative = Self::relative_to_catalog_dir(&catalog_path, new_path);
             if let Some(entry) = doc
                 .get_mut("nodes")
@@ -619,7 +618,6 @@ impl SaberApp {
             {
                 entry.insert("graph".into(), Value::String(relative));
             }
-            let _ = old_path;
         }
         if !state.references.is_graph {
             let old_function = state
@@ -805,7 +803,6 @@ impl SaberApp {
             self.inspected_node = Some(updated);
         }
         self.refresh_inspector_abstract_edit_from_project();
-        let _ = json!({});
         Ok(format!(
             "Renamed '{old_name}' to '{new_name}' and updated {updated_count} reference(s)"
         ))

@@ -1137,6 +1137,7 @@ mod tests {
         assert!(errors.contains("Built-in nodes do not have editable contracts"));
         assert!(update_existing_node_contract("{}", &builtin, &input()).is_err());
     }
+
     #[test]
     fn updates_identity_fields_and_renames_catalog_key_in_order() {
         let catalog = r#"{
