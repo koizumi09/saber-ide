@@ -191,14 +191,30 @@ pub fn validate_abstract_contract(
     errors
 }
 
-fn pin_metadata(pin: &PinInput, include_mock: bool) -> Value {
+fn pin_metadata(pin: &PinInput, include_mock: bool, existing_pin: Option<&Value>) -> Value {
     let mut object = Map::new();
     object.insert("name".into(), json!(pin.name.trim()));
     object.insert("type".into(), json!(pin.data_type.trim()));
     if include_mock && let Some(mock) = &pin.mock {
         object.insert("mock".into(), mock.clone());
     }
+    if let Some(value_class) = existing_pin
+        .and_then(Value::as_object)
+        .and_then(|pin| pin.get("valueClass"))
+    {
+        object.insert("valueClass".into(), value_class.clone());
+    }
     Value::Object(object)
+}
+
+fn existing_pin<'a>(existing: &'a Map<String, Value>, side: &str, name: &str) -> Option<&'a Value> {
+    existing
+        .get(side)
+        .and_then(Value::as_array)
+        .and_then(|pins| {
+            pins.iter()
+                .find(|pin| pin.get("name").and_then(Value::as_str) == Some(name.trim()))
+        })
 }
 
 /// Apply an abstract contract to an existing `.saber` node entry, preserving
@@ -229,7 +245,7 @@ pub fn apply_contract_to_metadata(
             contract
                 .inputs
                 .iter()
-                .map(|pin| pin_metadata(pin, false))
+                .map(|pin| pin_metadata(pin, false, existing_pin(existing, "inputs", &pin.name)))
                 .collect(),
         ),
     );
@@ -239,20 +255,23 @@ pub fn apply_contract_to_metadata(
             contract
                 .outputs
                 .iter()
-                .map(|pin| pin_metadata(pin, true))
+                .map(|pin| pin_metadata(pin, true, existing_pin(existing, "outputs", &pin.name)))
                 .collect(),
         ),
     );
     if contract.error_enabled
         && (definition.kind != NodeKind::Graph || (contract.exec_in == 1 && contract.exec_out == 1))
     {
-        metadata.insert(
-            "error".into(),
-            json!({
-                "name": contract.error_name.trim(),
-                "type": contract.error_type.trim(),
-            }),
-        );
+        let mut error = Map::new();
+        error.insert("name".into(), json!(contract.error_name.trim()));
+        error.insert("type".into(), json!(contract.error_type.trim()));
+        if let Some(value_class) = existing
+            .get("error")
+            .and_then(|error| error.get("valueClass"))
+        {
+            error.insert("valueClass".into(), value_class.clone());
+        }
+        metadata.insert("error".into(), Value::Object(error));
     } else {
         metadata.remove("error");
     }
@@ -665,6 +684,9 @@ pub fn abstract_target_metadata(
             metadata.insert("script".into(), json!(target_file.trim()));
         }
         NodeKind::Builtin => return Err("Cannot convert a builtin into an abstract node.".into()),
+        NodeKind::Primitive => {
+            return Err("Cannot convert a primitive node into an abstract node.".into());
+        }
     }
     apply_contract_to_metadata(&Value::Object(metadata), &target, contract)
 }
@@ -913,8 +935,15 @@ mod tests {
                 has_default: None,
                 default: None,
                 mock: Some(json!(42)),
+                value_class: None,
             }],
             error: None,
+            intrinsic: None,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            invocation: crate::model::NodeInvocation::Stateless,
+            type_constraints: std::collections::BTreeMap::new(),
+            types: Vec::new(),
             catalog_path: Some("scripts/.saber".into()),
             fragment_path: None,
             directory: "scripts".into(),
@@ -981,8 +1010,15 @@ mod tests {
                 has_default: None,
                 default: None,
                 mock: Some(json!(7)),
+                value_class: None,
             }],
             error: None,
+            intrinsic: None,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            invocation: crate::model::NodeInvocation::Stateless,
+            type_constraints: std::collections::BTreeMap::new(),
+            types: Vec::new(),
             catalog_path: Some("graphs/.saber".into()),
             fragment_path: None,
             directory: "graphs".into(),

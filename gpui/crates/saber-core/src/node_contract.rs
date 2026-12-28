@@ -181,6 +181,7 @@ pub fn validate_node_contract_edit(
             errors
         }
         NodeKind::Script => validate_script_contract(project, definition, input),
+        NodeKind::Primitive => vec!["Primitive nodes have fixed intrinsic contracts.".into()],
         NodeKind::Builtin => vec!["Built-in nodes do not have editable contracts.".into()],
     }
 }
@@ -202,7 +203,7 @@ fn existing_entry(existing_text: &str, node_name: &str) -> Result<Map<String, Va
         .ok_or_else(|| format!("Node '{node_name}' was not found in the catalog."))
 }
 
-fn preserve_pin_defaults(pins: &[PinInput], existing_raw: Option<&Value>) -> Value {
+fn preserve_pin_metadata(pins: &[PinInput], existing_raw: Option<&Value>) -> Value {
     let existing = existing_raw.and_then(Value::as_array);
     Value::Array(
         pins.iter()
@@ -214,14 +215,30 @@ fn preserve_pin_defaults(pins: &[PinInput], existing_raw: Option<&Value>) -> Val
                     && let Some(existing_pin) = existing.iter().find(|candidate| {
                         candidate.get("name").and_then(Value::as_str) == Some(pin.name.trim())
                     })
-                    && let Some(default) = existing_pin.get("default")
                 {
-                    object.insert("default".into(), default.clone());
+                    for key in ["default", "mock", "valueClass"] {
+                        if let Some(value) = existing_pin.get(key) {
+                            object.insert(key.into(), value.clone());
+                        }
+                    }
                 }
                 Value::Object(object)
             })
             .collect(),
     )
+}
+
+fn preserve_error_metadata(raw: Value, existing: Option<&Value>) -> Value {
+    let Some(source) = existing.and_then(Value::as_object) else {
+        return raw;
+    };
+    let Some(mut object) = raw.as_object().cloned() else {
+        return raw;
+    };
+    if let Some(value_class) = source.get("valueClass") {
+        object.insert("valueClass".into(), value_class.clone());
+    }
+    Value::Object(object)
 }
 
 /// Replace an existing non-abstract node entry in catalog JSON text, preserving
@@ -233,6 +250,9 @@ pub fn update_existing_node_contract(
 ) -> Result<String, String> {
     let parsed: Value = serde_json::from_str(existing_text)
         .map_err(|error| format!("Existing .saber is not valid JSON: {error}"))?;
+    if matches!(definition.kind, NodeKind::Primitive | NodeKind::Builtin) {
+        return Err("Primitive and built-in nodes do not have editable contracts.".into());
+    }
     let existing = existing_entry(existing_text, &definition.name)?;
     let mut metadata = existing.clone();
     metadata.remove("abstract");
@@ -252,19 +272,22 @@ pub fn update_existing_node_contract(
         metadata.insert("exec".into(), json!({ "in": exec_in, "out": exec_out }));
         metadata.insert(
             "inputs".into(),
-            preserve_pin_defaults(&input.inputs, existing.get("inputs")),
+            preserve_pin_metadata(&input.inputs, existing.get("inputs")),
         );
         metadata.insert(
             "outputs".into(),
-            preserve_pin_defaults(&input.outputs, existing.get("outputs")),
+            preserve_pin_metadata(&input.outputs, existing.get("outputs")),
         );
         if input.error_enabled && exec_in == 1 && exec_out == 1 {
             metadata.insert(
                 "error".into(),
-                json!({
-                    "name": input.error_name.trim(),
-                    "type": input.error_type.trim(),
-                }),
+                preserve_error_metadata(
+                    json!({
+                        "name": input.error_name.trim(),
+                        "type": input.error_type.trim(),
+                    }),
+                    existing.get("error"),
+                ),
             );
         } else {
             metadata.remove("error");
@@ -283,19 +306,22 @@ pub fn update_existing_node_contract(
         );
         metadata.insert(
             "inputs".into(),
-            preserve_pin_defaults(&input.inputs, existing.get("inputs")),
+            preserve_pin_metadata(&input.inputs, existing.get("inputs")),
         );
         metadata.insert(
             "outputs".into(),
-            preserve_pin_defaults(&input.outputs, existing.get("outputs")),
+            preserve_pin_metadata(&input.outputs, existing.get("outputs")),
         );
         if input.error_enabled {
             metadata.insert(
                 "error".into(),
-                json!({
-                    "name": input.error_name.trim(),
-                    "type": input.error_type.trim(),
-                }),
+                preserve_error_metadata(
+                    json!({
+                        "name": input.error_name.trim(),
+                        "type": input.error_type.trim(),
+                    }),
+                    existing.get("error"),
+                ),
             );
         } else {
             metadata.remove("error");
@@ -387,6 +413,12 @@ mod tests {
             inputs: vec![PinSpec::new("x", "int")],
             outputs: vec![PinSpec::new("result", "int")],
             error: None,
+            intrinsic: None,
+            type_params: Vec::new(),
+            effects: Vec::new(),
+            invocation: crate::model::NodeInvocation::Stateless,
+            type_constraints: std::collections::BTreeMap::new(),
+            types: Vec::new(),
             catalog_path: Some(".saber".into()),
             fragment_path: None,
             directory: String::new(),

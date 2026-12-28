@@ -681,6 +681,7 @@ impl SaberApp {
         let kind_label = match definition.kind {
             NodeKind::Script => "script",
             NodeKind::Graph => "graph",
+            NodeKind::Primitive => "primitive",
             NodeKind::Builtin => "builtin",
         };
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -720,6 +721,11 @@ impl SaberApp {
                             .unwrap_or("python")
                             .to_string(),
                         NodeKind::Graph => "graph node".to_string(),
+                        NodeKind::Primitive => definition
+                            .intrinsic
+                            .as_deref()
+                            .map(|intrinsic| format!("primitive · {intrinsic}"))
+                            .unwrap_or_else(|| "primitive".to_string()),
                         NodeKind::Builtin => "built-in".to_string(),
                     },
                     if definition.directory.is_empty() {

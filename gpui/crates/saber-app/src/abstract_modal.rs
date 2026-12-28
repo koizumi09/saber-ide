@@ -2260,7 +2260,7 @@ impl SaberApp {
                     node.kind = match definition.kind {
                         NodeKind::Script => CanvasNodeKind::Script,
                         NodeKind::Graph => CanvasNodeKind::Graph,
-                        NodeKind::Builtin => CanvasNodeKind::Builtin,
+                        NodeKind::Primitive | NodeKind::Builtin => CanvasNodeKind::Builtin,
                     };
                     node.definition = Some(definition);
                 }
