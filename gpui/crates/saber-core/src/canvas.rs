@@ -3,6 +3,7 @@
 //! These types mirror the Svelte IDE's `src/lib/canvas/types.ts` and layout
 //! constants so graphs remain compatible with the Tauri app.
 
+use crate::catalog::normalize_error_pin_type;
 use crate::model::{NodeDefinition, NodeKind, Severity};
 use serde::{Deserialize, Serialize};
 
@@ -310,7 +311,9 @@ pub fn expected_pins_for_definition(definition: &NodeDefinition) -> Vec<Expected
             side: PinSide::Output,
             ordinal: definition.outputs.len(),
             label: Some(error.name.clone()),
-            data_type: Some(error.data_type.clone()),
+            data_type: Some(
+                normalize_error_pin_type(&error.data_type).unwrap_or_else(|_| "Error".to_string()),
+            ),
             is_error: true,
         });
         return expected;
@@ -656,7 +659,8 @@ mod tests {
         assert_eq!(expected[0].side, PinSide::Input);
         assert!(expected[2].is_error);
         assert_eq!(expected[3].label.as_deref(), Some("x"));
-        assert_eq!(expected[5].data_type.as_deref(), Some("string"));
+        // Legacy "string" error pins normalize to the structured Error type.
+        assert_eq!(expected[5].data_type.as_deref(), Some("Error"));
         assert!(expected[5].is_error);
 
         let mut counter = 0usize;

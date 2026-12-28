@@ -5,7 +5,7 @@
 //! local to the IDE; the Saber compiler still performs authoritative
 //! validation when a project is checked or run.
 
-use crate::model::{ExecSpec, NodeInvocation};
+use crate::model::{ExecSpec, NodeInvocation, NominalTypeDecl};
 use crate::schema::{is_reserved_type_name, type_system};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -15,6 +15,125 @@ use super::{is_effect_label, is_identifier};
 
 const TYPE_PARAM_RESERVED_HINT: &str = "cannot shadow a canonical/prelude type";
 const VALUE_CLASS_NAMES: &[&str] = &["copy", "immutable", "shared", "affine", "linear"];
+
+/// Validate one effect label: dot-separated lowercase identifier segments
+/// (e.g. `fs.read`, `time`, `random`).
+pub fn validate_effect_label(label: &str) -> Result<(), String> {
+    if is_effect_label(label) {
+        Ok(())
+    } else {
+        Err(format!(
+            "effect label '{label}' must be dot-separated lowercase identifier segments (e.g. 'fs.read')"
+        ))
+    }
+}
+
+/// Validate and normalize an effects list. Labels keep their order; duplicates
+/// are rejected to mirror `.saber` catalog parsing.
+pub fn normalize_effects(effects: &[String]) -> Result<Vec<String>, String> {
+    let mut normalized = Vec::with_capacity(effects.len());
+    let mut seen = HashSet::new();
+    for (index, label) in effects.iter().enumerate() {
+        validate_effect_label(label).map_err(|error| format!("effects[{index}]: {error}"))?;
+        if !seen.insert(label.clone()) {
+            return Err(format!("effects repeats label '{label}'"));
+        }
+        normalized.push(label.clone());
+    }
+    Ok(normalized)
+}
+
+/// Normalize effects for an exec contract; pure nodes (`exec 0/0`) must not
+/// declare any effects.
+pub fn normalize_effects_for_exec(
+    exec: ExecSpec,
+    effects: &[String],
+) -> Result<Vec<String>, String> {
+    let normalized = normalize_effects(effects)?;
+    if exec.exec_in == 0 && exec.exec_out == 0 && !normalized.is_empty() {
+        return Err("pure nodes (exec 0/0) must not declare effects".into());
+    }
+    Ok(normalized)
+}
+
+/// Parse a textual invocation value (`stateless` or `persistent`).
+pub fn parse_invocation(text: &str) -> Result<NodeInvocation, String> {
+    match text {
+        "stateless" => Ok(NodeInvocation::Stateless),
+        "persistent" => Ok(NodeInvocation::Persistent),
+        _ => Err(format!(
+            "invocation must be 'stateless' or 'persistent', got '{text}'"
+        )),
+    }
+}
+
+/// Normalize an optional invocation field; absent defaults to stateless.
+pub fn normalize_invocation(raw: Option<&str>) -> Result<NodeInvocation, String> {
+    match raw {
+        None => Ok(NodeInvocation::Stateless),
+        Some(text) => parse_invocation(text),
+    }
+}
+
+/// Validate an invocation choice against a node's kind, abstract modifier, and
+/// exec contract. Persistent invocation is script-only, cannot be abstract,
+/// and requires `exec { in: 1, out: 1 }`.
+pub fn validate_invocation_for_node(
+    invocation: NodeInvocation,
+    kind: crate::model::NodeKind,
+    is_abstract: bool,
+    exec: ExecSpec,
+) -> Result<(), String> {
+    if invocation == NodeInvocation::Stateless {
+        return Ok(());
+    }
+    if kind != crate::model::NodeKind::Script {
+        return Err("persistent invocation is supported only for script nodes".into());
+    }
+    if is_abstract {
+        return Err("persistent invocation is not allowed on abstract nodes".into());
+    }
+    if exec.exec_in != 1 || exec.exec_out != 1 {
+        return Err(format!(
+            "persistent invocation requires an exec interface of exec {{in: 1, out: 1}} (got {}/{})",
+            exec.exec_in, exec.exec_out
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a value-class vocabulary name (`copy`, `immutable`, `shared`,
+/// `affine`, `linear`).
+pub fn validate_value_class_name(class: &str) -> Result<(), String> {
+    if VALUE_CLASS_NAMES.contains(&class) {
+        Ok(())
+    } else {
+        Err(format!(
+            "valueClass must be one of copy, immutable, shared, affine, linear; got '{class}'"
+        ))
+    }
+}
+
+/// Validate that `class` is an allowed value class for `type_name` given the
+/// node's type parameters and catalog nominal declarations.
+pub fn validate_pin_value_class_for_type(
+    type_name: &str,
+    class: &str,
+    type_params: &[String],
+    types: &[NominalTypeDecl],
+) -> Result<(), String> {
+    validate_value_class_name(class)?;
+    let registry = CatalogTypeRegistry::from_declarations(types);
+    let parsed = parse_ctype(type_name.trim(), type_params, &registry)
+        .map_err(|message| format!("invalid type '{type_name}': {message}"))?;
+    validate_pin_value_class(
+        &Some(class.to_string()),
+        &parsed,
+        &registry,
+        type_params,
+        "pin",
+    )
+}
 
 pub(super) fn parse_type_params_value(
     raw: Option<&Value>,
@@ -64,54 +183,37 @@ pub(super) fn parse_effects_value(
     let Some(items) = raw.as_array() else {
         return Err(format!("{context}.effects must be an array"));
     };
-    let mut effects = Vec::with_capacity(items.len());
-    let mut seen = HashSet::new();
+    let mut labels = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let Some(text) = item.as_str() else {
             return Err(format!(
                 "{context}.effects[{index}] must be a non-empty string"
             ));
         };
-        if !is_effect_label(text) {
-            return Err(format!(
-                "{context}.effects[{index}]: effect label '{text}' must be dot-separated lowercase identifier segments (e.g. 'fs.read')"
-            ));
-        }
-        if !seen.insert(text.to_string()) {
-            return Err(format!("{context}.effects repeats label '{text}'"));
-        }
-        effects.push(text.to_string());
+        labels.push(text.to_string());
     }
-    Ok(effects)
+    normalize_effects(&labels).map_err(|error| format!("{context}.{error}"))
 }
 
 pub(super) fn parse_invocation_value(
     raw: Option<&Value>,
     context: &str,
     exec: ExecSpec,
+    kind: crate::model::NodeKind,
+    is_abstract: bool,
 ) -> Result<NodeInvocation, String> {
     let invocation = match raw {
         None => NodeInvocation::Stateless,
-        Some(Value::String(text)) => match text.as_str() {
-            "stateless" => NodeInvocation::Stateless,
-            "persistent" => NodeInvocation::Persistent,
-            _ => {
-                return Err(format!(
-                    "{context}.invocation must be 'stateless' or 'persistent', got '{text}'"
-                ));
-            }
-        },
+        Some(Value::String(text)) => normalize_invocation(Some(text.as_str()))
+            .map_err(|error| format!("{context}.{error}"))?,
         Some(_) => {
             return Err(format!(
                 "{context}.invocation must be 'stateless' or 'persistent'"
             ));
         }
     };
-    if invocation == NodeInvocation::Persistent && exec.exec_in == 0 && exec.exec_out == 0 {
-        return Err(format!(
-            "{context}.invocation: persistent invocation requires an exec interface (nonzero exec pins)"
-        ));
-    }
+    validate_invocation_for_node(invocation, kind, is_abstract, exec)
+        .map_err(|error| format!("{context}.invocation: {error}"))?;
     Ok(invocation)
 }
 
@@ -171,13 +273,8 @@ pub(super) fn parse_value_class_value(
     let Some(text) = raw.as_str() else {
         return Err(format!("{context}.valueClass must be a string"));
     };
-    if VALUE_CLASS_NAMES.contains(&text) {
-        Ok(Some(text.to_string()))
-    } else {
-        Err(format!(
-            "{context}.valueClass must be one of copy, immutable, shared, affine, linear; got '{text}'"
-        ))
-    }
+    validate_value_class_name(text).map_err(|error| format!("{context}.{error}"))?;
+    Ok(Some(text.to_string()))
 }
 
 pub(super) fn validate_pin_value_class(

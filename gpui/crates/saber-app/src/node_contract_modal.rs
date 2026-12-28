@@ -154,6 +154,7 @@ impl EditNodeContractState {
                 && (!self.is_graph() || self.graph_mode == GraphNodeMode::Control),
             error_name: self.error_name.value.clone(),
             error_type: self.error_type.value.clone(),
+            invocation: saber_core::model::NodeInvocation::Stateless,
         }
     }
 

@@ -562,7 +562,9 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
         .iter()
         .find(|n| n.name == "legacy_error")
         .unwrap();
-    assert_eq!(legacy.error.as_ref().unwrap().data_type, "string");
+    assert_eq!(legacy.error.as_ref().unwrap().data_type, "Error");
+    let serialized = serde_json::to_value(legacy).unwrap();
+    assert_eq!(serialized["error"]["type"], "Error");
 
     let failures: Vec<(Value, &[&str])> = vec![
         (
@@ -588,6 +590,22 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
         (
             json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"invocation":"persistent","inputs":[],"outputs":[]}}}),
             &["persistent", "exec interface"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":0},"invocation":"persistent","inputs":[],"outputs":[]}}}),
+            &["persistent", "exec interface", "1/0"],
+        ),
+        (
+            json!({"nodes":{"use":{"kind":"graph","graph":"flow.excalidraw","exec":{"in":1,"out":1},"invocation":"persistent","inputs":[],"outputs":[]}}}),
+            &["persistent", "only for script nodes"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","abstract":true,"exec":{"in":1,"out":1},"invocation":"persistent","inputs":[],"outputs":[]}}}),
+            &["persistent", "abstract"],
+        ),
+        (
+            json!({"nodes":{"use":{"kind":"primitive","intrinsic":"int.to_float","exec":{"in":0,"out":0},"invocation":"persistent","inputs":[{"name":"x","type":"int"}],"outputs":[{"name":"float","type":"float"}]}}}),
+            &["persistent", "only for script nodes"],
         ),
         (
             json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"bool","valueClass":"linear"}],"outputs":[]}}}),
@@ -829,6 +847,7 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
         error_enabled: true,
         error_name: "error".into(),
         error_type: "Error".into(),
+        invocation: NodeInvocation::Persistent,
     };
     assert!(validate_node_contract_edit(&project, &definition, &input).is_empty());
     let updated = update_existing_node_contract(catalog, &definition, &input).unwrap();
@@ -857,6 +876,276 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
     assert_eq!(metadata_value["error"]["valueClass"], "immutable");
     assert_eq!(metadata_value["effects"][0], "fs.read");
     assert_eq!(metadata_value["invocation"], "persistent");
+}
+
+#[test]
+fn builtin_error_pins_use_structured_error_type() {
+    for node in builtin_nodes() {
+        if let Some(error) = node.error {
+            assert_eq!(error.data_type, "Error", "builtin {}", node.name);
+        }
+    }
+}
+
+#[test]
+fn validates_primitive_protection_and_kind_conversion_helpers() {
+    let primitive_text = r#"{
+  "nodes": {
+    "add": {
+      "kind": "primitive",
+      "intrinsic": "int.add",
+      "exec": {"in": 0, "out": 0},
+      "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
+      "outputs": [{"name": "sum", "type": "int"}]
+    }
+  }
+}"#;
+    let parsed = parse(primitive_text);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let primitive = &parsed.nodes[0];
+    assert_eq!(primitive.kind, NodeKind::Primitive);
+    assert_eq!(primitive.intrinsic.as_deref(), Some("int.add"));
+    assert!(
+        crate::catalog::validate_node_kind_conversion(primitive, NodeKind::Script)
+            .unwrap_err()
+            .contains("primitive")
+    );
+    assert!(
+        crate::catalog::validate_node_kind_conversion(primitive, NodeKind::Graph)
+            .unwrap_err()
+            .contains("primitive")
+    );
+    assert!(
+        crate::catalog::validate_abstract_for_kind(NodeKind::Primitive, true)
+            .unwrap_err()
+            .contains("cannot be marked abstract")
+    );
+    assert!(crate::catalog::validate_abstract_for_kind(NodeKind::Script, true).is_ok());
+
+    let mut script = primitive.clone();
+    script.kind = NodeKind::Script;
+    script.intrinsic = None;
+    assert!(
+        crate::catalog::validate_node_kind_conversion(&script, NodeKind::Primitive)
+            .unwrap_err()
+            .contains("cannot be converted")
+    );
+    assert!(crate::catalog::validate_node_kind_conversion(&script, NodeKind::Graph).is_ok());
+    let builtin = crate::model::NodeDefinition::builtin("start", 0, 1);
+    assert!(
+        crate::catalog::validate_node_kind_conversion(&builtin, NodeKind::Script)
+            .unwrap_err()
+            .contains("built-in")
+    );
+
+    let bad_primitive = json!({"nodes":{"add":{
+        "kind":"primitive","intrinsic":"int.add","exec":{"in":0,"out":0},
+        "abstract":true,
+        "inputs":[{"name":"x","type":"int"},{"name":"y","type":"int"}],
+        "outputs":[{"name":"sum","type":"int"}]
+    }}});
+    let parsed = parse(&bad_primitive.to_string());
+    assert!(
+        issue_messages(&parsed).contains("field 'abstract' is not allowed on primitive nodes"),
+        "{:?}",
+        parsed.issues
+    );
+}
+
+#[test]
+fn shared_authoring_validation_helpers() {
+    use crate::model::{ExecSpec, NodeInvocation, NodeKind};
+    use crate::node_authoring::{
+        normalize_effects, normalize_effects_for_exec, normalize_error_pin_type,
+        normalize_invocation, parse_invocation, validate_effect_label,
+        validate_invocation_for_node, validate_pin_type, validate_pin_value_class_for_type,
+        validate_value_class_name,
+    };
+
+    // Error pin type normalization.
+    assert_eq!(normalize_error_pin_type("Error").unwrap(), "Error");
+    assert_eq!(normalize_error_pin_type(" string ").unwrap(), "Error");
+    assert!(normalize_error_pin_type("").is_err());
+    assert!(normalize_error_pin_type("int").is_err());
+
+    // Effects.
+    assert!(validate_effect_label("fs.read").is_ok());
+    assert!(validate_effect_label("time").is_ok());
+    assert!(validate_effect_label("fs..read").is_err());
+    assert!(validate_effect_label("FS.Read").is_err());
+    assert_eq!(
+        normalize_effects(&["fs.read".into(), "time".into()]).unwrap(),
+        vec!["fs.read".to_string(), "time".to_string()]
+    );
+    assert!(
+        normalize_effects(&["time".into(), "time".into()])
+            .unwrap_err()
+            .contains("repeats")
+    );
+    let pure = ExecSpec {
+        exec_in: 0,
+        exec_out: 0,
+    };
+    let effectful = ExecSpec {
+        exec_in: 1,
+        exec_out: 1,
+    };
+    assert!(
+        normalize_effects_for_exec(pure, &["time".into()])
+            .unwrap_err()
+            .contains("pure")
+    );
+    assert!(normalize_effects_for_exec(pure, &[]).unwrap().is_empty());
+    assert_eq!(
+        normalize_effects_for_exec(effectful, &["time".into()]).unwrap(),
+        vec!["time".to_string()]
+    );
+
+    // Invocation.
+    assert_eq!(
+        normalize_invocation(None).unwrap(),
+        NodeInvocation::Stateless
+    );
+    assert_eq!(
+        parse_invocation("persistent").unwrap(),
+        NodeInvocation::Persistent
+    );
+    assert!(normalize_invocation(Some("sometimes")).is_err());
+    assert!(
+        validate_invocation_for_node(
+            NodeInvocation::Persistent,
+            NodeKind::Script,
+            false,
+            effectful
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_invocation_for_node(
+            NodeInvocation::Persistent,
+            NodeKind::Graph,
+            false,
+            effectful
+        )
+        .unwrap_err()
+        .contains("only for script")
+    );
+    assert!(
+        validate_invocation_for_node(
+            NodeInvocation::Persistent,
+            NodeKind::Script,
+            true,
+            effectful
+        )
+        .unwrap_err()
+        .contains("abstract")
+    );
+    assert!(
+        validate_invocation_for_node(NodeInvocation::Persistent, NodeKind::Script, false, pure)
+            .unwrap_err()
+            .contains("exec")
+    );
+    assert!(
+        validate_invocation_for_node(NodeInvocation::Stateless, NodeKind::Graph, true, pure)
+            .is_ok()
+    );
+
+    // Value classes and type validation against catalog declarations.
+    let catalog = r#"{
+      "types": {
+        "Point": {"kind": "record", "fields": [{"name": "x", "type": "int"}]},
+        "Score": {"kind": "alias", "type": "int"},
+        "Names": {"kind": "alias", "type": "list<string>"}
+      },
+      "nodes": {
+        "use": {
+          "language": "rust", "languageVersion": "1.85", "script": "lib.rs",
+          "exec": {"in": 0, "out": 0}, "typeParams": ["T"],
+          "inputs": [{"name": "x", "type": "T"}], "outputs": []
+        }
+      }
+    }"#;
+    let parsed = parse(catalog);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let types = parsed.types;
+    assert!(validate_value_class_name("copy").is_ok());
+    assert!(validate_value_class_name("cheap").is_err());
+    assert!(validate_pin_value_class_for_type("bool", "copy", &[], &types).is_ok());
+    assert!(validate_pin_value_class_for_type("bool", "linear", &[], &types).is_err());
+    assert!(validate_pin_value_class_for_type("Error", "immutable", &[], &types).is_ok());
+    assert!(validate_pin_value_class_for_type("Result<int>", "immutable", &[], &types).is_ok());
+    assert!(validate_pin_value_class_for_type("Point", "immutable", &[], &types).is_ok());
+    assert!(validate_pin_value_class_for_type("Point", "copy", &[], &types).is_err());
+    assert!(validate_pin_value_class_for_type("Score", "copy", &[], &types).is_ok());
+    assert!(validate_pin_value_class_for_type("Names", "immutable", &[], &types).is_ok());
+    assert!(
+        validate_pin_value_class_for_type("T", "immutable", &["T".to_string()], &types).is_ok()
+    );
+    assert!(validate_pin_value_class_for_type("T", "linear", &["T".to_string()], &types).is_err());
+    assert!(validate_pin_value_class_for_type("Nope", "copy", &[], &types).is_err());
+
+    assert_eq!(
+        validate_pin_type("Score", &[], &types).unwrap(),
+        "int".to_string()
+    );
+    assert_eq!(
+        validate_pin_type("list<Point>", &[], &types).unwrap(),
+        "list<Point>".to_string()
+    );
+    assert!(validate_pin_type("Nope", &[], &types).is_err());
+    assert_eq!(
+        validate_pin_type("T", &["T".to_string()], &types).unwrap(),
+        "T".to_string()
+    );
+    let _ = (&parsed.nodes[0], NodeKind::Script);
+
+    // Stub type validation accepts prelude/nominal names under a context.
+    use crate::scaffold::{
+        rust_type_for_pin_type_in_context, validate_pin_type_for_language_in_context,
+    };
+    let params = ["T".to_string()];
+    assert!(validate_pin_type_for_language_in_context("rust", "Point", &params, &types).is_none());
+    assert!(
+        validate_pin_type_for_language_in_context("rust", "Result<Point>", &params, &types)
+            .is_none()
+    );
+    assert!(validate_pin_type_for_language_in_context("rust", "Error", &[], &types).is_none());
+    assert!(validate_pin_type_for_language_in_context("rust", "T", &params, &types).is_none());
+    assert!(
+        validate_pin_type_for_language_in_context("rust", "Unknown", &[], &types)
+            .unwrap()
+            .contains("unsupported type")
+    );
+    assert!(
+        validate_pin_type_for_language_in_context("rust", "T", &[], &types)
+            .unwrap()
+            .contains("unsupported type")
+    );
+    assert_eq!(
+        rust_type_for_pin_type_in_context("Score", &params, &types).as_deref(),
+        Some("i64")
+    );
+    assert_eq!(
+        rust_type_for_pin_type_in_context("Point", &params, &types).as_deref(),
+        Some("SaberValue")
+    );
+    assert_eq!(
+        rust_type_for_pin_type_in_context("list<Point>", &params, &types).as_deref(),
+        Some("Vec<SaberValue>")
+    );
+    assert_eq!(
+        rust_type_for_pin_type_in_context("Names", &params, &types).as_deref(),
+        Some("Vec<String>")
+    );
+    assert_eq!(
+        rust_type_for_pin_type_in_context("Result<Error>", &params, &types).as_deref(),
+        Some("SaberValue")
+    );
+    // Context-free validation also accepts nominal/type-parameter shapes.
+    assert!(crate::scaffold::validate_pin_type_for_language("rust", "Point").is_none());
+    assert!(crate::scaffold::validate_pin_type_for_language("rust", "Error").is_none());
+    assert!(crate::scaffold::validate_pin_type_for_language("rust", "Result<int>").is_none());
+    assert!(crate::scaffold::validate_pin_type_for_language("python", "Point").is_none());
 }
 
 #[test]
