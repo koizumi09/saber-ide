@@ -6749,6 +6749,53 @@ async fn catalog_editor_types_keyboard_cycle_and_metadata_shortcuts(cx: &mut Tes
     let _ = std::fs::remove_dir_all(&temp_root);
 }
 
+trait CatalogStateTestExt {
+    fn validate_pin_value_class(
+        &self,
+        index: usize,
+        outputs: bool,
+        pin_index: usize,
+    ) -> Result<(), String>;
+}
+
+impl CatalogStateTestExt for CatalogState {
+    fn validate_pin_value_class(
+        &self,
+        index: usize,
+        outputs: bool,
+        pin_index: usize,
+    ) -> Result<(), String> {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return Ok(());
+        };
+        let Some(entry) = self.node_value(&name) else {
+            return Ok(());
+        };
+        let Some(pin) = entry
+            .get(if outputs { "outputs" } else { "inputs" })
+            .and_then(serde_json::Value::as_array)
+            .and_then(|pins| pins.get(pin_index))
+        else {
+            return Ok(());
+        };
+        let Some(class) = pin.get("valueClass").and_then(serde_json::Value::as_str) else {
+            return Ok(());
+        };
+        let Some(data_type) = pin.get("type").and_then(serde_json::Value::as_str) else {
+            return Ok(());
+        };
+        let type_params = crate::catalog_editor::node_type_params(entry);
+        let parsed =
+            saber_core::catalog::parse_catalog_document(&self.path, &self.serialized_doc(), &[]);
+        saber_core::node_authoring::validate_pin_value_class_for_type(
+            data_type,
+            class,
+            &type_params,
+            &parsed.types,
+        )
+    }
+}
+
 fn sample_intrinsic_catalog() -> saber_core::intrinsics::IntrinsicCatalog {
     saber_core::intrinsics::IntrinsicCatalog::from_json_str(
         r#"{
@@ -6832,12 +6879,12 @@ fn intrinsic_picker_state_filters_navigates_and_formats_entries() {
     state.query = TextField::new("INT.ADD");
     let entry = state.selected_entry(&catalog).unwrap();
     assert_eq!(entry.id, "int.add");
-    let hint = crate::intrinsic_picker::intrinsic_hint(entry);
+    let hint = entry.hint();
     assert!(hint.contains("(x: int, y: int) → (sum: int)"));
     assert!(hint.contains("partial"));
 
     state.query = TextField::new("less");
-    let hint = crate::intrinsic_picker::intrinsic_hint(state.selected_entry(&catalog).unwrap());
+    let hint = state.selected_entry(&catalog).unwrap().hint();
     assert!(hint.contains("typeParams: T"));
     assert!(hint.contains("constraints: T: int | float | string | bytes"));
 
@@ -6986,107 +7033,6 @@ async fn intrinsic_picker_inserts_selected_primitive_into_catalog(cx: &mut TestA
 }
 
 #[test]
-fn inspector_metadata_helpers_format_contract_and_types() {
-    let mut definition = NodeDefinition::builtin("work", 1, 1);
-    definition.kind = NodeKind::Script;
-    definition.invocation = NodeInvocation::Persistent;
-    definition.effects = vec!["fs.read".into(), "time".into()];
-    definition.type_params = vec!["T".into(), "U".into()];
-    definition
-        .type_constraints
-        .insert("T".into(), vec!["int".into(), "float".into()]);
-    definition.types = vec![
-        saber_core::model::NominalTypeDecl {
-            name: "Point".into(),
-            kind: TypeDeclKind::Record,
-            type_params: Vec::new(),
-            fields: Vec::new(),
-            variants: Vec::new(),
-            alias_type: None,
-        },
-        saber_core::model::NominalTypeDecl {
-            name: "Color".into(),
-            kind: TypeDeclKind::Enum,
-            type_params: Vec::new(),
-            fields: Vec::new(),
-            variants: Vec::new(),
-            alias_type: None,
-        },
-    ];
-    let mut input = saber_core::model::PinSpec::new("x", "int");
-    input.value_class = Some("shared".into());
-    definition.inputs = vec![input];
-    let mut output = saber_core::model::PinSpec::new("out", "T");
-    output.value_class = Some("copy".into());
-    definition.outputs = vec![output];
-    let mut error = saber_core::model::PinSpec::new("error", "Error");
-    error.value_class = Some("immutable".into());
-    definition.error = Some(error);
-
-    assert_eq!(
-        crate::inspector_ui::format_invocation_label(definition.invocation),
-        "persistent session"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_invocation_label(NodeInvocation::Stateless),
-        "stateless"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_effects_line(&definition.effects),
-        "fs.read, time"
-    );
-    assert_eq!(crate::inspector_ui::format_effects_line(&[]), "none");
-    assert_eq!(
-        crate::inspector_ui::format_type_params_line(&definition.type_params),
-        "T, U"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_type_constraints_line(&definition.type_constraints),
-        "T: int | float"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_type_names_line(&definition.types),
-        "Point, Color"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_pin_spec_line(&definition.inputs[0]),
-        "x: int · class: shared"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_pin_spec_line(&saber_core::model::PinSpec::new(
-            "plain", "bool"
-        )),
-        "plain: bool"
-    );
-    assert_eq!(
-        crate::inspector_ui::format_pin_spec_line(definition.error.as_ref().unwrap()),
-        "error: Error · class: immutable"
-    );
-
-    let mut primitive = NodeDefinition::builtin("add", 0, 0);
-    primitive.kind = NodeKind::Primitive;
-    primitive.intrinsic = Some("int.add".into());
-    primitive.inputs = vec![
-        saber_core::model::PinSpec::new("x", "int"),
-        saber_core::model::PinSpec::new("y", "int"),
-    ];
-    primitive.outputs = vec![saber_core::model::PinSpec::new("sum", "int")];
-    assert_eq!(
-        crate::inspector_ui::format_primitive_contract_summary(&primitive),
-        "primitive · int.add · exec 0/0 · (x: int, y: int) → (sum: int)"
-    );
-    primitive.type_params = vec!["T".into()];
-    primitive
-        .type_constraints
-        .insert("T".into(), vec!["int".into()]);
-    primitive.effects = vec!["time".into()];
-    let summary = crate::inspector_ui::format_primitive_contract_summary(&primitive);
-    assert!(summary.contains("typeParams: T"));
-    assert!(summary.contains("constraints: T: int"));
-    assert!(summary.contains("effects: time"));
-}
-
-#[test]
 fn node_tests_eligibility_and_structured_report_output() {
     let mut script = NodeDefinition::builtin("node", 0, 0);
     script.kind = NodeKind::Script;
@@ -7159,19 +7105,4 @@ fn node_tests_eligibility_and_structured_report_output() {
             "missing `{expected}` in {lines:#?}"
         );
     }
-    assert_eq!(
-        format_test_error_lines(
-            Some("compile"),
-            Some("generic-constraint"),
-            Some("TypeError"),
-            None,
-            None,
-            None,
-            Some("stack line")
-        ),
-        vec![
-            "error: compile · generic-constraint · TypeError".to_string(),
-            "stack: stack line".to_string()
-        ]
-    );
 }

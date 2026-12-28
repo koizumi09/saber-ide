@@ -3,105 +3,12 @@ use crate::hint_mode::HintEntryKind;
 use saber_core::diagnostics::{
     format_diagnostic_code, format_diagnostic_detail_lines, format_diagnostic_inline_detail,
 };
-use saber_core::model::{NodeInvocation, NominalTypeDecl, PinSpec};
-
-/// Display label for a node invocation contract; persistent nodes show a
-/// session indicator.
-pub(crate) fn format_invocation_label(invocation: NodeInvocation) -> &'static str {
-    match invocation {
-        NodeInvocation::Stateless => "stateless",
-        NodeInvocation::Persistent => "persistent session",
-    }
-}
-
-pub(crate) fn format_effects_line(effects: &[String]) -> String {
-    if effects.is_empty() {
-        "none".into()
-    } else {
-        effects.join(", ")
-    }
-}
-
-pub(crate) fn format_type_params_line(params: &[String]) -> String {
-    params.join(", ")
-}
-
-pub(crate) fn format_type_constraints_line(constraints: &BTreeMap<String, Vec<String>>) -> String {
-    constraints
-        .iter()
-        .map(|(param, values)| format!("{param}: {}", values.join(" | ")))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-pub(crate) fn format_type_names_line(types: &[NominalTypeDecl]) -> String {
-    types
-        .iter()
-        .map(|decl| decl.name.clone())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-pub(crate) fn format_pin_spec_text(pins: &[PinSpec]) -> String {
-    if pins.is_empty() {
-        "—".into()
-    } else {
-        pins.iter()
-            .map(|pin| format!("{}: {}", pin.name, pin.data_type))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-}
-
-pub(crate) fn format_pin_spec_line(pin: &PinSpec) -> String {
-    match pin
-        .value_class
-        .as_deref()
-        .map(str::trim)
-        .filter(|class| !class.is_empty())
-    {
-        Some(class) => format!("{}: {} · class: {class}", pin.name, pin.data_type),
-        None => format!("{}: {}", pin.name, pin.data_type),
-    }
-}
-
-/// Readable contract summary for a primitive catalog node.
-pub(crate) fn format_primitive_contract_summary(definition: &NodeDefinition) -> String {
-    let intrinsic = definition
-        .intrinsic
-        .as_deref()
-        .map(str::trim)
-        .filter(|intrinsic| !intrinsic.is_empty())
-        .unwrap_or("(no intrinsic)");
-    let mut parts = vec![
-        format!("primitive · {intrinsic}"),
-        format!(
-            "exec {}/{}",
-            definition.exec.exec_in, definition.exec.exec_out
-        ),
-        format!(
-            "({}) → ({})",
-            format_pin_spec_text(&definition.inputs),
-            format_pin_spec_text(&definition.outputs)
-        ),
-    ];
-    if !definition.type_params.is_empty() {
-        parts.push(format!(
-            "typeParams: {}",
-            format_type_params_line(&definition.type_params)
-        ));
-    }
-    if !definition.type_constraints.is_empty() {
-        parts.push(format!(
-            "constraints: {}",
-            format_type_constraints_line(&definition.type_constraints)
-        ));
-    }
-    if !definition.effects.is_empty() {
-        parts.push(format!("effects: {}", definition.effects.join(", ")));
-    }
-    parts.join(" · ")
-}
+use saber_core::format::{
+    format_effects_line, format_invocation_label, format_pin_spec_line, format_pin_spec_text,
+    format_primitive_contract_summary, format_type_constraints_line, format_type_names_line,
+    format_type_params_line,
+};
+use saber_core::model::{NodeInvocation, PinSpec};
 
 fn inspector_meta_row(label: &'static str, value: String) -> AnyElement {
     div()
@@ -2348,15 +2255,7 @@ impl SaberApp {
                                                         .into_any_element(),
                                                 );
                                             }
-                                            for detail in format_test_error_lines(
-                                                suite.category.as_deref(),
-                                                suite.code.as_deref(),
-                                                suite.error_type.as_deref(),
-                                                suite.blame.as_ref(),
-                                                suite.details.as_ref(),
-                                                suite.trace.as_deref(),
-                                                suite.stack.as_deref(),
-                                            ) {
+                                            for detail in suite.error_detail_lines(200) {
                                                 rows.push(
                                                     div()
                                                         .text_size(px(9.5))
@@ -2398,15 +2297,7 @@ impl SaberApp {
                                                             .into_any_element(),
                                                     );
                                                 }
-                                                for detail in format_test_error_lines(
-                                                    test_case.category.as_deref(),
-                                                    test_case.code.as_deref(),
-                                                    test_case.error_type.as_deref(),
-                                                    test_case.blame.as_ref(),
-                                                    test_case.details.as_ref(),
-                                                    test_case.trace.as_deref(),
-                                                    test_case.stack.as_deref(),
-                                                ) {
+                                                for detail in test_case.error_detail_lines(200) {
                                                     rows.push(
                                                         div()
                                                             .text_size(px(9.0))

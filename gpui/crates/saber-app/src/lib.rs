@@ -122,9 +122,7 @@ use saber_core::node_edit::{
     update_literal_value,
 };
 use saber_core::order::default_node_order;
-use saber_core::report::{
-    format_blame, format_details_summary, parse_test_report, truncate_summary,
-};
+use saber_core::report::{format_test_case_io, parse_test_report};
 use saber_core::scaffold::{
     CreateBaseNodeInput, PinInput, PreparedNodeScaffold, catalog_path_for_directory,
     default_language_version, default_script_file_name, prepare_base_node,
@@ -1128,91 +1126,6 @@ fn summarize_test_case(case: &TestCase) -> String {
     format!("{} · {}", case.name, parts.join(" · "))
 }
 
-fn brief_json(value: Option<&serde_json::Value>, max_chars: usize) -> String {
-    match value {
-        None => "—".into(),
-        Some(value) => {
-            let text = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
-            truncate_summary(&text, max_chars)
-        }
-    }
-}
-
-/// Structured error detail lines shared by the Node Tests output modal and the
-/// inspector's inline test results.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn format_test_error_lines(
-    category: Option<&str>,
-    code: Option<&str>,
-    error_type: Option<&str>,
-    blame: Option<&saber_core::canvas::CanvasBlame>,
-    details: Option<&serde_json::Value>,
-    trace: Option<&str>,
-    stack: Option<&str>,
-) -> Vec<String> {
-    let clean = |value: Option<&str>| {
-        value
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    };
-    let mut lines = Vec::new();
-    let category = clean(category);
-    let code = clean(code);
-    let error_type = clean(error_type);
-    let mut label = String::new();
-    if let Some(category) = category.as_deref() {
-        label.push_str(category);
-    }
-    if let Some(code) = code.as_deref() {
-        if !label.is_empty() {
-            label.push_str(" · ");
-        }
-        label.push_str(code);
-    }
-    if let Some(error_type) = error_type
-        .as_deref()
-        .filter(|value| code.as_deref() != Some(*value))
-    {
-        if !label.is_empty() {
-            label.push_str(" · ");
-        }
-        label.push_str(error_type);
-    }
-    if !label.is_empty() {
-        lines.push(format!("error: {label}"));
-    }
-    if let Some(blame) = blame.and_then(format_blame) {
-        lines.push(format!("blame: {blame}"));
-    }
-    if let Some(details) = details.and_then(|details| format_details_summary(details, 200)) {
-        lines.push(format!("details: {details}"));
-    }
-    if let Some(trace) = clean(trace) {
-        lines.push(format!(
-            "trace: {}",
-            truncate_summary(&trace.replace('\n', " ⏎ "), 240)
-        ));
-    } else if let Some(stack) = clean(stack) {
-        lines.push(format!(
-            "stack: {}",
-            truncate_summary(&stack.replace('\n', " ⏎ "), 240)
-        ));
-    }
-    lines
-}
-
-pub(crate) fn format_test_case_io(case: &saber_core::report::NodeTestCaseResult) -> Option<String> {
-    if case.passed() || (case.expected.is_none() && case.actual.is_none()) {
-        return None;
-    }
-    Some(format!(
-        "expected: {} · actual: {}",
-        brief_json(case.expected.as_ref(), 110),
-        brief_json(case.actual.as_ref(), 110)
-    ))
-}
-
 fn format_node_tests_result(result: Result<TestRunResult, String>) -> (bool, Vec<String>) {
     match result {
         Err(error) => (false, vec![format!("Node tests error: {error}")]),
@@ -1239,15 +1152,7 @@ fn format_node_tests_result(result: Result<TestRunResult, String>) -> (bool, Vec
                     {
                         lines.push(format!("  {message}"));
                     }
-                    for detail in format_test_error_lines(
-                        suite.category.as_deref(),
-                        suite.code.as_deref(),
-                        suite.error_type.as_deref(),
-                        suite.blame.as_ref(),
-                        suite.details.as_ref(),
-                        suite.trace.as_deref(),
-                        suite.stack.as_deref(),
-                    ) {
+                    for detail in suite.error_detail_lines(200) {
                         lines.push(format!("  {detail}"));
                     }
                     for case in &suite.cases {
@@ -1265,15 +1170,7 @@ fn format_node_tests_result(result: Result<TestRunResult, String>) -> (bool, Vec
                         if let Some(io) = format_test_case_io(case) {
                             lines.push(format!("    {io}"));
                         }
-                        for detail in format_test_error_lines(
-                            case.category.as_deref(),
-                            case.code.as_deref(),
-                            case.error_type.as_deref(),
-                            case.blame.as_ref(),
-                            case.details.as_ref(),
-                            case.trace.as_deref(),
-                            case.stack.as_deref(),
-                        ) {
+                        for detail in case.error_detail_lines(200) {
                             lines.push(format!("    {detail}"));
                         }
                         if case.setup_error {

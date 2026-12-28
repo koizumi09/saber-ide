@@ -455,10 +455,12 @@ impl CatalogState {
                         .unwrap_or(0)
                         .to_string(),
                     CatalogNodeField::Invocation => {
-                        node_invocation_label_from_map(entry).to_string()
+                        node_invocation_label_raw(entry.get("invocation")).to_string()
                     }
-                    CatalogNodeField::Effects => node_effects_from_map(entry).join(", "),
-                    CatalogNodeField::TypeParams => node_type_params_from_map(entry).join(", "),
+                    CatalogNodeField::Effects => string_array(entry.get("effects")).join(", "),
+                    CatalogNodeField::TypeParams => {
+                        string_array(entry.get("typeParams")).join(", ")
+                    }
                     CatalogNodeField::File(pin_index) => entry
                         .get("files")
                         .and_then(Value::as_array)
@@ -590,7 +592,7 @@ impl CatalogState {
                                 };
                                 exec_obj.insert(key.into(), json!(parsed));
                             }
-                            if node_exec_from_map(entry) == (0, 0) {
+                            if exec_from_raw(entry.get("exec")) == (0, 0) {
                                 // Pure nodes have no effects; clear stale metadata.
                                 entry.remove("effects");
                             }
@@ -600,11 +602,11 @@ impl CatalogState {
                     | CatalogNodeField::InputValueClass(_)
                     | CatalogNodeField::OutputValueClass(_) => {}
                     CatalogNodeField::Effects => {
-                        let exec = node_exec_from_map(entry);
+                        let exec = exec_from_raw(entry.get("exec"));
                         if exec.0 == 0 && exec.1 == 0 {
                             return;
                         }
-                        let labels = crate::catalog_types::split_list(&value);
+                        let labels = split_list(&value);
                         let exec_spec = ExecSpec {
                             exec_in: exec.0 as usize,
                             exec_out: exec.1 as usize,
@@ -622,7 +624,7 @@ impl CatalogState {
                         }
                     }
                     CatalogNodeField::TypeParams => {
-                        let params = crate::catalog_types::split_list(&value);
+                        let params = split_list(&value);
                         if params.is_empty() {
                             entry.remove("typeParams");
                         } else {
@@ -1006,18 +1008,11 @@ impl CatalogState {
         else {
             return;
         };
-        let options = crate::node_contract_modal::VALUE_CLASS_OPTIONS;
-        let current = pin.get("valueClass").and_then(Value::as_str);
-        let position = options
-            .iter()
-            .position(|option| *option == current)
-            .unwrap_or(0);
-        let next = if backwards {
-            (position + options.len() - 1) % options.len()
-        } else {
-            (position + 1) % options.len()
-        };
-        match options[next] {
+        let class = saber_core::node_authoring::cycle_value_class(
+            pin.get("valueClass").and_then(Value::as_str),
+            backwards,
+        );
+        match class {
             Some(class) => {
                 pin.insert("valueClass".into(), Value::String(class.into()));
             }
@@ -1026,42 +1021,6 @@ impl CatalogState {
             }
         }
         normalize_node_error_type(entry);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn validate_pin_value_class(
-        &self,
-        index: usize,
-        outputs: bool,
-        pin_index: usize,
-    ) -> Result<(), String> {
-        let Some(name) = self.node_names().get(index).cloned() else {
-            return Ok(());
-        };
-        let Some(entry) = self.node_value(&name) else {
-            return Ok(());
-        };
-        let Some(pin) = entry
-            .get(if outputs { "outputs" } else { "inputs" })
-            .and_then(Value::as_array)
-            .and_then(|pins| pins.get(pin_index))
-        else {
-            return Ok(());
-        };
-        let Some(class) = pin.get("valueClass").and_then(Value::as_str) else {
-            return Ok(());
-        };
-        let Some(data_type) = pin.get("type").and_then(Value::as_str) else {
-            return Ok(());
-        };
-        let type_params = node_type_params(entry);
-        let parsed = parse_catalog_document(&self.path, &self.serialized_doc(), &[]);
-        saber_core::node_authoring::validate_pin_value_class_for_type(
-            data_type,
-            class,
-            &type_params,
-            &parsed.types,
-        )
     }
 
     pub(crate) fn add_pin(&mut self, index: usize, outputs: bool) {
@@ -1488,7 +1447,7 @@ impl CatalogState {
     }
 }
 
-pub(crate) fn node_kind_name(entry: &Value) -> &str {
+pub(crate) fn node_kind(entry: &Value) -> &str {
     entry
         .get("kind")
         .and_then(Value::as_str)
@@ -1496,11 +1455,11 @@ pub(crate) fn node_kind_name(entry: &Value) -> &str {
 }
 
 pub(crate) fn node_is_primitive(entry: &Value) -> bool {
-    node_kind_name(entry) == "primitive"
+    node_kind(entry) == "primitive"
 }
 
 pub(crate) fn node_is_builtin(entry: &Value) -> bool {
-    node_kind_name(entry) == "builtin"
+    node_kind(entry) == "builtin"
 }
 
 pub(crate) fn node_is_fixed_contract(entry: &Value) -> bool {
@@ -1508,7 +1467,7 @@ pub(crate) fn node_is_fixed_contract(entry: &Value) -> bool {
 }
 
 fn node_kind_from_entry(entry: &Value) -> NodeKind {
-    match node_kind_name(entry) {
+    match node_kind(entry) {
         "graph" => NodeKind::Graph,
         "primitive" => NodeKind::Primitive,
         "builtin" => NodeKind::Builtin,
@@ -1544,10 +1503,6 @@ fn node_invocation_label_raw(raw: Option<&Value>) -> &'static str {
     }
 }
 
-fn node_invocation_label_from_map(entry: &Map<String, Value>) -> &'static str {
-    node_invocation_label_raw(entry.get("invocation"))
-}
-
 fn string_array(raw: Option<&Value>) -> Vec<String> {
     raw.and_then(Value::as_array)
         .map(|items| {
@@ -1564,15 +1519,7 @@ pub(crate) fn node_effects(entry: &Value) -> Vec<String> {
     string_array(entry.get("effects"))
 }
 
-fn node_effects_from_map(entry: &Map<String, Value>) -> Vec<String> {
-    string_array(entry.get("effects"))
-}
-
 pub(crate) fn node_type_params(entry: &Value) -> Vec<String> {
-    string_array(entry.get("typeParams"))
-}
-
-fn node_type_params_from_map(entry: &Map<String, Value>) -> Vec<String> {
     string_array(entry.get("typeParams"))
 }
 
@@ -1580,8 +1527,17 @@ pub(crate) fn node_is_pure(entry: &Value) -> bool {
     node_exec(entry) == (0, 0)
 }
 
-fn node_exec_from_map(entry: &Map<String, Value>) -> (u64, u64) {
-    let exec = entry.get("exec");
+/// Split a comma/whitespace-separated metadata list (effects, type params,
+/// value classes) into trimmed non-empty items.
+pub(crate) fn split_list(text: &str) -> Vec<String> {
+    text.split(|ch: char| ch == ',' || ch.is_whitespace())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn exec_from_raw(exec: Option<&Value>) -> (u64, u64) {
     (
         exec.and_then(|exec| exec.get("in"))
             .and_then(Value::as_u64)
@@ -1680,13 +1636,6 @@ pub(crate) fn parse_catalog_visual_document(text: &str) -> Result<Value, String>
 
 // ---- Node value accessors used by the catalog UI ----
 
-pub(crate) fn node_kind(entry: &Value) -> &str {
-    entry
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("script")
-}
-
 pub(crate) fn node_is_graph(entry: &Value) -> bool {
     node_kind(entry) == "graph"
 }
@@ -1706,15 +1655,7 @@ pub(crate) fn node_is_abstract(entry: &Value) -> bool {
 }
 
 pub(crate) fn node_exec(entry: &Value) -> (u64, u64) {
-    let exec = entry.get("exec");
-    (
-        exec.and_then(|exec| exec.get("in"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        exec.and_then(|exec| exec.get("out"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    )
+    exec_from_raw(entry.get("exec"))
 }
 
 pub(crate) fn node_pins(entry: &Value, outputs: bool) -> &[Value] {
@@ -1754,6 +1695,20 @@ pub(crate) fn pin_type(pin: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("Value")
         .to_string()
+}
+
+/// Comma-separated `name: type` summary for a raw catalog node's input or
+/// output pins, or an em dash when the list is empty.
+pub(crate) fn node_pins_text(entry: &Value, outputs: bool) -> String {
+    let pins = node_pins(entry, outputs);
+    if pins.is_empty() {
+        "—".into()
+    } else {
+        pins.iter()
+            .map(|pin| format!("{}: {}", pin_name(pin), pin_type(pin)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 // ---- SaberApp integration ----

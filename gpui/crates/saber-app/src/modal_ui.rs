@@ -1,5 +1,5 @@
 use super::*;
-use crate::intrinsic_picker::{INTRINSIC_PICKER_WINDOW, intrinsic_hint};
+use crate::intrinsic_picker::INTRINSIC_PICKER_WINDOW;
 
 impl SaberApp {
     fn render_insert_search_popover(
@@ -5021,7 +5021,7 @@ impl SaberApp {
                             );
                         }
                         let active = index == selected;
-                        let hint = intrinsic_hint(entry);
+                        let hint = entry.hint();
                         let partial = entry.partial;
                         rows.push(
                             div()

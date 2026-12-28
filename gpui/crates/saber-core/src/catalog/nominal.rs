@@ -103,17 +103,49 @@ struct TypeParser<'a> {
     chars: Vec<char>,
     pos: usize,
     params: &'a [String],
-    registry: &'a CatalogTypeRegistry,
+    registry: Option<&'a CatalogTypeRegistry>,
 }
 
 impl<'a> TypeParser<'a> {
-    fn new(text: &str, params: &'a [String], registry: &'a CatalogTypeRegistry) -> Self {
+    fn new(text: &str, params: &'a [String], registry: Option<&'a CatalogTypeRegistry>) -> Self {
         Self {
             chars: text.chars().collect(),
             pos: 0,
             params,
             registry,
         }
+    }
+
+    fn parse_arguments(&mut self, depth: usize) -> Result<Vec<CType>, String> {
+        if self.peek_char() != Some('<') {
+            return Ok(Vec::new());
+        }
+        self.expect('<')?;
+        let mut args = Vec::new();
+        if self.peek_char() == Some('>') {
+            self.expect('>')?;
+            return Ok(args);
+        }
+        loop {
+            let arg = self.parse_type_inner(depth + 1)?;
+            if arg.contains_resource() {
+                return Err(
+                    "resource types cannot be nested in list, map, or generic arguments".into(),
+                );
+            }
+            args.push(arg);
+            match self.peek_char() {
+                Some(',') => self.expect(',')?,
+                Some('>') => {
+                    self.expect('>')?;
+                    break;
+                }
+                _ => {
+                    return Err(format!("expected ',' or '>' at position {}", self.pos + 1));
+                }
+            }
+        }
+        Ok(args)
     }
 
     fn skip_ws(&mut self) {
@@ -222,6 +254,9 @@ impl<'a> TypeParser<'a> {
             };
         }
         if schema.is_resource(&name) {
+            if self.peek_char() == Some('<') {
+                return Err(format!("resource type '{name}' takes no type arguments"));
+            }
             return Ok(CType::Resource(name));
         }
         if name == "list" {
@@ -275,21 +310,37 @@ impl<'a> TypeParser<'a> {
                 args: Vec::new(),
             });
         }
-        if let Some(arity) = self.registry.arity(&name) {
-            return self.parse_nominal(&name, arity, depth);
+        if let Some(registry) = self.registry {
+            if let Some(arity) = registry.arity(&name) {
+                return self.parse_nominal(&name, arity, depth);
+            }
+            return Err(format!(
+                "unsupported type '{}'; supported types are {}",
+                name,
+                schema.supported_type_names(self.params, &registry.names())
+            ));
+        }
+        let args = self.parse_arguments(depth)?;
+        // Without catalog type declarations, accept PascalCase nominal names as
+        // opaque/late-bound names; lowercase unknown names are rejected.
+        if name
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_uppercase())
+        {
+            return Ok(CType::Nominal { name, args });
         }
         Err(format!(
-            "unsupported type '{}'; supported types are {}",
-            name,
-            schema.supported_type_names(self.params, &self.registry.names())
+            "unsupported type '{}'; supported types are bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, queue, callable, job, and nominal/type-parameter identifiers",
+            name
         ))
     }
 }
 
-pub(crate) fn parse_ctype(
+fn parse_ctype_with_registry(
     text: &str,
     params: &[String],
-    registry: &CatalogTypeRegistry,
+    registry: Option<&CatalogTypeRegistry>,
 ) -> Result<CType, String> {
     let mut parser = TypeParser::new(text, params, registry);
     let parsed = parser.parse_type_inner(0)?;
@@ -301,6 +352,20 @@ pub(crate) fn parse_ctype(
         ));
     }
     Ok(parsed)
+}
+
+pub(crate) fn parse_ctype(
+    text: &str,
+    params: &[String],
+    registry: &CatalogTypeRegistry,
+) -> Result<CType, String> {
+    parse_ctype_with_registry(text, params, Some(registry))
+}
+
+/// Context-free parse used for stubs/legacy validation: catalog nominal
+/// declarations are unavailable, so PascalCase names are opaque.
+pub(crate) fn parse_ctype_opaque(text: &str, params: &[String]) -> Result<CType, String> {
+    parse_ctype_with_registry(text, params, None)
 }
 
 #[derive(Clone, Debug, Default)]

@@ -7,15 +7,6 @@ use saber_core::node_contract::{
     validate_node_contract_edit,
 };
 
-pub(crate) const VALUE_CLASS_OPTIONS: &[Option<&str>] = &[
-    None,
-    Some("copy"),
-    Some("immutable"),
-    Some("shared"),
-    Some("affine"),
-    Some("linear"),
-];
-
 #[derive(Clone, Debug)]
 pub(crate) struct ContractPinField {
     pub(crate) name: TextField,
@@ -29,17 +20,9 @@ impl ContractPinField {
     }
 
     pub(crate) fn cycle_value_class(&mut self, backwards: bool) {
-        let current = self.value_class.as_deref();
-        let index = VALUE_CLASS_OPTIONS
-            .iter()
-            .position(|option| *option == current)
-            .unwrap_or(0);
-        let next = if backwards {
-            (index + VALUE_CLASS_OPTIONS.len() - 1) % VALUE_CLASS_OPTIONS.len()
-        } else {
-            (index + 1) % VALUE_CLASS_OPTIONS.len()
-        };
-        self.value_class = VALUE_CLASS_OPTIONS[next].map(str::to_string);
+        self.value_class =
+            saber_core::node_authoring::cycle_value_class(self.value_class.as_deref(), backwards)
+                .map(str::to_string);
     }
 }
 
@@ -78,14 +61,6 @@ pub(crate) struct EditNodeContractState {
     pub(crate) type_params: TextField,
     pub(crate) focus: EditContractFocus,
     pub(crate) error: Option<String>,
-}
-
-fn split_contract_list(text: &str) -> Vec<String> {
-    text.split(|ch: char| ch == ',' || ch.is_whitespace())
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 impl EditNodeContractState {
@@ -228,9 +203,9 @@ impl EditNodeContractState {
             effects: if self.is_pure() {
                 Vec::new()
             } else {
-                split_contract_list(&self.effects.value)
+                crate::catalog_editor::split_list(&self.effects.value)
             },
-            type_params: split_contract_list(&self.type_params.value),
+            type_params: crate::catalog_editor::split_list(&self.type_params.value),
         }
     }
 

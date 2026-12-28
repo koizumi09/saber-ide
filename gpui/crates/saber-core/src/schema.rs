@@ -117,18 +117,6 @@ impl TypeSystemSchema {
         self.value_classes.get(name).map(String::as_str)
     }
 
-    pub fn primitives(&self) -> &[String] {
-        &self.primitive_names
-    }
-
-    pub fn resources(&self) -> &[String] {
-        &self.resource_names
-    }
-
-    pub fn containers(&self) -> &[String] {
-        &self.container_names
-    }
-
     pub fn supported_type_names(&self, params: &[String], nominals: &[String]) -> String {
         let mut names: Vec<String> = self.primitive_names.clone();
         names.push("list<T>".into());
@@ -190,12 +178,7 @@ pub struct IntrinsicSpec {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct IntrinsicsDoc {
-    #[allow(dead_code)]
-    schema_version: u32,
-    #[allow(dead_code)]
-    semantics_version: u32,
     intrinsics: Vec<IntrinsicSpec>,
 }
 
@@ -221,14 +204,6 @@ impl IntrinsicsSchema {
 
     pub fn get(&self, intrinsic: &str) -> Option<&IntrinsicSpec> {
         self.by_id.get(intrinsic).map(|index| &self.entries[*index])
-    }
-
-    pub fn contains(&self, intrinsic: &str) -> bool {
-        self.by_id.contains_key(intrinsic)
-    }
-
-    pub fn all(&self) -> &[IntrinsicSpec] {
-        &self.entries
     }
 }
 

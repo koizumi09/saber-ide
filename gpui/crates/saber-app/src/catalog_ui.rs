@@ -57,18 +57,10 @@ fn muted_hint(text: impl Into<gpui::SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-fn is_pascal_identifier(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_uppercase() && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-}
-
 fn type_name_hint(name: &str, names: &[String]) -> Option<&'static str> {
     if name.trim().is_empty() {
         Some("Type name is required.")
-    } else if !is_pascal_identifier(name) {
+    } else if !saber_core::catalog::is_pascal_type_identifier(name) {
         Some("Type name must be a PascalCase identifier (e.g. Point).")
     } else if saber_core::schema::is_reserved_type_name(name) {
         Some("Prelude/canonical types cannot be redefined.")
@@ -1155,28 +1147,8 @@ impl SaberApp {
             });
         let mut body = div().flex().flex_col().gap_2();
         if collapsed {
-            let inputs = catalog_editor::node_pins(entry, false)
-                .iter()
-                .map(|pin| {
-                    format!(
-                        "{}: {}",
-                        catalog_editor::pin_name(pin),
-                        catalog_editor::pin_type(pin)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let outputs = catalog_editor::node_pins(entry, true)
-                .iter()
-                .map(|pin| {
-                    format!(
-                        "{}: {}",
-                        catalog_editor::pin_name(pin),
-                        catalog_editor::pin_type(pin)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let inputs = catalog_editor::node_pins_text(entry, false);
+            let outputs = catalog_editor::node_pins_text(entry, true);
             let source = if is_primitive {
                 format!("primitive · {}", catalog_editor::node_intrinsic(entry))
             } else if is_builtin {
@@ -1215,28 +1187,8 @@ impl SaberApp {
         } else if fixed_contract {
             let intrinsic = catalog_editor::node_intrinsic(entry);
             let (exec_in, exec_out) = catalog_editor::node_exec(entry);
-            let inputs = catalog_editor::node_pins(entry, false)
-                .iter()
-                .map(|pin| {
-                    format!(
-                        "{}: {}",
-                        catalog_editor::pin_name(pin),
-                        catalog_editor::pin_type(pin)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let outputs = catalog_editor::node_pins(entry, true)
-                .iter()
-                .map(|pin| {
-                    format!(
-                        "{}: {}",
-                        catalog_editor::pin_name(pin),
-                        catalog_editor::pin_type(pin)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let inputs = catalog_editor::node_pins_text(entry, false);
+            let outputs = catalog_editor::node_pins_text(entry, true);
             let label = if is_primitive {
                 "primitive"
             } else {

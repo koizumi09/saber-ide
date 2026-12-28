@@ -17,7 +17,7 @@ use super::metadata::{
 };
 use super::nominal::{CatalogTypeRegistry, parse_script_pin_types};
 use super::pins::{parse_error_spec, parse_exec, parse_pins};
-use super::primitive::validate_primitive_contract;
+use super::primitive::{PrimitiveContractCheck, validate_primitive_contract};
 use super::{
     add_issue, as_string, check_keys, escapes_root, is_absolute_path, is_intrinsic_identifier,
     parent_directory, resolve_relative,
@@ -548,18 +548,18 @@ pub(super) fn parse_node_definition(
                             ),
                         );
                     } else {
-                        validate_primitive_contract(
-                            name,
-                            &intrinsic,
-                            &definition.exec,
-                            &definition.inputs,
-                            &definition.outputs,
-                            &type_params,
-                            &definition.type_constraints,
-                            &definition.effects,
+                        validate_primitive_contract(PrimitiveContractCheck {
+                            node_name: name,
+                            intrinsic_id: &intrinsic,
+                            exec: &definition.exec,
+                            inputs: &definition.inputs,
+                            outputs: &definition.outputs,
+                            type_params: &type_params,
+                            type_constraints: &definition.type_constraints,
+                            effects: &definition.effects,
                             registry,
-                            &mut definition.issues,
-                        );
+                            issues: &mut definition.issues,
+                        });
                     }
                     definition.intrinsic = Some(intrinsic);
                 }

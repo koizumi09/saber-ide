@@ -6,6 +6,7 @@
 //! Declarations live in the schema-v1 `types` object keyed by type name.
 
 use super::*;
+use crate::catalog_editor::split_list;
 use saber_core::model::TypeDeclKind;
 use serde_json::{Map, Value, json};
 
@@ -20,14 +21,6 @@ pub(crate) enum CatalogTypeField {
     VariantName(usize),
     VariantFieldName(usize, usize),
     VariantFieldType(usize, usize),
-}
-
-pub(crate) fn split_list(text: &str) -> Vec<String> {
-    text.split(|ch: char| ch == ',' || ch.is_whitespace())
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 fn next_unique_name(existing: &[String], base: &str) -> String {

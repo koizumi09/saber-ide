@@ -1155,7 +1155,11 @@ fn shared_authoring_validation_helpers() {
 #[test]
 fn embedded_intrinsics_match_compiler_catalog() {
     let schema = crate::schema::intrinsics();
-    let ids: Vec<&str> = schema.all().iter().map(|s| s.intrinsic.as_str()).collect();
+    let ids: Vec<&str> = schema
+        .entries
+        .iter()
+        .map(|s| s.intrinsic.as_str())
+        .collect();
     assert_eq!(ids.len(), 40);
     assert_eq!(ids.first(), Some(&"bool.not"));
     assert_eq!(ids.last(), Some(&"less"));

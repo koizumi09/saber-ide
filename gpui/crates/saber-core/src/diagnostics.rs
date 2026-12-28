@@ -220,45 +220,25 @@ fn structured_string<'a>(
     obj_string(primary, keys).or_else(|| nested.and_then(|nested| obj_string(nested, keys)))
 }
 
-fn parse_blame(value: Option<&Value>) -> Option<CanvasBlame> {
-    let obj = value?.as_object()?;
-    let side = obj_string(obj, &["side", "blameSide"]).map(str::to_string);
-    let node = obj_string(obj, &["node", "nodeId", "node_id", "nodeName", "node_name"])
-        .map(str::to_string);
-    let pin =
-        obj_string(obj, &["pin", "pinId", "pin_id", "pinName", "pin_name"]).map(str::to_string);
-    if side.is_none() && node.is_none() && pin.is_none() {
-        return None;
-    }
-    Some(CanvasBlame { side, node, pin })
-}
-
 fn parse_structured_diagnostic(value: &Value) -> Option<StructuredDiagnostic> {
-    let obj = value.as_object()?;
-    let nested = obj.get("structured").and_then(Value::as_object);
-
-    let category = structured_string(obj, nested, &["category"]).map(str::to_string);
-    let error_type = structured_string(obj, nested, &["errorType", "error_type", "type", "kind"])
-        .map(str::to_string);
-    let blame = parse_blame(obj.get("blame"))
-        .or_else(|| nested.and_then(|nested| parse_blame(nested.get("blame"))));
-    let details = obj
-        .get("details")
-        .filter(|details| !details.is_null())
-        .or_else(|| {
-            nested.and_then(|nested| nested.get("details").filter(|details| !details.is_null()))
-        })
-        .cloned();
-    let trace = structured_string(obj, nested, &["trace", "traceback"]).map(str::to_string);
-    let stack = structured_string(obj, nested, &["stack", "stackTrace"]).map(str::to_string);
-
+    let fields = crate::report::ReportErrorFields::parse_json_fields(value)?;
+    let error_type = fields.error_type.or_else(|| {
+        value
+            .get("structured")
+            .and_then(|nested| nested.get("kind"))
+            .or_else(|| value.get("kind"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    });
     let structured = StructuredDiagnostic {
-        category,
+        category: fields.category,
         error_type,
-        blame,
-        details,
-        trace,
-        stack,
+        blame: fields.blame,
+        details: fields.details,
+        trace: fields.trace,
+        stack: fields.stack,
     };
     if structured.category.is_none()
         && structured.error_type.is_none()

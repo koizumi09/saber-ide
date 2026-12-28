@@ -52,15 +52,15 @@ Relevant environment overrides: `SABER_CLI`, `SABER_BACKEND`, `SABER_PYTHON`, `S
 
 ### `saber-core` (pure domain model)
 
-- `schema.rs`, `intrinsics.rs`, `report.rs`, `node_authoring.rs` — embedded `schema/type-system.json` + `intrinsics.json` lookups, `saber builtins --json` parser/model + project primitive entry builder, structured run/test report parsers, and shared authoring validation helpers (error pin normalization, invocation, effects, valueClass, contextual pin types).
+- `schema.rs`, `intrinsics.rs`, `report.rs`, `node_authoring.rs`, `format.rs`, `json.rs` — embedded `schema/type-system.json` + `intrinsics.json` lookups, `saber builtins --json` parser/model + project primitive entry builder, structured run/test report parsers, shared authoring validation helpers (error pin normalization, invocation, effects, valueClass, contextual pin types), pure contract/pin/intrinsic display formatters, and shared duplicate-key-checked JSON parsing.
 - `excalidraw.rs` — Excalidraw import/serialization; `.excalidraw` remains a standard Excalidraw document with Saber metadata carried by element/config conventions plus sidecars (`.saber`, `.tests`, `.vars`, `.signals`).
-- `model.rs`, `catalog.rs` — project/catalog types and `.saber` parsing/validation, including pending single-node fragments and abstract-node `mock` pins.
+- `model.rs`, `catalog/` (`mod`, `nominal`, `node`, `pins`, `metadata`, `primitive`) — project/catalog types and `.saber` parsing/validation, including pending single-node fragments, abstract-node `mock` pins, nominal `types`, node metadata, and embedded-intrinsic primitive contract checks.
 - `canvas.rs`, `edge_path.rs`, `wiring.rs`, `order.rs`, `navigation.rs`, `comments.rs` — canvas geometry, pin layout, edge routing (straight/curved/orthogonal with rounded elbows and waypoints), connection validation, node ordering, directional navigation, comment/sticky styling.
 - `validation.rs`, `diagnostics.rs` — interactive graph validation and compiler check diagnostic parsing.
 - `graph_vars.rs`, `graph_signals.rs`, `tests_file.rs` — `.vars`, `.signals`, and `.tests` sidecar parsing/updating.
 - `node_edit.rs`, `node_contract.rs`, `abstract_node.rs`, `graph_node.rs`, `scaffold.rs`, `agent_node.rs` — node/graph contract editing, abstract-node contracts/mocks/stubs, graph-node conversion, Python/Rust/abstract script scaffolding, OpenCode prompt/path preparation.
 - `excalidraw.rs`, `graph_file.rs`, `history.rs`, `clipboard.rs`, `literals.rs`, `keybindings.rs` — file helpers, snapshot undo/redo history, copy/paste, literal handling, keybinding model.
-- Shared schema is consumed from `schema/type-system.json`; do not duplicate canonical types/Rust mappings. Do not edit submodule contents from this repo — update `../saber-schema`, push, and bump this repo's and the compiler's `schema` pointers to the same commit.
+- Shared schema is consumed from `schema/type-system.json` and `schema/intrinsics.json`; do not duplicate canonical types/Rust mappings or intrinsic contracts. Do not edit submodule contents from this repo — update `../saber-schema`, push, and bump this repo's and the compiler's `schema` pointers to the same commit.
 
 ### `saber-host` (headless services)
 
@@ -97,7 +97,7 @@ Core invariants and gotchas:
 - **Variables:** `var`/`var_set` nodes are persisted; Python variable initial values use Python literals, Rust/agnostic use JSON/canonical; queues use getter entries only. Node pin types use the canonical type picker with resources (`queue`, `callable`, `job`) hidden on script pins.
 - **Abstract nodes** are marked `"abstract": true` in `.saber`; output pins carry `mock` values; runtime/failures and contract validation must stay in sync with the compiler repo.
 - **Sidecar editors:** `.saber`, `.tests`, and `.signals` open in visual editors by default with a per-tab Visual/JSON toggle; invalid JSON or malformed top-level shape opens in raw JSON mode. Saves preserve node order where applicable (node catalogs require `serde_json` `preserve_order`) and refresh the project model/open graph definitions/diagnostics. Renaming a catalog node previews and optionally updates `.tests` keys, graph node titles, script function declarations, script/fragment filenames.
-- **Run behavior:** Run opens a fresh PTY terminal tab visibly executing `saber run <relative graph>`. Structured run records/trace remain available in CLI/Tauri-free backend paths; terminal output is plain until a side-channel is added.
+- **Run behavior:** Run opens a fresh PTY terminal tab visibly executing `saber run <relative graph>`. Structured run/test/check reports are parsed in `saber-core` (`report.rs`, `diagnostics.rs`) and surfaced through diagnostics and Node Tests; a dedicated run report viewer is deferred, so terminal output stays plain.
 - **Minimal dependencies.** Prefer GPUI (`gpui` + `gpui_platform`) and small purpose-built widgets over large component toolkits. Add dependencies deliberately and document non-obvious ones here.
 - **Linux first.** Target Wayland and X11 (`gpui_platform` features `wayland`, `x11`); use the existing XWayland/Xvfb setup for automated visual checks.
 - **GPUI toolchain note:** `gpui = 0.3.0` requires Rust **1.101+** (`gpui-macros 0.3.0` uses `str::trim_prefix`). Use the system `cargo`/`rustc` directly (no standalone toolchain override needed).

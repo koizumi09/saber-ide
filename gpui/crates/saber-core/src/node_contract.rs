@@ -91,6 +91,30 @@ fn normalize_contract_type_params(
     }
 }
 
+/// Normalize type params while falling back to the valid raw subset when
+/// errors are present (so the remaining UI fields still validate).
+fn normalized_contract_type_params(
+    params: &[String],
+    definition: &NodeDefinition,
+) -> (Vec<String>, Vec<String>) {
+    match normalize_contract_type_params(params, definition) {
+        Ok(normalized) => (normalized, Vec::new()),
+        Err(errors) => {
+            let fallback = params
+                .iter()
+                .map(|param| param.trim().to_string())
+                .filter(|param| {
+                    !param.is_empty()
+                        && is_node_identifier(param)
+                        && !is_reserved_type_name(param)
+                        && !definition.types.iter().any(|decl| decl.name == *param)
+                })
+                .collect();
+            (fallback, errors)
+        }
+    }
+}
+
 fn normalize_contract_effects(exec: ExecSpec, effects: &[String]) -> Result<Vec<String>, String> {
     let trimmed: Vec<String> = effects
         .iter()
@@ -169,23 +193,9 @@ fn validate_script_contract(
     {
         errors.push(format!("Invocation: {error}"));
     }
-    let type_params = match normalize_contract_type_params(&input.type_params, definition) {
-        Ok(params) => params,
-        Err(type_param_errors) => {
-            errors.extend(type_param_errors);
-            input
-                .type_params
-                .iter()
-                .map(|param| param.trim().to_string())
-                .filter(|param| {
-                    !param.is_empty()
-                        && is_node_identifier(param)
-                        && !is_reserved_type_name(param)
-                        && !definition.types.iter().any(|decl| decl.name == *param)
-                })
-                .collect()
-        }
-    };
+    let (type_params, type_param_errors) =
+        normalized_contract_type_params(&input.type_params, definition);
+    errors.extend(type_param_errors);
     if let Err(error) = normalize_contract_effects(exec, &input.effects) {
         errors.push(error);
     }
@@ -335,23 +345,9 @@ pub fn validate_node_contract_edit(
                     "Graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control).".into(),
                 );
             }
-            let type_params = match normalize_contract_type_params(&input.type_params, definition) {
-                Ok(params) => params,
-                Err(type_param_errors) => {
-                    errors.extend(type_param_errors);
-                    input
-                        .type_params
-                        .iter()
-                        .map(|param| param.trim().to_string())
-                        .filter(|param| {
-                            !param.is_empty()
-                                && is_node_identifier(param)
-                                && !is_reserved_type_name(param)
-                                && !definition.types.iter().any(|decl| decl.name == *param)
-                        })
-                        .collect()
-                }
-            };
+            let (type_params, type_param_errors) =
+                normalized_contract_type_params(&input.type_params, definition);
+            errors.extend(type_param_errors);
             let exec = if input.exec_in == 0 && input.exec_out == 0 {
                 ExecSpec {
                     exec_in: 0,

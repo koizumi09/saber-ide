@@ -97,6 +97,20 @@ impl ReportErrorFields {
             || self.blame.is_some()
             || self.details.is_some()
     }
+
+    /// Parse structured error fields from a JSON object, tolerating nested
+    /// `structured`/`error` objects. Shared with diagnostic report parsing.
+    pub(crate) fn parse_json_fields(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let sources = nested_sources(obj);
+        Some(Self::parse(&sources))
+    }
+
+    /// Formatted error detail lines (`error:`, `blame:`, `details:`,
+    /// `trace:`/`stack:`) shared by test-result output surfaces.
+    pub fn detail_lines(&self, details_max_chars: usize) -> Vec<String> {
+        error_detail_lines(self, details_max_chars)
+    }
 }
 
 /// One diagnostic entry in a `saber run --json` / `saber check --json` report.
@@ -532,6 +546,10 @@ impl NodeTestSuiteResult {
     pub fn passed(&self) -> bool {
         self.status.eq_ignore_ascii_case("passed")
     }
+
+    pub fn error_detail_lines(&self, details_max_chars: usize) -> Vec<String> {
+        error_detail_lines(self, details_max_chars)
+    }
 }
 
 /// One test case result inside a node test suite.
@@ -558,6 +576,173 @@ impl NodeTestCaseResult {
     pub fn passed(&self) -> bool {
         self.status.eq_ignore_ascii_case("passed")
     }
+
+    pub fn error_detail_lines(&self, details_max_chars: usize) -> Vec<String> {
+        error_detail_lines(self, details_max_chars)
+    }
+}
+
+/// Render expected/actual for a failed test case, or `None` when the case
+/// passed or carried no expectation data.
+pub fn format_test_case_io(case: &NodeTestCaseResult) -> Option<String> {
+    if case.passed() || (case.expected.is_none() && case.actual.is_none()) {
+        return None;
+    }
+    Some(format!(
+        "expected: {} · actual: {}",
+        brief_json(case.expected.as_ref(), 110),
+        brief_json(case.actual.as_ref(), 110)
+    ))
+}
+
+fn brief_json(value: Option<&Value>, max_chars: usize) -> String {
+    match value {
+        None => "—".into(),
+        Some(value) => {
+            let text = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
+            truncate_summary(&text, max_chars)
+        }
+    }
+}
+
+/// Shared field access for the structured error payloads carried by report
+/// errors, node test suites, and node test cases.
+trait ErrorDetailFields {
+    fn category(&self) -> Option<&str>;
+    fn code(&self) -> Option<&str>;
+    fn error_type(&self) -> Option<&str>;
+    fn blame(&self) -> Option<&CanvasBlame>;
+    fn details(&self) -> Option<&Value>;
+    fn trace(&self) -> Option<&str>;
+    fn stack(&self) -> Option<&str>;
+}
+
+impl ErrorDetailFields for ReportErrorFields {
+    fn category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+    fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+    fn error_type(&self) -> Option<&str> {
+        self.error_type.as_deref()
+    }
+    fn blame(&self) -> Option<&CanvasBlame> {
+        self.blame.as_ref()
+    }
+    fn details(&self) -> Option<&Value> {
+        self.details.as_ref()
+    }
+    fn trace(&self) -> Option<&str> {
+        self.trace.as_deref()
+    }
+    fn stack(&self) -> Option<&str> {
+        self.stack.as_deref()
+    }
+}
+
+impl ErrorDetailFields for NodeTestSuiteResult {
+    fn category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+    fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+    fn error_type(&self) -> Option<&str> {
+        self.error_type.as_deref()
+    }
+    fn blame(&self) -> Option<&CanvasBlame> {
+        self.blame.as_ref()
+    }
+    fn details(&self) -> Option<&Value> {
+        self.details.as_ref()
+    }
+    fn trace(&self) -> Option<&str> {
+        self.trace.as_deref()
+    }
+    fn stack(&self) -> Option<&str> {
+        self.stack.as_deref()
+    }
+}
+
+impl ErrorDetailFields for NodeTestCaseResult {
+    fn category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+    fn code(&self) -> Option<&str> {
+        self.code.as_deref()
+    }
+    fn error_type(&self) -> Option<&str> {
+        self.error_type.as_deref()
+    }
+    fn blame(&self) -> Option<&CanvasBlame> {
+        self.blame.as_ref()
+    }
+    fn details(&self) -> Option<&Value> {
+        self.details.as_ref()
+    }
+    fn trace(&self) -> Option<&str> {
+        self.trace.as_deref()
+    }
+    fn stack(&self) -> Option<&str> {
+        self.stack.as_deref()
+    }
+}
+
+fn error_detail_lines(fields: &impl ErrorDetailFields, details_max_chars: usize) -> Vec<String> {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let mut lines = Vec::new();
+    let category = clean(fields.category());
+    let code = clean(fields.code());
+    let error_type = clean(fields.error_type());
+    let mut label = String::new();
+    if let Some(category) = category.as_deref() {
+        label.push_str(category);
+    }
+    if let Some(code) = code.as_deref() {
+        if !label.is_empty() {
+            label.push_str(" · ");
+        }
+        label.push_str(code);
+    }
+    if let Some(error_type) = error_type
+        .as_deref()
+        .filter(|value| code.as_deref() != Some(*value))
+    {
+        if !label.is_empty() {
+            label.push_str(" · ");
+        }
+        label.push_str(error_type);
+    }
+    if !label.is_empty() {
+        lines.push(format!("error: {label}"));
+    }
+    if let Some(blame) = fields.blame().and_then(format_blame) {
+        lines.push(format!("blame: {blame}"));
+    }
+    if let Some(details) = fields
+        .details()
+        .and_then(|details| format_details_summary(details, details_max_chars))
+    {
+        lines.push(format!("details: {details}"));
+    }
+    if let Some(trace) = clean(fields.trace()) {
+        lines.push(format!(
+            "trace: {}",
+            truncate_summary(&trace.replace('\n', " ⏎ "), 240)
+        ));
+    } else if let Some(stack) = clean(fields.stack()) {
+        lines.push(format!(
+            "stack: {}",
+            truncate_summary(&stack.replace('\n', " ⏎ "), 240)
+        ));
+    }
+    lines
 }
 
 /// Summary of a `saber test --json` report.
@@ -1136,5 +1321,42 @@ mod tests {
         let summary = parse_test_report(&suite_report);
         assert!(!summary.ok);
         assert_eq!(summary.nodes.len(), 1);
+    }
+
+    #[test]
+    fn formats_structured_error_detail_lines_and_case_io() {
+        let fields = ReportErrorFields {
+            category: Some("compile".into()),
+            code: Some("generic-constraint".into()),
+            error_type: Some("TypeError".into()),
+            stack: Some("stack line".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            fields.detail_lines(200),
+            vec![
+                "error: compile · generic-constraint · TypeError".to_string(),
+                "stack: stack line".to_string()
+            ]
+        );
+
+        let failed = NodeTestCaseResult {
+            name: "adds".into(),
+            status: "failed".into(),
+            expected: Some(json!({"sum": 3})),
+            actual: Some(json!({"sum": 4})),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_test_case_io(&failed).as_deref(),
+            Some("expected: {\"sum\":3} · actual: {\"sum\":4}")
+        );
+        let passed = NodeTestCaseResult {
+            status: "passed".into(),
+            expected: Some(json!(1)),
+            actual: Some(json!(1)),
+            ..Default::default()
+        };
+        assert!(format_test_case_io(&passed).is_none());
     }
 }

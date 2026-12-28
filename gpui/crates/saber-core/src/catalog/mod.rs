@@ -16,7 +16,6 @@ use crate::model::{
     NodeTestSuite, NominalTypeDecl, ProjectModel, Severity, WorkspaceFiles,
 };
 use crate::tests_file::{TESTS_FILE, index_test_suites, sibling_catalog_path};
-use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -32,9 +31,9 @@ use node::parse_node_definition;
 use nominal::parse_top_level_types;
 
 pub use metadata::{
-    normalize_effects, normalize_effects_for_exec, normalize_invocation, parse_invocation,
-    validate_effect_label, validate_invocation_for_node, validate_pin_value_class_for_type,
-    validate_value_class_name,
+    VALUE_CLASS_OPTIONS, cycle_value_class, normalize_effects, normalize_effects_for_exec,
+    normalize_invocation, parse_invocation, validate_effect_label, validate_invocation_for_node,
+    validate_pin_value_class_for_type, validate_value_class_name,
 };
 pub use pins::normalize_error_pin_type;
 
@@ -221,7 +220,7 @@ pub(super) fn is_identifier(text: &str) -> bool {
     chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
-pub(super) fn is_pascal_type_identifier(text: &str) -> bool {
+pub fn is_pascal_type_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -313,81 +312,6 @@ impl Default for CatalogDocumentParse {
     }
 }
 
-struct DuplicateKeyCheck;
-
-impl<'de> serde::Deserialize<'de> for DuplicateKeyCheck {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct CheckVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for CheckVisitor {
-            type Value = DuplicateKeyCheck;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("any JSON value")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut seen: std::collections::BTreeSet<String> =
-                    std::collections::BTreeSet::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    if !seen.insert(key.clone()) {
-                        return Err(serde::de::Error::custom(format!("duplicate key '{key}'")));
-                    }
-                    let _ = map.next_value::<DuplicateKeyCheck>()?;
-                }
-                Ok(DuplicateKeyCheck)
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::SeqAccess<'de>,
-            {
-                while seq.next_element::<DuplicateKeyCheck>()?.is_some() {}
-                Ok(DuplicateKeyCheck)
-            }
-
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_string<E>(self, _: String) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(DuplicateKeyCheck)
-            }
-            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-            where
-                D: serde::Deserializer<'de>,
-            {
-                DuplicateKeyCheck::deserialize(deserializer)
-            }
-        }
-
-        deserializer.deserialize_any(CheckVisitor)
-    }
-}
-
 fn parse_catalog_raw(
     path: &str,
     is_fragment: bool,
@@ -415,7 +339,7 @@ fn parse_catalog_raw(
             };
         }
     };
-    if let Err(error) = serde_json::from_str::<DuplicateKeyCheck>(text) {
+    if let Err(error) = crate::json::reject_duplicate_keys(text) {
         issues.push(CatalogIssue {
             catalog_path: path.to_string(),
             directory,

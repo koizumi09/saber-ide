@@ -59,165 +59,152 @@ fn format_project_pins(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compare_primitive_pins(
-    node_name: &str,
-    intrinsic_id: &str,
-    side: &str,
-    project_pins: &[PinSpec],
-    canonical_pins: &[crate::schema::IntrinsicPin],
-    intrinsic: &IntrinsicSpec,
-    registry: &CatalogTypeRegistry,
-    type_params: &[String],
-    issues: &mut Vec<NodeIssue>,
-) {
-    let expected = format_intrinsic_pins(canonical_pins, intrinsic);
-    let actual = match format_project_pins(project_pins, registry, type_params) {
-        Ok(actual) => actual,
-        Err(message) => {
+pub(super) struct PrimitiveContractCheck<'a> {
+    pub(super) node_name: &'a str,
+    pub(super) intrinsic_id: &'a str,
+    pub(super) exec: &'a ExecSpec,
+    pub(super) inputs: &'a [PinSpec],
+    pub(super) outputs: &'a [PinSpec],
+    pub(super) type_params: &'a [String],
+    pub(super) type_constraints: &'a BTreeMap<String, Vec<String>>,
+    pub(super) effects: &'a [String],
+    pub(super) registry: &'a CatalogTypeRegistry,
+    pub(super) issues: &'a mut Vec<NodeIssue>,
+}
+
+impl PrimitiveContractCheck<'_> {
+    fn mismatch(&self, detail: String) -> String {
+        format!(
+            "primitive node '{}' intrinsic '{}' contract mismatch: {detail}",
+            self.node_name, self.intrinsic_id
+        )
+    }
+
+    fn compare_pins(
+        &mut self,
+        side: &str,
+        project_pins: &[PinSpec],
+        canonical_pins: &[crate::schema::IntrinsicPin],
+        intrinsic: &IntrinsicSpec,
+    ) {
+        let expected = format_intrinsic_pins(canonical_pins, intrinsic);
+        let actual = match format_project_pins(project_pins, self.registry, self.type_params) {
+            Ok(actual) => actual,
+            Err(message) => {
+                let detail = format!("{side}: {message}");
+                add_issue(
+                    self.issues,
+                    IssueSeverity::Error,
+                    "primitive-contract-mismatch",
+                    self.mismatch(detail),
+                );
+                return;
+            }
+        };
+        if expected.len() != actual.len() {
+            let detail = format!(
+                "{side} expected [{}], got [{}]",
+                expected.join(", "),
+                actual.join(", ")
+            );
             add_issue(
-                issues,
+                self.issues,
                 IssueSeverity::Error,
                 "primitive-contract-mismatch",
-                format!(
-                    "primitive node '{node_name}' intrinsic '{intrinsic_id}' contract mismatch: {side}: {message}"
-                ),
+                self.mismatch(detail),
             );
             return;
         }
-    };
-    if expected.len() != actual.len() {
-        add_issue(
-            issues,
-            IssueSeverity::Error,
-            "primitive-contract-mismatch",
-            format!(
-                "primitive node '{node_name}' intrinsic '{intrinsic_id}' contract mismatch: {side} expected [{}], got [{}]",
-                expected.join(", "),
-                actual.join(", ")
-            ),
-        );
-        return;
-    }
-    for (index, (expected_pin, actual_pin)) in expected.iter().zip(actual.iter()).enumerate() {
-        if expected_pin != actual_pin {
-            let (expected_name, expected_type) = expected_pin
-                .split_once(": ")
-                .unwrap_or((expected_pin.as_str(), ""));
-            let (actual_name, actual_type) = actual_pin
-                .split_once(": ")
-                .unwrap_or((actual_pin.as_str(), ""));
-            let detail = if expected_name != actual_name {
-                format!("{side}[{index}].name: expected '{expected_name}', got '{actual_name}'")
-            } else {
-                format!("{side}[{index}].type: expected '{expected_type}', got '{actual_type}'")
-            };
-            add_issue(
-                issues,
-                IssueSeverity::Error,
-                "primitive-contract-mismatch",
-                format!(
-                    "primitive node '{node_name}' intrinsic '{intrinsic_id}' contract mismatch: {detail}"
-                ),
-            );
-            return;
+        for (index, (expected_pin, actual_pin)) in expected.iter().zip(actual.iter()).enumerate() {
+            if expected_pin != actual_pin {
+                let (expected_name, expected_type) = expected_pin
+                    .split_once(": ")
+                    .unwrap_or((expected_pin.as_str(), ""));
+                let (actual_name, actual_type) = actual_pin
+                    .split_once(": ")
+                    .unwrap_or((actual_pin.as_str(), ""));
+                let detail = if expected_name != actual_name {
+                    format!("{side}[{index}].name: expected '{expected_name}', got '{actual_name}'")
+                } else {
+                    format!("{side}[{index}].type: expected '{expected_type}', got '{actual_type}'")
+                };
+                add_issue(
+                    self.issues,
+                    IssueSeverity::Error,
+                    "primitive-contract-mismatch",
+                    self.mismatch(detail),
+                );
+                return;
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_primitive_contract(
-    node_name: &str,
-    intrinsic_id: &str,
-    exec: &ExecSpec,
-    inputs: &[PinSpec],
-    outputs: &[PinSpec],
-    type_params: &[String],
-    type_constraints: &BTreeMap<String, Vec<String>>,
-    effects: &[String],
-    registry: &CatalogTypeRegistry,
-    issues: &mut Vec<NodeIssue>,
-) {
+pub(super) fn validate_primitive_contract(mut check: PrimitiveContractCheck<'_>) {
     let schema = crate::schema::intrinsics();
-    let Some(canonical) = schema.get(intrinsic_id) else {
+    let Some(canonical) = schema.get(check.intrinsic_id) else {
+        let node_name = check.node_name;
+        let intrinsic_id = check.intrinsic_id;
         add_issue(
-            issues,
+            check.issues,
             IssueSeverity::Error,
             "unknown-intrinsic",
             format!("primitive node '{node_name}' references unknown intrinsic '{intrinsic_id}'"),
         );
         return;
     };
-    let mismatch = |detail: String| {
-        format!(
-            "primitive node '{node_name}' intrinsic '{intrinsic_id}' contract mismatch: {detail}"
-        )
-    };
-    if exec.exec_in != canonical.exec.inputs || exec.exec_out != canonical.exec.outputs {
+    if check.exec.exec_in != canonical.exec.inputs || check.exec.exec_out != canonical.exec.outputs
+    {
+        let detail = format!(
+            "exec expected in={}, out={}, got in={}, out={}",
+            canonical.exec.inputs, canonical.exec.outputs, check.exec.exec_in, check.exec.exec_out
+        );
         add_issue(
-            issues,
+            check.issues,
             IssueSeverity::Error,
             "primitive-contract-mismatch",
-            mismatch(format!(
-                "exec expected in={}, out={}, got in={}, out={}",
-                canonical.exec.inputs, canonical.exec.outputs, exec.exec_in, exec.exec_out
-            )),
+            check.mismatch(detail),
         );
     }
-    if type_params != canonical.type_params.as_slice() {
+    if check.type_params != canonical.type_params.as_slice() {
+        let detail = format!(
+            "typeParams expected {:?}, got {:?}",
+            canonical.type_params, check.type_params
+        );
         add_issue(
-            issues,
+            check.issues,
             IssueSeverity::Error,
             "primitive-contract-mismatch",
-            mismatch(format!(
-                "typeParams expected {:?}, got {:?}",
-                canonical.type_params, type_params
-            )),
+            check.mismatch(detail),
         );
     }
     let expected_constraints = normalize_intrinsic_constraints(canonical);
-    if type_constraints != &expected_constraints {
+    if check.type_constraints != &expected_constraints {
+        let detail = format!(
+            "typeConstraints expected {:?}, got {:?}",
+            expected_constraints, check.type_constraints
+        );
         add_issue(
-            issues,
+            check.issues,
             IssueSeverity::Error,
             "primitive-contract-mismatch",
-            mismatch(format!(
-                "typeConstraints expected {:?}, got {:?}",
-                expected_constraints, type_constraints
-            )),
+            check.mismatch(detail),
         );
     }
-    if effects != canonical.effects.as_slice() {
+    if check.effects != canonical.effects.as_slice() {
+        let detail = format!(
+            "effects expected {:?}, got {:?}",
+            canonical.effects, check.effects
+        );
         add_issue(
-            issues,
+            check.issues,
             IssueSeverity::Error,
             "primitive-contract-mismatch",
-            mismatch(format!(
-                "effects expected {:?}, got {:?}",
-                canonical.effects, effects
-            )),
+            check.mismatch(detail),
         );
     }
-    compare_primitive_pins(
-        node_name,
-        intrinsic_id,
-        "inputs",
-        inputs,
-        &canonical.inputs,
-        canonical,
-        registry,
-        type_params,
-        issues,
-    );
-    compare_primitive_pins(
-        node_name,
-        intrinsic_id,
-        "outputs",
-        outputs,
-        &canonical.outputs,
-        canonical,
-        registry,
-        type_params,
-        issues,
-    );
+    let inputs = check.inputs;
+    let outputs = check.outputs;
+    check.compare_pins("inputs", inputs, &canonical.inputs, canonical);
+    check.compare_pins("outputs", outputs, &canonical.outputs, canonical);
 }

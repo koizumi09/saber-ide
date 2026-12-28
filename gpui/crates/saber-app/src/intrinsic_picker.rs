@@ -95,56 +95,6 @@ impl IntrinsicPickerState {
     }
 }
 
-fn pins_signature(pins: &[saber_core::model::PinSpec]) -> String {
-    if pins.is_empty() {
-        return "—".into();
-    }
-    pins.iter()
-        .map(|pin| format!("{}: {}", pin.name, pin.data_type))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Compact input/output signature for one built-in entry.
-pub(crate) fn intrinsic_signature(entry: &IntrinsicEntry) -> String {
-    format!(
-        "({}) → ({})",
-        pins_signature(&entry.inputs),
-        pins_signature(&entry.outputs)
-    )
-}
-
-/// Compact metadata hint shown under an entry id (signature, exec, type
-/// params/constraints, partial marker, effects).
-pub(crate) fn intrinsic_hint(entry: &IntrinsicEntry) -> String {
-    let mut parts = vec![intrinsic_signature(entry)];
-    if entry.exec.exec_in > 0 || entry.exec.exec_out > 0 {
-        parts.push(format!(
-            "exec {}/{}",
-            entry.exec.exec_in, entry.exec.exec_out
-        ));
-    }
-    if !entry.type_params.is_empty() {
-        parts.push(format!("typeParams: {}", entry.type_params.join(", ")));
-    }
-    if !entry.type_constraints.is_empty() {
-        let constraints = entry
-            .type_constraints
-            .iter()
-            .map(|(param, values)| format!("{param}: {}", values.join(" | ")))
-            .collect::<Vec<_>>()
-            .join("; ");
-        parts.push(format!("constraints: {constraints}"));
-    }
-    if entry.partial {
-        parts.push("partial".into());
-    }
-    if !entry.effects.is_empty() {
-        parts.push(format!("effects: {}", entry.effects.join(", ")));
-    }
-    parts.join(" · ")
-}
-
 impl SaberApp {
     /// Kick off the background `saber builtins --json` query unless the
     /// catalog is already loading or cached. An unavailable result is cached

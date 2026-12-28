@@ -16,6 +16,32 @@ use super::{is_effect_label, is_identifier};
 const TYPE_PARAM_RESERVED_HINT: &str = "cannot shadow a canonical/prelude type";
 const VALUE_CLASS_NAMES: &[&str] = &["copy", "immutable", "shared", "affine", "linear"];
 
+/// Value-class selector order used by authoring UIs: `None` is the explicit
+/// `Auto` entry (omit `valueClass`), followed by the frozen classes.
+pub const VALUE_CLASS_OPTIONS: &[Option<&str>] = &[
+    None,
+    Some("copy"),
+    Some("immutable"),
+    Some("shared"),
+    Some("affine"),
+    Some("linear"),
+];
+
+/// Cycle through the value-class selector order. `current` is `None` for
+/// `Auto` or an explicit class; `backwards` reverses the direction.
+pub fn cycle_value_class(current: Option<&str>, backwards: bool) -> Option<&'static str> {
+    let index = VALUE_CLASS_OPTIONS
+        .iter()
+        .position(|option| *option == current)
+        .unwrap_or(0);
+    let next = if backwards {
+        (index + VALUE_CLASS_OPTIONS.len() - 1) % VALUE_CLASS_OPTIONS.len()
+    } else {
+        (index + 1) % VALUE_CLASS_OPTIONS.len()
+    };
+    VALUE_CLASS_OPTIONS[next]
+}
+
 /// Validate one effect label: dot-separated lowercase identifier segments
 /// (e.g. `fs.read`, `time`, `random`).
 pub fn validate_effect_label(label: &str) -> Result<(), String> {
