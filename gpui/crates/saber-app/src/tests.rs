@@ -3,6 +3,7 @@ use crate::hint_mode::HintMode;
 use crate::icons::icon_svg;
 use crate::shell_ui::{custom_nodes_for_panel, file_icon_name, graph_languages_in_graph};
 use gpui::{Modifiers, MouseButton, TestAppContext};
+use saber_core::model::{NodeInvocation, TypeDeclKind};
 
 fn manual_new_node_state(name: &str) -> NewNodeState {
     let mut state = NewNodeState::new(String::new(), None);
@@ -5741,6 +5742,1009 @@ async fn section_builtin_filters_navigate_with_arrows_and_activate_results(
     app.read_with(cx, |app, _| {
         assert!(app.active_tab().is_some());
         assert!(app.inspector_filter.focused);
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+fn apply_catalog_text(state: &mut CatalogState, focus: CatalogFocus, text: &str) {
+    state.focus = Some(focus);
+    state.field = TextField::new(text);
+    state.apply_focus_field();
+}
+
+fn catalog_test_entries() -> Vec<FileEntry> {
+    vec![
+        FileEntry {
+            relative_path: "scripts".into(),
+            name: "scripts".into(),
+            kind: FileKind::Dir,
+        },
+        FileEntry {
+            relative_path: "scripts/lib.rs".into(),
+            name: "lib.rs".into(),
+            kind: FileKind::File,
+        },
+        FileEntry {
+            relative_path: "scripts/math.py".into(),
+            name: "math.py".into(),
+            kind: FileKind::File,
+        },
+    ]
+}
+
+#[test]
+fn catalog_editor_metadata_fields_normalize_and_preserve_document() {
+    let doc = r#"{
+      "version": 1,
+      "extensions": { "keep": true },
+      "types": {
+        "Point": { "kind": "record", "fields": [{ "name": "x", "type": "int" }] }
+      },
+      "nodes": {
+        "work": {
+          "language": "python",
+          "languageVersion": "3.14",
+          "script": "scripts/math.py",
+          "exec": { "in": 1, "out": 1 },
+          "effects": ["time"],
+          "typeParams": ["T"],
+          "typeConstraints": { "T": ["int"], "Old": ["string"] },
+          "error": { "name": "error", "type": "string" },
+          "custom": { "keep": 1 },
+          "inputs": [
+            { "name": "x", "type": "T", "default": 2 }
+          ],
+          "outputs": [
+            { "name": "result", "type": "Point" }
+          ]
+        }
+      }
+    }"#;
+    let mut state = CatalogState::new(".saber", doc);
+    assert_eq!(state.node_names(), vec!["work"]);
+
+    // Any field write normalizes a legacy error pin type to Error.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Comment,
+        },
+        "notes",
+    );
+    let node = state.node_value("work").unwrap();
+    assert_eq!(node["error"]["type"], "Error");
+    assert_eq!(node["comment"], "notes");
+    assert_eq!(node["custom"]["keep"], 1);
+
+    // Effects are comma/space split, normalized, and omitted when empty.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Effects,
+        },
+        "fs.read, time",
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["effects"],
+        serde_json::json!(["fs.read", "time"])
+    );
+    assert_eq!(
+        state.field_value(&CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Effects,
+        }),
+        "fs.read, time"
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Effects,
+        },
+        "  ",
+    );
+    assert!(state.node_value("work").unwrap().get("effects").is_none());
+
+    // Type params write arrays and drop stale typeConstraints entries.
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert(
+            "typeConstraints".into(),
+            serde_json::json!({ "T": ["int"], "U": ["string"], "Old": ["string"] }),
+        );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::TypeParams,
+        },
+        "T, U",
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["typeParams"],
+        serde_json::json!(["T", "U"])
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["typeConstraints"],
+        serde_json::json!({ "T": ["int"], "U": ["string"] })
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::TypeParams,
+        },
+        "U",
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["typeParams"],
+        serde_json::json!(["U"])
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["typeConstraints"],
+        serde_json::json!({ "U": ["string"] })
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::TypeParams,
+        },
+        "",
+    );
+    assert!(
+        state
+            .node_value("work")
+            .unwrap()
+            .get("typeParams")
+            .is_none()
+    );
+    assert!(
+        state
+            .node_value("work")
+            .unwrap()
+            .get("typeConstraints")
+            .is_none()
+    );
+
+    // Pin valueClass cycles Auto -> copy -> immutable -> ... -> Auto.
+    let class_focus = CatalogFocus::Node {
+        index: 0,
+        field: CatalogNodeField::InputValueClass(0),
+    };
+    assert_eq!(state.field_value(&class_focus), "Auto");
+    state.cycle_pin_value_class(0, false, 0, false);
+    assert_eq!(
+        state.node_value("work").unwrap()["inputs"][0]["valueClass"],
+        "copy"
+    );
+    assert_eq!(state.field_value(&class_focus), "copy");
+    for _ in 0..5 {
+        state.cycle_pin_value_class(0, false, 0, false);
+    }
+    assert!(
+        state.node_value("work").unwrap()["inputs"][0]
+            .get("valueClass")
+            .is_none()
+    );
+    assert_eq!(state.field_value(&class_focus), "Auto");
+    state.cycle_pin_value_class(0, false, 0, true);
+    assert_eq!(
+        state.node_value("work").unwrap()["inputs"][0]["valueClass"],
+        "linear"
+    );
+    // Invalid explicit classes are reported by the parser via core validation.
+    {
+        let pin = state
+            .node_entry_mut(0)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .get_mut("inputs")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()[0]
+            .as_object_mut()
+            .unwrap();
+        pin.insert("type".into(), serde_json::json!("int"));
+        pin.insert("valueClass".into(), serde_json::json!("linear"));
+    }
+    state.revalidate(&[]);
+    assert!(
+        state
+            .validation
+            .node_issues
+            .get("work")
+            .is_some_and(|issues| issues.iter().any(|issue| issue.contains("valueClass"))),
+        "{:?}",
+        state.validation
+    );
+
+    // Invocation toggles only for non-abstract script nodes; persistent forces exec 1/1.
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("exec".into(), serde_json::json!({ "in": 0, "out": 0 }));
+    assert!(
+        state
+            .set_node_invocation(0, NodeInvocation::Persistent)
+            .is_ok()
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["invocation"],
+        "persistent"
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["exec"],
+        serde_json::json!({ "in": 1, "out": 1 })
+    );
+    assert!(state.toggle_node_invocation(0).is_ok());
+    assert!(
+        state
+            .node_value("work")
+            .unwrap()
+            .get("invocation")
+            .is_none()
+    );
+    assert!(state.toggle_node_invocation(0).is_ok());
+    assert_eq!(
+        state.node_value("work").unwrap()["invocation"],
+        "persistent"
+    );
+    // Marking abstract clears persistent invocation.
+    state.set_abstract(0, true);
+    assert!(
+        state
+            .node_value("work")
+            .unwrap()
+            .get("invocation")
+            .is_none()
+    );
+    state.set_abstract(0, false);
+    assert!(
+        state
+            .set_node_invocation(0, NodeInvocation::Persistent)
+            .is_ok()
+    );
+    state.set_abstract(0, true);
+    assert!(
+        state
+            .set_node_invocation(0, NodeInvocation::Persistent)
+            .is_err()
+    );
+    state.set_abstract(0, false);
+
+    // Effects disabled/cleared for pure nodes.
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("effects".into(), serde_json::json!(["time"]));
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecIn,
+        },
+        "0",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOut,
+        },
+        "0",
+    );
+    assert!(state.node_value("work").unwrap().get("effects").is_none());
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Effects,
+        },
+        "time",
+    );
+    assert!(state.node_value("work").unwrap().get("effects").is_none());
+    assert!(
+        state
+            .set_node_invocation(0, NodeInvocation::Persistent)
+            .is_ok()
+    );
+
+    // Error pin toggle writes structured Error.
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("error");
+    state.set_error_enabled(0, true);
+    assert_eq!(state.node_value("work").unwrap()["error"]["type"], "Error");
+    state.set_error_enabled(0, false);
+    assert!(state.node_value("work").unwrap().get("error").is_none());
+
+    // Version/extension preservation and raw JSON round-trip.
+    let serialized = state.serialized_doc();
+    let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(parsed["version"], 1);
+    assert_eq!(parsed["extensions"], serde_json::json!({ "keep": true }));
+    assert!(parsed["nodes"]["work"]["custom"].is_object());
+    state.set_mode(CatalogViewMode::Raw).unwrap();
+    assert!(state.raw.content.contains("\"types\""));
+    state.set_mode(CatalogViewMode::Visual).unwrap();
+    assert_eq!(state.type_names(), vec!["Point"]);
+
+    // Graph nodes cannot opt into persistent invocation or effects on pure graph.
+    let graph_doc = r#"{
+      "nodes": {
+        "flow": {
+          "kind": "graph",
+          "graph": "flow.excalidraw",
+          "exec": { "in": 1, "out": 1 },
+          "inputs": [],
+          "outputs": [{ "name": "out", "type": "int" }]
+        }
+      }
+    }"#;
+    let mut graph = CatalogState::new(".saber", graph_doc);
+    assert!(
+        graph
+            .set_node_invocation(0, NodeInvocation::Persistent)
+            .is_err()
+    );
+    assert!(
+        graph
+            .node_value("flow")
+            .unwrap()
+            .get("invocation")
+            .is_none()
+    );
+    assert_eq!(
+        graph.field_value(&CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Invocation,
+        }),
+        "Stateless"
+    );
+}
+
+#[test]
+fn catalog_editor_primitive_nodes_reject_contract_and_kind_edits() {
+    let doc = r#"{
+      "version": 1,
+      "nodes": {
+        "add": {
+          "kind": "primitive",
+          "intrinsic": "int.add",
+          "exec": { "in": 0, "out": 0 },
+          "inputs": [{ "name": "x", "type": "int" }],
+          "outputs": [{ "name": "sum", "type": "int" }]
+        }
+      }
+    }"#;
+    let mut state = CatalogState::new(".saber", doc);
+    assert!(catalog_editor::node_is_primitive(
+        state.node_value("add").unwrap()
+    ));
+    assert_eq!(
+        catalog_editor::node_intrinsic(state.node_value("add").unwrap()),
+        "int.add"
+    );
+
+    assert!(state.set_node_kind(0, true).is_err());
+    assert!(state.set_node_kind(0, false).is_err());
+    assert!(
+        state
+            .set_node_invocation(0, NodeInvocation::Persistent)
+            .is_err()
+    );
+    assert!(state.toggle_node_invocation(0).is_err());
+    state.set_node_language(0, "rust");
+    state.set_abstract(0, true);
+    state.set_error_enabled(0, true);
+    state.add_pin(0, false);
+    state.remove_pin(0, false, 0);
+    state.add_file(0);
+    state.remove_file(0, 0);
+    state.cycle_pin_value_class(0, false, 0, false);
+
+    for (field, value) in [
+        (CatalogNodeField::ScriptPath, "scripts/evil.py"),
+        (CatalogNodeField::GraphPath, "evil.excalidraw"),
+        (CatalogNodeField::LanguageVersion, "9.9"),
+        (CatalogNodeField::ExecIn, "1"),
+        (CatalogNodeField::ExecOut, "1"),
+        (CatalogNodeField::Effects, "time"),
+        (CatalogNodeField::TypeParams, "T"),
+        (CatalogNodeField::InputName(0), "renamed"),
+        (CatalogNodeField::InputType(0), "string"),
+        (CatalogNodeField::InputDefault(0), "1"),
+        (CatalogNodeField::OutputName(0), "renamed"),
+        (CatalogNodeField::OutputType(0), "string"),
+        (CatalogNodeField::OutputMock(0), "1"),
+        (CatalogNodeField::ErrorName, "err"),
+    ] {
+        apply_catalog_text(&mut state, CatalogFocus::Node { index: 0, field }, value);
+    }
+    let unchanged = state.node_value("add").unwrap().clone();
+    assert_eq!(unchanged["kind"], "primitive");
+    assert_eq!(unchanged["intrinsic"], "int.add");
+    assert_eq!(unchanged["exec"], serde_json::json!({ "in": 0, "out": 0 }));
+    assert_eq!(unchanged["inputs"][0]["name"], "x");
+    assert_eq!(unchanged["inputs"][0]["type"], "int");
+    assert_eq!(unchanged["outputs"][0]["name"], "sum");
+    assert_eq!(unchanged["outputs"][0]["type"], "int");
+    for key in [
+        "language",
+        "languageVersion",
+        "script",
+        "graph",
+        "files",
+        "abstract",
+        "error",
+        "effects",
+        "typeParams",
+        "invocation",
+        "kind",
+    ] {
+        if key == "kind" {
+            continue;
+        }
+        assert!(unchanged.get(key).is_none(), "unexpected {key}");
+    }
+    // Comment remains editable on primitives.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::Comment,
+        },
+        "floor add",
+    );
+    assert_eq!(state.node_value("add").unwrap()["comment"], "floor add");
+    assert_eq!(state.node_value("add").unwrap()["inputs"][0]["name"], "x");
+}
+
+#[test]
+fn catalog_editor_types_editor_mutates_structure_and_preserves_json() {
+    let doc = r#"{
+      "version": 1,
+      "extensions": { "keep": [1, 2] },
+      "types": {
+        "Point": {
+          "kind": "record",
+          "fields": [
+            { "name": "x", "type": "int" },
+            { "name": "y", "type": "int" }
+          ]
+        },
+        "Status": {
+          "kind": "enum",
+          "variants": [
+            { "name": "Idle" },
+            { "name": "Active", "fields": [{ "name": "id", "type": "int" }] }
+          ]
+        },
+        "UserId": { "kind": "alias", "type": "int" }
+      },
+      "nodes": {
+        "work": {
+          "language": "python",
+          "languageVersion": "3.14",
+          "script": "scripts/math.py",
+          "exec": { "in": 0, "out": 0 },
+          "inputs": [],
+          "outputs": []
+        }
+      }
+    }"#;
+    let mut state = CatalogState::new(".saber", doc);
+    assert_eq!(state.type_names(), vec!["Point", "Status", "UserId"]);
+
+    // Add unique PascalCase names and minimal per-kind shapes.
+    assert_eq!(
+        state.add_type(TypeDeclKind::Record).as_deref(),
+        Some("NewType")
+    );
+    let new_record = state.type_value("NewType").unwrap().clone();
+    assert_eq!(
+        new_record,
+        serde_json::json!({ "kind": "record", "fields": [] })
+    );
+    assert_eq!(
+        state.add_type(TypeDeclKind::Enum).as_deref(),
+        Some("NewType2")
+    );
+    assert_eq!(
+        state.type_value("NewType2").unwrap(),
+        &serde_json::json!({ "kind": "enum", "variants": [] })
+    );
+    assert_eq!(
+        state.add_type(TypeDeclKind::Alias).as_deref(),
+        Some("NewType3")
+    );
+    assert_eq!(
+        state.type_value("NewType3").unwrap(),
+        &serde_json::json!({ "kind": "alias", "type": "int" })
+    );
+
+    // Rename keeps declaration order and preserves other top-level data.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::Name,
+        },
+        "Point2",
+    );
+    assert_eq!(
+        state.type_names(),
+        vec![
+            "Point2", "Status", "UserId", "NewType", "NewType2", "NewType3"
+        ]
+    );
+    assert_eq!(state.doc["version"], 1);
+    assert_eq!(
+        state.doc["extensions"],
+        serde_json::json!({ "keep": [1, 2] })
+    );
+    assert!(state.node_value("work").is_some());
+
+    // Record fields: add/edit/move/remove, empty array stays for records.
+    state.add_type_field(0, None);
+    assert_eq!(
+        state.type_value("Point2").unwrap()["fields"][2],
+        serde_json::json!({ "name": "field", "type": "int" })
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::FieldName(2),
+        },
+        "z",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::FieldType(2),
+        },
+        "float",
+    );
+    assert_eq!(
+        state.type_value("Point2").unwrap()["fields"][2],
+        serde_json::json!({ "name": "z", "type": "float" })
+    );
+    state.move_type_field(0, None, 2, -1);
+    assert_eq!(
+        state.type_value("Point2").unwrap()["fields"][1]["name"],
+        "z"
+    );
+    for _ in 0..3 {
+        state.remove_type_field(0, None, 0);
+    }
+    assert_eq!(
+        state.type_value("Point2").unwrap()["fields"],
+        serde_json::json!([])
+    );
+
+    // Type params field writes arrays, omits when empty; alias target edits.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::TypeParams,
+        },
+        "T, U",
+    );
+    assert_eq!(
+        state.type_value("Point2").unwrap()["typeParams"],
+        serde_json::json!(["T", "U"])
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::TypeParams,
+        },
+        "T",
+    );
+    assert_eq!(
+        state.type_value("Point2").unwrap()["typeParams"],
+        serde_json::json!(["T"])
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::TypeParams,
+        },
+        "",
+    );
+    assert!(
+        state
+            .type_value("Point2")
+            .unwrap()
+            .get("typeParams")
+            .is_none()
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 2,
+            field: CatalogTypeField::AliasType,
+        },
+        "list<string>",
+    );
+    assert_eq!(state.type_value("UserId").unwrap()["type"], "list<string>");
+
+    // Enum variants: unit variants omit fields; adding a field creates it and
+    // removing the last field removes the key again.
+    let status_index = 1;
+    state.add_type_variant(status_index);
+    assert_eq!(
+        state.type_value("Status").unwrap()["variants"][2],
+        serde_json::json!({ "name": "Variant" })
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: status_index,
+            field: CatalogTypeField::VariantName(2),
+        },
+        "Paused",
+    );
+    assert_eq!(
+        state.type_value("Status").unwrap()["variants"][2]["name"],
+        "Paused"
+    );
+    state.add_type_field(status_index, Some(2));
+    assert_eq!(
+        state.type_value("Status").unwrap()["variants"][2]["fields"][0],
+        serde_json::json!({ "name": "field", "type": "int" })
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: status_index,
+            field: CatalogTypeField::VariantFieldName(2, 0),
+        },
+        "reason",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: status_index,
+            field: CatalogTypeField::VariantFieldType(2, 0),
+        },
+        "string",
+    );
+    assert_eq!(
+        state.type_value("Status").unwrap()["variants"][2]["fields"][0],
+        serde_json::json!({ "name": "reason", "type": "string" })
+    );
+    state.move_type_field(status_index, Some(2), 0, 0);
+    state.remove_type_field(status_index, Some(2), 0);
+    assert!(
+        state.type_value("Status").unwrap()["variants"][2]
+            .get("fields")
+            .is_none()
+    );
+    state.move_type_variant(status_index, 2, -1);
+    assert_eq!(
+        state.type_value("Status").unwrap()["variants"][1]["name"],
+        "Paused"
+    );
+    state.remove_type_variant(status_index, 1);
+    assert_eq!(
+        state.type_value("Status").unwrap()["variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Kind conversion keeps only relevant keys and preserves typeParams.
+    state.set_type_kind(3, TypeDeclKind::Alias);
+    assert_eq!(
+        state.type_value("NewType").unwrap(),
+        &serde_json::json!({ "kind": "alias", "type": "int" })
+    );
+    state.set_type_kind(3, TypeDeclKind::Enum);
+    assert_eq!(
+        state.type_value("NewType").unwrap(),
+        &serde_json::json!({ "kind": "enum", "variants": [] })
+    );
+    state.set_type_kind(3, TypeDeclKind::Record);
+    assert_eq!(
+        state.type_value("NewType").unwrap(),
+        &serde_json::json!({ "kind": "record", "fields": [] })
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 3,
+            field: CatalogTypeField::TypeParams,
+        },
+        "T",
+    );
+    state.set_type_kind(3, TypeDeclKind::Alias);
+    assert_eq!(
+        state.type_value("NewType").unwrap()["typeParams"],
+        serde_json::json!(["T"])
+    );
+    assert_eq!(state.type_value("NewType").unwrap()["kind"], "alias");
+    state.cycle_type_kind(3, false);
+    assert_eq!(state.type_value("NewType").unwrap()["kind"], "record");
+
+    // Invalid type names surface as file issues after revalidate.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::Name,
+        },
+        "bad-name",
+    );
+    state.revalidate(&catalog_test_entries());
+    assert!(
+        state
+            .validation
+            .file_issues
+            .iter()
+            .any(|issue| issue.contains("PascalCase")),
+        "{:?}",
+        state.validation.file_issues
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::Name,
+        },
+        "Point2",
+    );
+    state.revalidate(&catalog_test_entries());
+
+    // Focus targets include type fields and Tab cycles through them.
+    state.focus = None;
+    state.types_collapsed = false;
+    state.cycle_focus(false);
+    assert_eq!(state.focus, Some(CatalogFocus::Search));
+    state.cycle_focus(false);
+    assert_eq!(
+        state.focus,
+        Some(CatalogFocus::Type {
+            index: 0,
+            field: CatalogTypeField::Name
+        })
+    );
+    state.cycle_focus(true);
+    assert_eq!(state.focus, Some(CatalogFocus::Search));
+
+    // Removing every type drops the top-level key; JSON round-trips through raw.
+    let serialized = state.serialized_doc();
+    let parsed: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(parsed["version"], 1);
+    assert!(parsed["types"]["Point2"].is_object());
+    state.set_mode(CatalogViewMode::Raw).unwrap();
+    assert!(state.raw.content.contains("\"types\""));
+    state.set_mode(CatalogViewMode::Visual).unwrap();
+    assert!(state.type_names().contains(&"Point2".to_string()));
+    while !state.type_names().is_empty() {
+        state.remove_type(0);
+    }
+    assert!(state.doc.get("types").is_none());
+
+    // Fragments cannot declare top-level types.
+    let mut fragment = CatalogState::new(
+        "draft.saber",
+        r#"{ "nodes": { "draft": { "language": "python", "languageVersion": "3.14", "script": "scripts/math.py", "exec": { "in": 0, "out": 0 }, "inputs": [], "outputs": [] } } }"#,
+    );
+    assert!(fragment.is_fragment);
+    assert_eq!(fragment.add_type(TypeDeclKind::Record), None);
+    assert!(
+        fragment
+            .focus_targets()
+            .iter()
+            .all(|focus| !matches!(focus, CatalogFocus::Type { .. }))
+    );
+}
+
+#[test]
+fn catalog_editor_revalidate_accepts_nominal_generic_and_prelude_pins() {
+    let doc = r#"{
+      "version": 1,
+      "types": {
+        "Point": { "kind": "record", "fields": [{ "name": "x", "type": "int" }] },
+        "Score": { "kind": "alias", "type": "int" },
+        "Box": {
+          "kind": "record",
+          "typeParams": ["T"],
+          "fields": [{ "name": "value", "type": "T" }]
+        }
+      },
+      "nodes": {
+        "consume": {
+          "language": "rust",
+          "languageVersion": "1.85",
+          "script": "scripts/lib.rs",
+          "exec": { "in": 1, "out": 1 },
+          "typeParams": ["T"],
+          "error": { "name": "error", "type": "Error" },
+          "inputs": [
+            { "name": "p", "type": "Point", "valueClass": "immutable" },
+            { "name": "s", "type": "Score", "valueClass": "copy" },
+            { "name": "b", "type": "Box<T>", "valueClass": "immutable" },
+            { "name": "r", "type": "Result<Point>", "valueClass": "immutable" },
+            { "name": "e", "type": "Error", "valueClass": "immutable" }
+          ],
+          "outputs": [
+            { "name": "t", "type": "T", "valueClass": "copy" }
+          ]
+        }
+      }
+    }"#;
+    let mut state = CatalogState::new(".saber", doc);
+    state.revalidate(&catalog_test_entries());
+    assert!(
+        state.validation.file_issues.is_empty(),
+        "{:?}",
+        state.validation
+    );
+    assert!(
+        state
+            .validation
+            .node_issues
+            .get("consume")
+            .is_none_or(|issues| issues.is_empty()),
+        "{:?}",
+        state.validation.node_issues
+    );
+    assert_eq!(
+        state.field_value(&CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ErrorName,
+        }),
+        "error"
+    );
+
+    // Core value-class helper uses the node typeParams and catalog types.
+    assert!(state.validate_pin_value_class(0, false, 0).is_ok());
+    assert!(state.validate_pin_value_class(0, false, 1).is_ok());
+    assert!(state.validate_pin_value_class(0, false, 2).is_ok());
+    assert!(state.validate_pin_value_class(0, false, 3).is_ok());
+    assert!(state.validate_pin_value_class(0, false, 4).is_ok());
+    assert!(state.validate_pin_value_class(0, true, 0).is_ok());
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .get_mut("inputs")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()[0]
+        .as_object_mut()
+        .unwrap()
+        .insert("valueClass".into(), serde_json::json!("copy"));
+    assert!(state.validate_pin_value_class(0, false, 0).is_err());
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .get_mut("inputs")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()[2]
+        .as_object_mut()
+        .unwrap()
+        .insert("valueClass".into(), serde_json::json!("linear"));
+    assert!(state.validate_pin_value_class(0, false, 2).is_err());
+}
+
+#[gpui::test]
+async fn catalog_editor_types_keyboard_cycle_and_metadata_shortcuts(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("catalog-types-keyboard");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file(".saber", cx);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.catalog_add_type(TypeDeclKind::Record, cx);
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let state = app.active_catalog().unwrap();
+        assert_eq!(state.type_names(), vec!["NewType"]);
+        assert_eq!(
+            state.focus,
+            Some(CatalogFocus::Type {
+                index: 0,
+                field: CatalogTypeField::Name,
+            })
+        );
+    });
+    cx.simulate_input("Point");
+    app.read_with(cx, |app, _| {
+        let state = app.active_catalog().unwrap();
+        assert_eq!(state.type_names(), vec!["Point"]);
+        assert!(state.is_dirty());
+    });
+    // Tab moves to the kind selector and arrow keys cycle record -> enum -> alias.
+    cx.simulate_keystrokes("tab");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_catalog().unwrap().focus,
+            Some(CatalogFocus::Type {
+                index: 0,
+                field: CatalogTypeField::Kind,
+            })
+        );
+    });
+    cx.simulate_keystrokes("right");
+    app.read_with(cx, |app, _| {
+        let state = app.active_catalog().unwrap();
+        assert_eq!(state.type_value("Point").unwrap()["kind"], "enum");
+        assert_eq!(
+            state.focus,
+            Some(CatalogFocus::Type {
+                index: 0,
+                field: CatalogTypeField::Kind,
+            })
+        );
+    });
+    cx.simulate_keystrokes("left");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_catalog().unwrap().type_value("Point").unwrap()["kind"],
+            "record"
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.active_catalog().unwrap().focus, None);
+    });
+
+    // Node metadata edits through the shared focus state.
+    let increment_index = app.read_with(cx, |app, _| {
+        app.active_catalog()
+            .unwrap()
+            .node_names()
+            .iter()
+            .position(|name| name == "increment")
+            .unwrap()
+    });
+    app.update(cx, |app, cx| {
+        app.focus_catalog_field(
+            CatalogFocus::Node {
+                index: increment_index,
+                field: CatalogNodeField::Effects,
+            },
+            cx,
+        );
+    });
+    cx.simulate_input("fs.read, time");
+    app.read_with(cx, |app, _| {
+        let state = app.active_catalog().unwrap();
+        assert_eq!(
+            state.node_value("increment").unwrap()["effects"],
+            serde_json::json!(["fs.read", "time"])
+        );
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }

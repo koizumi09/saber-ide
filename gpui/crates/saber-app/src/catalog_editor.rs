@@ -1,6 +1,11 @@
 use super::*;
 use crate::input::apply_text_field_key;
-use saber_core::catalog::{CatalogDocumentParse, parse_catalog_document};
+use saber_core::catalog::{
+    CatalogDocumentParse, normalize_effects_for_exec, normalize_error_pin_type,
+    parse_catalog_document, validate_invocation_for_node, validate_node_kind_conversion,
+};
+use saber_core::model::{ExecSpec, NodeInvocation};
+use saber_core::node_authoring::{normalize_invocation, validate_abstract_for_kind};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,14 +23,18 @@ pub(crate) enum CatalogNodeField {
     ExecIn,
     ExecOut,
     File(usize),
+    Invocation,
+    Effects,
+    TypeParams,
     InputName(usize),
     InputType(usize),
     InputDefault(usize),
+    InputValueClass(usize),
     OutputName(usize),
     OutputType(usize),
     OutputMock(usize),
+    OutputValueClass(usize),
     ErrorName,
-    ErrorType,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +43,10 @@ pub(crate) enum CatalogFocus {
     Node {
         index: usize,
         field: CatalogNodeField,
+    },
+    Type {
+        index: usize,
+        field: CatalogTypeField,
     },
 }
 
@@ -56,6 +69,7 @@ pub(crate) struct CatalogState {
     pub field: TextField,
     pub search: TextField,
     pub collapsed: HashSet<String>,
+    pub types_collapsed: bool,
     pub drop_target: Option<String>,
     pub validation: CatalogValidation,
 }
@@ -77,6 +91,7 @@ impl CatalogState {
                 field: TextField::new(""),
                 search: TextField::new(""),
                 collapsed: HashSet::new(),
+                types_collapsed: false,
                 drop_target: None,
                 validation: CatalogValidation::default(),
             },
@@ -94,6 +109,7 @@ impl CatalogState {
                 field: TextField::new(""),
                 search: TextField::new(""),
                 collapsed: HashSet::new(),
+                types_collapsed: false,
                 drop_target: None,
                 validation: CatalogValidation::default(),
             },
@@ -306,7 +322,7 @@ impl CatalogState {
         self.focus = None;
     }
 
-    fn node_entry_mut(&mut self, index: usize) -> Option<&mut Value> {
+    pub(crate) fn node_entry_mut(&mut self, index: usize) -> Option<&mut Value> {
         let name = self.node_names().get(index)?.clone();
         self.doc.get_mut("nodes")?.get_mut(&name)
     }
@@ -314,6 +330,7 @@ impl CatalogState {
     pub(crate) fn field_value(&self, focus: &CatalogFocus) -> String {
         match focus {
             CatalogFocus::Search => self.search.value.clone(),
+            CatalogFocus::Type { index, field } => self.type_field_value(*index, field),
             CatalogFocus::Node { index, field } => {
                 let Some(name) = self.node_names().get(*index).cloned() else {
                     return String::new();
@@ -354,6 +371,11 @@ impl CatalogState {
                         .and_then(Value::as_u64)
                         .unwrap_or(0)
                         .to_string(),
+                    CatalogNodeField::Invocation => {
+                        node_invocation_label_from_map(entry).to_string()
+                    }
+                    CatalogNodeField::Effects => node_effects_from_map(entry).join(", "),
+                    CatalogNodeField::TypeParams => node_type_params_from_map(entry).join(", "),
                     CatalogNodeField::File(pin_index) => entry
                         .get("files")
                         .and_then(Value::as_array)
@@ -363,7 +385,8 @@ impl CatalogState {
                         .to_string(),
                     CatalogNodeField::InputName(pin_index)
                     | CatalogNodeField::InputType(pin_index)
-                    | CatalogNodeField::InputDefault(pin_index) => {
+                    | CatalogNodeField::InputDefault(pin_index)
+                    | CatalogNodeField::InputValueClass(pin_index) => {
                         let pin = entry
                             .get("inputs")
                             .and_then(Value::as_array)
@@ -372,7 +395,8 @@ impl CatalogState {
                     }
                     CatalogNodeField::OutputName(pin_index)
                     | CatalogNodeField::OutputType(pin_index)
-                    | CatalogNodeField::OutputMock(pin_index) => {
+                    | CatalogNodeField::OutputMock(pin_index)
+                    | CatalogNodeField::OutputValueClass(pin_index) => {
                         let pin = entry
                             .get("outputs")
                             .and_then(Value::as_array)
@@ -385,12 +409,6 @@ impl CatalogState {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string(),
-                    CatalogNodeField::ErrorType => entry
-                        .get("error")
-                        .and_then(|error| error.get("type"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
                 }
             }
         }
@@ -400,164 +418,269 @@ impl CatalogState {
         let Some(focus) = self.focus.clone() else {
             return;
         };
-        let CatalogFocus::Node { index, field } = focus else {
-            return;
-        };
-        let value = self.field.value.clone();
-        let Some(entry) = self.node_entry_mut(index) else {
-            return;
-        };
-        let Some(entry) = entry.as_object_mut() else {
-            return;
-        };
-        let commit_json_value = |target: &mut Map<String, Value>, key: &str, text: &str| {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                target.remove(key);
-            } else if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-                target.insert(key.into(), parsed);
+        match focus {
+            CatalogFocus::Search => {}
+            CatalogFocus::Type { index, field } => {
+                let value = self.field.value.clone();
+                self.apply_type_focus_field(index, &field, &value);
             }
-        };
-        match field {
-            CatalogNodeField::ScriptPath => {
-                entry.insert("script".into(), Value::String(value));
-            }
-            CatalogNodeField::GraphPath => {
-                entry.insert("graph".into(), Value::String(value));
-            }
-            CatalogNodeField::LanguageVersion => {
-                entry.insert("languageVersion".into(), Value::String(value));
-            }
-            CatalogNodeField::Comment => {
-                if value.trim().is_empty() {
-                    entry.remove("comment");
-                } else {
-                    entry.insert("comment".into(), Value::String(value));
+            CatalogFocus::Node { index, field } => {
+                let value = self.field.value.clone();
+                let Some(name) = self.node_names().get(index).cloned() else {
+                    return;
+                };
+                let Some(snapshot) = self.node_value(&name).cloned() else {
+                    return;
+                };
+                let fixed = node_is_fixed_contract(&snapshot);
+                if fixed && field != CatalogNodeField::Comment {
+                    return;
                 }
-            }
-            CatalogNodeField::ExecIn | CatalogNodeField::ExecOut => {
-                if let Ok(parsed) = value.trim().parse::<u64>() {
-                    let exec = entry
-                        .entry("exec")
-                        .or_insert_with(|| json!({ "in": 0, "out": 0 }));
-                    if !exec.is_object() {
-                        *exec = json!({ "in": 0, "out": 0 });
+                let entry_kind = node_kind_from_entry(&snapshot);
+                if matches!(
+                    field,
+                    CatalogNodeField::ScriptPath
+                        | CatalogNodeField::LanguageVersion
+                        | CatalogNodeField::File(_)
+                ) && entry_kind != NodeKind::Script
+                {
+                    return;
+                }
+                if matches!(
+                    field,
+                    CatalogNodeField::InputName(_)
+                        | CatalogNodeField::InputType(_)
+                        | CatalogNodeField::InputDefault(_)
+                        | CatalogNodeField::InputValueClass(_)
+                        | CatalogNodeField::OutputName(_)
+                        | CatalogNodeField::OutputType(_)
+                        | CatalogNodeField::OutputMock(_)
+                        | CatalogNodeField::OutputValueClass(_)
+                ) && matches!(entry_kind, NodeKind::Primitive | NodeKind::Builtin)
+                {
+                    return;
+                }
+                let Some(entry) = self.node_entry_mut(index) else {
+                    return;
+                };
+                let Some(entry) = entry.as_object_mut() else {
+                    return;
+                };
+                let commit_json_value = |target: &mut Map<String, Value>, key: &str, text: &str| {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        target.remove(key);
+                    } else if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                        target.insert(key.into(), parsed);
                     }
-                    if let Some(exec_obj) = exec.as_object_mut() {
-                        let key = if field == CatalogNodeField::ExecIn {
-                            "in"
+                };
+                match field {
+                    CatalogNodeField::ScriptPath => {
+                        entry.insert("script".into(), Value::String(value));
+                    }
+                    CatalogNodeField::GraphPath => {
+                        entry.insert("graph".into(), Value::String(value));
+                    }
+                    CatalogNodeField::LanguageVersion => {
+                        entry.insert("languageVersion".into(), Value::String(value));
+                    }
+                    CatalogNodeField::Comment => {
+                        if value.trim().is_empty() {
+                            entry.remove("comment");
                         } else {
-                            "out"
+                            entry.insert("comment".into(), Value::String(value));
+                        }
+                    }
+                    CatalogNodeField::ExecIn | CatalogNodeField::ExecOut => {
+                        if let Ok(parsed) = value.trim().parse::<u64>() {
+                            let exec = entry
+                                .entry("exec")
+                                .or_insert_with(|| json!({ "in": 0, "out": 0 }));
+                            if !exec.is_object() {
+                                *exec = json!({ "in": 0, "out": 0 });
+                            }
+                            if let Some(exec_obj) = exec.as_object_mut() {
+                                let key = if field == CatalogNodeField::ExecIn {
+                                    "in"
+                                } else {
+                                    "out"
+                                };
+                                exec_obj.insert(key.into(), json!(parsed));
+                            }
+                            if node_exec_from_map(entry) == (0, 0) {
+                                // Pure nodes have no effects; clear stale metadata.
+                                entry.remove("effects");
+                            }
+                        }
+                    }
+                    CatalogNodeField::Invocation
+                    | CatalogNodeField::InputValueClass(_)
+                    | CatalogNodeField::OutputValueClass(_) => {}
+                    CatalogNodeField::Effects => {
+                        let exec = node_exec_from_map(entry);
+                        if exec.0 == 0 && exec.1 == 0 {
+                            return;
+                        }
+                        let labels = crate::catalog_types::split_list(&value);
+                        let exec_spec = ExecSpec {
+                            exec_in: exec.0 as usize,
+                            exec_out: exec.1 as usize,
                         };
-                        exec_obj.insert(key.into(), json!(parsed));
+                        let to_write = match normalize_effects_for_exec(exec_spec, &labels) {
+                            Ok(effects) => effects,
+                            // Keep invalid labels in the document so parser
+                            // validation surfaces the issue inline.
+                            Err(_) => labels,
+                        };
+                        if to_write.is_empty() {
+                            entry.remove("effects");
+                        } else {
+                            entry.insert("effects".into(), json!(to_write));
+                        }
+                    }
+                    CatalogNodeField::TypeParams => {
+                        let params = crate::catalog_types::split_list(&value);
+                        if params.is_empty() {
+                            entry.remove("typeParams");
+                        } else {
+                            entry.insert("typeParams".into(), json!(params));
+                        }
+                        let drop_constraints = if let Some(constraints) = entry
+                            .get_mut("typeConstraints")
+                            .and_then(Value::as_object_mut)
+                        {
+                            constraints.retain(|param, _| params.iter().any(|name| name == param));
+                            constraints.is_empty()
+                        } else {
+                            false
+                        };
+                        if drop_constraints {
+                            entry.remove("typeConstraints");
+                        }
+                    }
+                    CatalogNodeField::File(pin_index) => {
+                        let files = entry
+                            .entry("files")
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if let Some(files) = files.as_array_mut()
+                            && let Some(slot) = files.get_mut(pin_index)
+                        {
+                            *slot = Value::String(value);
+                        }
+                    }
+                    CatalogNodeField::InputName(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("inputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            pin.insert("name".into(), Value::String(value));
+                        }
+                    }
+                    CatalogNodeField::InputType(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("inputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            pin.insert("type".into(), Value::String(value));
+                        }
+                    }
+                    CatalogNodeField::InputDefault(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("inputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            commit_json_value(pin, "default", &value);
+                        }
+                    }
+                    CatalogNodeField::OutputName(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("outputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            pin.insert("name".into(), Value::String(value));
+                        }
+                    }
+                    CatalogNodeField::OutputType(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("outputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            pin.insert("type".into(), Value::String(value));
+                        }
+                    }
+                    CatalogNodeField::OutputMock(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("outputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            commit_json_value(pin, "mock", &value);
+                        }
+                    }
+                    CatalogNodeField::ErrorName => {
+                        let error = entry
+                            .entry("error")
+                            .or_insert_with(|| json!({ "name": "error", "type": "Error" }));
+                        if let Some(error) = error.as_object_mut() {
+                            error.insert("name".into(), Value::String(value));
+                        }
                     }
                 }
-            }
-            CatalogNodeField::File(pin_index) => {
-                let files = entry
-                    .entry("files")
-                    .or_insert_with(|| Value::Array(Vec::new()));
-                if let Some(files) = files.as_array_mut()
-                    && let Some(slot) = files.get_mut(pin_index)
-                {
-                    *slot = Value::String(value);
-                }
-            }
-            CatalogNodeField::InputName(pin_index) => {
-                if let Some(pin) = entry
-                    .entry("inputs")
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .and_then(|pins| pins.get_mut(pin_index))
-                    .and_then(Value::as_object_mut)
-                {
-                    pin.insert("name".into(), Value::String(value));
-                }
-            }
-            CatalogNodeField::InputType(pin_index) => {
-                if let Some(pin) = entry
-                    .entry("inputs")
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .and_then(|pins| pins.get_mut(pin_index))
-                    .and_then(Value::as_object_mut)
-                {
-                    pin.insert("type".into(), Value::String(value));
-                }
-            }
-            CatalogNodeField::InputDefault(pin_index) => {
-                if let Some(pin) = entry
-                    .entry("inputs")
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .and_then(|pins| pins.get_mut(pin_index))
-                    .and_then(Value::as_object_mut)
-                {
-                    commit_json_value(pin, "default", &value);
-                }
-            }
-            CatalogNodeField::OutputName(pin_index) => {
-                if let Some(pin) = entry
-                    .entry("outputs")
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .and_then(|pins| pins.get_mut(pin_index))
-                    .and_then(Value::as_object_mut)
-                {
-                    pin.insert("name".into(), Value::String(value));
-                }
-            }
-            CatalogNodeField::OutputType(pin_index) => {
-                if let Some(pin) = entry
-                    .entry("outputs")
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .and_then(|pins| pins.get_mut(pin_index))
-                    .and_then(Value::as_object_mut)
-                {
-                    pin.insert("type".into(), Value::String(value));
-                }
-            }
-            CatalogNodeField::OutputMock(pin_index) => {
-                if let Some(pin) = entry
-                    .entry("outputs")
-                    .or_insert_with(|| Value::Array(Vec::new()))
-                    .as_array_mut()
-                    .and_then(|pins| pins.get_mut(pin_index))
-                    .and_then(Value::as_object_mut)
-                {
-                    commit_json_value(pin, "mock", &value);
-                }
-            }
-            CatalogNodeField::ErrorName => {
-                let error = entry
-                    .entry("error")
-                    .or_insert_with(|| json!({ "name": "error", "type": "string" }));
-                if let Some(error) = error.as_object_mut() {
-                    error.insert("name".into(), Value::String(value));
-                }
-            }
-            CatalogNodeField::ErrorType => {
-                let error = entry
-                    .entry("error")
-                    .or_insert_with(|| json!({ "name": "error", "type": "string" }));
-                if let Some(error) = error.as_object_mut() {
-                    error.insert("type".into(), Value::String(value));
-                }
+                normalize_node_error_type(entry);
             }
         }
     }
 
-    pub(crate) fn set_node_kind(&mut self, index: usize, graph_kind: bool) {
+    pub(crate) fn set_node_kind(&mut self, index: usize, graph_kind: bool) -> Result<(), String> {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return Ok(());
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return Ok(());
+        };
+        let source_kind = node_kind_from_entry(&snapshot);
+        let target_kind = if graph_kind {
+            NodeKind::Graph
+        } else {
+            NodeKind::Script
+        };
+        if source_kind == target_kind {
+            return Ok(());
+        }
+        let definition = conversion_definition(&name, &snapshot);
+        validate_node_kind_conversion(&definition, target_kind)?;
         let Some(entry) = self.node_entry_mut(index) else {
-            return;
+            return Ok(());
         };
         let Some(entry) = entry.as_object_mut() else {
-            return;
+            return Ok(());
         };
         if graph_kind {
             entry.insert("kind".into(), Value::String("graph".into()));
-            for key in ["language", "languageVersion", "script", "files"] {
+            for key in [
+                "language",
+                "languageVersion",
+                "script",
+                "files",
+                "invocation",
+            ] {
                 entry.remove(key);
             }
             entry
@@ -615,10 +738,21 @@ impl CatalogState {
                 .entry("outputs")
                 .or_insert_with(|| Value::Array(Vec::new()));
         }
+        normalize_node_error_type(entry);
         self.focus = None;
+        Ok(())
     }
 
     pub(crate) fn set_node_language(&mut self, index: usize, language: &str) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_kind_from_entry(&snapshot) != NodeKind::Script {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
@@ -628,11 +762,22 @@ impl CatalogState {
                 "languageVersion".into(),
                 Value::String(saber_core::scaffold::default_language_version(language).into()),
             );
+            normalize_node_error_type(entry);
         }
         self.focus = None;
     }
 
     pub(crate) fn set_abstract(&mut self, index: usize, abstract_node: bool) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        let kind = node_kind_from_entry(&snapshot);
+        if validate_abstract_for_kind(kind, abstract_node).is_err() {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
@@ -641,6 +786,8 @@ impl CatalogState {
         };
         if abstract_node {
             entry.insert("abstract".into(), Value::Bool(true));
+            // Abstract contracts stay stateless.
+            entry.remove("invocation");
         } else {
             entry.remove("abstract");
             if let Some(outputs) = entry.get_mut("outputs").and_then(Value::as_array_mut) {
@@ -651,10 +798,85 @@ impl CatalogState {
                 }
             }
         }
+        normalize_node_error_type(entry);
         self.focus = None;
     }
 
+    pub(crate) fn set_node_invocation(
+        &mut self,
+        index: usize,
+        invocation: NodeInvocation,
+    ) -> Result<(), String> {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return Ok(());
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return Ok(());
+        };
+        let kind = node_kind_from_entry(&snapshot);
+        if matches!(kind, NodeKind::Primitive | NodeKind::Builtin) {
+            return Err("Primitive and built-in nodes have fixed contracts.".into());
+        }
+        if kind != NodeKind::Script {
+            return Err("Persistent invocation is supported only for script nodes.".into());
+        }
+        let is_abstract = snapshot
+            .get("abstract")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if invocation == NodeInvocation::Persistent {
+            validate_invocation_for_node(
+                invocation,
+                NodeKind::Script,
+                is_abstract,
+                ExecSpec {
+                    exec_in: 1,
+                    exec_out: 1,
+                },
+            )?;
+        }
+        let Some(entry) = self.node_entry_mut(index) else {
+            return Ok(());
+        };
+        let Some(entry) = entry.as_object_mut() else {
+            return Ok(());
+        };
+        if invocation == NodeInvocation::Persistent {
+            // Mirror the contract modal: selecting persistent pins exec to 1/1.
+            entry.insert("exec".into(), json!({ "in": 1, "out": 1 }));
+            entry.insert("invocation".into(), Value::String("persistent".into()));
+        } else {
+            entry.remove("invocation");
+        }
+        normalize_node_error_type(entry);
+        Ok(())
+    }
+
+    pub(crate) fn toggle_node_invocation(&mut self, index: usize) -> Result<(), String> {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return Ok(());
+        };
+        let current = self
+            .node_value(&name)
+            .map(node_invocation)
+            .unwrap_or(NodeInvocation::Stateless);
+        let next = match current {
+            NodeInvocation::Stateless => NodeInvocation::Persistent,
+            NodeInvocation::Persistent => NodeInvocation::Stateless,
+        };
+        self.set_node_invocation(index, next)
+    }
+
     pub(crate) fn set_error_enabled(&mut self, index: usize, enabled: bool) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_is_fixed_contract(&snapshot) {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
@@ -662,14 +884,113 @@ impl CatalogState {
             return;
         };
         if enabled {
-            entry.insert("error".into(), json!({ "name": "error", "type": "string" }));
+            entry.insert("error".into(), json!({ "name": "error", "type": "Error" }));
         } else {
             entry.remove("error");
         }
+        normalize_node_error_type(entry);
         self.focus = None;
     }
 
+    pub(crate) fn cycle_pin_value_class(
+        &mut self,
+        index: usize,
+        outputs: bool,
+        pin_index: usize,
+        backwards: bool,
+    ) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_is_fixed_contract(&snapshot) {
+            return;
+        }
+        let Some(entry) = self.node_entry_mut(index) else {
+            return;
+        };
+        let Some(entry) = entry.as_object_mut() else {
+            return;
+        };
+        let key = if outputs { "outputs" } else { "inputs" };
+        let Some(pin) = entry
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .and_then(|pins| pins.get_mut(pin_index))
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        let options = crate::node_contract_modal::VALUE_CLASS_OPTIONS;
+        let current = pin.get("valueClass").and_then(Value::as_str);
+        let position = options
+            .iter()
+            .position(|option| *option == current)
+            .unwrap_or(0);
+        let next = if backwards {
+            (position + options.len() - 1) % options.len()
+        } else {
+            (position + 1) % options.len()
+        };
+        match options[next] {
+            Some(class) => {
+                pin.insert("valueClass".into(), Value::String(class.into()));
+            }
+            None => {
+                pin.remove("valueClass");
+            }
+        }
+        normalize_node_error_type(entry);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn validate_pin_value_class(
+        &self,
+        index: usize,
+        outputs: bool,
+        pin_index: usize,
+    ) -> Result<(), String> {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return Ok(());
+        };
+        let Some(entry) = self.node_value(&name) else {
+            return Ok(());
+        };
+        let Some(pin) = entry
+            .get(if outputs { "outputs" } else { "inputs" })
+            .and_then(Value::as_array)
+            .and_then(|pins| pins.get(pin_index))
+        else {
+            return Ok(());
+        };
+        let Some(class) = pin.get("valueClass").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let Some(data_type) = pin.get("type").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let type_params = node_type_params(entry);
+        let parsed = parse_catalog_document(&self.path, &self.serialized_doc(), &[]);
+        saber_core::node_authoring::validate_pin_value_class_for_type(
+            data_type,
+            class,
+            &type_params,
+            &parsed.types,
+        )
+    }
+
     pub(crate) fn add_pin(&mut self, index: usize, outputs: bool) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_is_fixed_contract(&snapshot) {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
@@ -700,9 +1021,19 @@ impl CatalogState {
         } else {
             entry.insert(key.into(), Value::Array(vec![pin]));
         }
+        normalize_node_error_type(entry);
     }
 
     pub(crate) fn remove_pin(&mut self, index: usize, outputs: bool, pin_index: usize) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_is_fixed_contract(&snapshot) {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
@@ -715,10 +1046,20 @@ impl CatalogState {
         {
             array.remove(pin_index);
         }
+        normalize_node_error_type(entry);
         self.focus = None;
     }
 
     pub(crate) fn add_file(&mut self, index: usize) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_kind_from_entry(&snapshot) != NodeKind::Script {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
@@ -733,24 +1074,39 @@ impl CatalogState {
                 Value::Array(vec![Value::String(String::new())]),
             );
         }
+        normalize_node_error_type(entry);
         self.focus = None;
     }
 
     pub(crate) fn remove_file(&mut self, index: usize, file_index: usize) {
+        let Some(name) = self.node_names().get(index).cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.node_value(&name).cloned() else {
+            return;
+        };
+        if node_kind_from_entry(&snapshot) != NodeKind::Script {
+            return;
+        }
         let Some(entry) = self.node_entry_mut(index) else {
             return;
         };
         let Some(entry) = entry.as_object_mut() else {
             return;
         };
-        if let Some(files) = entry.get_mut("files").and_then(Value::as_array_mut)
+        let remove_files_key = if let Some(files) =
+            entry.get_mut("files").and_then(Value::as_array_mut)
             && file_index < files.len()
         {
             files.remove(file_index);
-            if files.is_empty() {
-                entry.remove("files");
-            }
+            files.is_empty()
+        } else {
+            false
+        };
+        if remove_files_key {
+            entry.remove("files");
         }
+        normalize_node_error_type(entry);
         self.focus = None;
     }
 
@@ -787,10 +1143,14 @@ impl CatalogState {
                         }
                     }
                     for pin in definition.inputs.iter().chain(definition.outputs.iter()) {
-                        if let Some(error) = saber_core::scaffold::validate_pin_type_for_language(
-                            language,
-                            &pin.data_type,
-                        ) {
+                        if let Some(error) =
+                            saber_core::scaffold::validate_pin_type_for_language_in_context(
+                                language,
+                                &pin.data_type,
+                                &definition.type_params,
+                                &definition.types,
+                            )
+                        {
                             issues.push(format!("pin '{}': {error}", pin.name));
                         }
                     }
@@ -810,6 +1170,365 @@ impl CatalogState {
                 .map(Vec::len)
                 .sum::<usize>()
     }
+
+    pub(crate) fn focus_on(&mut self, focus: CatalogFocus) {
+        if self.focus.as_ref() == Some(&focus) {
+            return;
+        }
+        match &focus {
+            CatalogFocus::Search => {}
+            _ => {
+                let value = self.field_value(&focus);
+                self.field = TextField::new(value);
+            }
+        }
+        self.focus = Some(focus);
+    }
+
+    pub(crate) fn focus_targets(&self) -> Vec<CatalogFocus> {
+        let mut targets = vec![CatalogFocus::Search];
+        if !self.is_fragment && !self.types_collapsed {
+            for (index, name) in self.type_names().into_iter().enumerate() {
+                let Some(entry) = self.type_value(&name) else {
+                    continue;
+                };
+                let kind = entry
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("record");
+                targets.push(CatalogFocus::Type {
+                    index,
+                    field: CatalogTypeField::Name,
+                });
+                targets.push(CatalogFocus::Type {
+                    index,
+                    field: CatalogTypeField::Kind,
+                });
+                targets.push(CatalogFocus::Type {
+                    index,
+                    field: CatalogTypeField::TypeParams,
+                });
+                match kind {
+                    "alias" => targets.push(CatalogFocus::Type {
+                        index,
+                        field: CatalogTypeField::AliasType,
+                    }),
+                    "enum" => {
+                        if let Some(variants) = entry.get("variants").and_then(Value::as_array) {
+                            for (variant_index, variant) in variants.iter().enumerate() {
+                                targets.push(CatalogFocus::Type {
+                                    index,
+                                    field: CatalogTypeField::VariantName(variant_index),
+                                });
+                                let fields = variant
+                                    .get("fields")
+                                    .and_then(Value::as_array)
+                                    .map(Vec::len)
+                                    .unwrap_or(0);
+                                for field_index in 0..fields {
+                                    targets.push(CatalogFocus::Type {
+                                        index,
+                                        field: CatalogTypeField::VariantFieldName(
+                                            variant_index,
+                                            field_index,
+                                        ),
+                                    });
+                                    targets.push(CatalogFocus::Type {
+                                        index,
+                                        field: CatalogTypeField::VariantFieldType(
+                                            variant_index,
+                                            field_index,
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let fields = entry
+                            .get("fields")
+                            .and_then(Value::as_array)
+                            .map(Vec::len)
+                            .unwrap_or(0);
+                        for field_index in 0..fields {
+                            targets.push(CatalogFocus::Type {
+                                index,
+                                field: CatalogTypeField::FieldName(field_index),
+                            });
+                            targets.push(CatalogFocus::Type {
+                                index,
+                                field: CatalogTypeField::FieldType(field_index),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for (index, name) in self.node_names().into_iter().enumerate() {
+            if self.collapsed.contains(&name) {
+                continue;
+            }
+            let Some(entry) = self.node_value(&name) else {
+                continue;
+            };
+            if node_is_fixed_contract(entry) {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::Comment,
+                });
+                continue;
+            }
+            let kind = node_kind_from_entry(entry);
+            if kind == NodeKind::Graph {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::GraphPath,
+                });
+            } else {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::LanguageVersion,
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::ScriptPath,
+                });
+                for file_index in 0..node_files(entry).len() {
+                    targets.push(CatalogFocus::Node {
+                        index,
+                        field: CatalogNodeField::File(file_index),
+                    });
+                }
+            }
+            targets.push(CatalogFocus::Node {
+                index,
+                field: CatalogNodeField::ExecIn,
+            });
+            targets.push(CatalogFocus::Node {
+                index,
+                field: CatalogNodeField::ExecOut,
+            });
+            targets.push(CatalogFocus::Node {
+                index,
+                field: CatalogNodeField::Comment,
+            });
+            let abstract_node = node_is_abstract(entry);
+            if kind == NodeKind::Script && !abstract_node {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::Invocation,
+                });
+            }
+            if !node_is_pure(entry) {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::Effects,
+                });
+            }
+            targets.push(CatalogFocus::Node {
+                index,
+                field: CatalogNodeField::TypeParams,
+            });
+            for pin_index in 0..node_pins(entry, false).len() {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::InputName(pin_index),
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::InputType(pin_index),
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::InputValueClass(pin_index),
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::InputDefault(pin_index),
+                });
+            }
+            for pin_index in 0..node_pins(entry, true).len() {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::OutputName(pin_index),
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::OutputType(pin_index),
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::OutputValueClass(pin_index),
+                });
+                if abstract_node {
+                    targets.push(CatalogFocus::Node {
+                        index,
+                        field: CatalogNodeField::OutputMock(pin_index),
+                    });
+                }
+            }
+            if node_has_error(entry) {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::ErrorName,
+                });
+            }
+        }
+        targets
+    }
+
+    pub(crate) fn cycle_focus(&mut self, backwards: bool) {
+        let targets = self.focus_targets();
+        if targets.is_empty() {
+            self.focus = None;
+            return;
+        }
+        let next = self
+            .focus
+            .as_ref()
+            .and_then(|current| targets.iter().position(|target| target == current))
+            .map(|position| {
+                if backwards {
+                    (position + targets.len() - 1) % targets.len()
+                } else {
+                    (position + 1) % targets.len()
+                }
+            })
+            .unwrap_or(if backwards { targets.len() - 1 } else { 0 });
+        self.focus_on(targets[next].clone());
+    }
+}
+
+pub(crate) fn node_kind_name(entry: &Value) -> &str {
+    entry
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("script")
+}
+
+pub(crate) fn node_is_primitive(entry: &Value) -> bool {
+    node_kind_name(entry) == "primitive"
+}
+
+pub(crate) fn node_is_builtin(entry: &Value) -> bool {
+    node_kind_name(entry) == "builtin"
+}
+
+pub(crate) fn node_is_fixed_contract(entry: &Value) -> bool {
+    node_is_primitive(entry) || node_is_builtin(entry)
+}
+
+fn node_kind_from_entry(entry: &Value) -> NodeKind {
+    match node_kind_name(entry) {
+        "graph" => NodeKind::Graph,
+        "primitive" => NodeKind::Primitive,
+        "builtin" => NodeKind::Builtin,
+        _ => NodeKind::Script,
+    }
+}
+
+fn conversion_definition(name: &str, entry: &Value) -> NodeDefinition {
+    let mut definition = NodeDefinition::builtin(name, 0, 0);
+    definition.kind = node_kind_from_entry(entry);
+    definition.intrinsic = entry
+        .get("intrinsic")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    definition
+}
+
+fn invocation_from_raw(raw: Option<&Value>) -> NodeInvocation {
+    match raw {
+        Some(Value::String(text)) => normalize_invocation(Some(text.as_str())).unwrap_or_default(),
+        _ => NodeInvocation::Stateless,
+    }
+}
+
+pub(crate) fn node_invocation(entry: &Value) -> NodeInvocation {
+    invocation_from_raw(entry.get("invocation"))
+}
+
+fn node_invocation_label_raw(raw: Option<&Value>) -> &'static str {
+    match invocation_from_raw(raw) {
+        NodeInvocation::Persistent => "Persistent",
+        NodeInvocation::Stateless => "Stateless",
+    }
+}
+
+fn node_invocation_label_from_map(entry: &Map<String, Value>) -> &'static str {
+    node_invocation_label_raw(entry.get("invocation"))
+}
+
+fn string_array(raw: Option<&Value>) -> Vec<String> {
+    raw.and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn node_effects(entry: &Value) -> Vec<String> {
+    string_array(entry.get("effects"))
+}
+
+fn node_effects_from_map(entry: &Map<String, Value>) -> Vec<String> {
+    string_array(entry.get("effects"))
+}
+
+pub(crate) fn node_type_params(entry: &Value) -> Vec<String> {
+    string_array(entry.get("typeParams"))
+}
+
+fn node_type_params_from_map(entry: &Map<String, Value>) -> Vec<String> {
+    string_array(entry.get("typeParams"))
+}
+
+pub(crate) fn node_is_pure(entry: &Value) -> bool {
+    node_exec(entry) == (0, 0)
+}
+
+fn node_exec_from_map(entry: &Map<String, Value>) -> (u64, u64) {
+    let exec = entry.get("exec");
+    (
+        exec.and_then(|exec| exec.get("in"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        exec.and_then(|exec| exec.get("out"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    )
+}
+
+fn normalize_node_error_type(entry: &mut Map<String, Value>) {
+    let Some(error) = entry.get_mut("error").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(current) = error.get("type").and_then(Value::as_str) else {
+        return;
+    };
+    if let Ok(normalized) = normalize_error_pin_type(current)
+        && normalized != current
+    {
+        error.insert("type".into(), Value::String(normalized));
+    }
+}
+
+pub(crate) fn pin_value_class(pin: &Value) -> Option<String> {
+    pin.get("valueClass")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+pub(crate) fn node_intrinsic(entry: &Value) -> String {
+    entry
+        .get("intrinsic")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 fn pin_field_value(pin: Option<&Value>, field: &CatalogNodeField) -> String {
@@ -842,6 +1561,14 @@ fn pin_field_value(pin: Option<&Value>, field: &CatalogNodeField) -> String {
             pin.get("mock")
                 .map(|value| serde_json::to_string(value).unwrap_or_default())
                 .unwrap_or_default()
+        }
+        CatalogNodeField::InputValueClass(pin_index)
+        | CatalogNodeField::OutputValueClass(pin_index) => {
+            let _ = pin_index;
+            pin.get("valueClass")
+                .and_then(Value::as_str)
+                .unwrap_or("Auto")
+                .to_string()
         }
         _ => String::new(),
     }
@@ -1004,19 +1731,7 @@ impl SaberApp {
         let Some(state) = self.active_catalog_mut() else {
             return;
         };
-        match &focus {
-            CatalogFocus::Search => {
-                state.focus = Some(CatalogFocus::Search);
-            }
-            CatalogFocus::Node { .. } => {
-                let same = state.focus.as_ref() == Some(&focus);
-                if !same {
-                    let value = state.field_value(&focus);
-                    state.field = TextField::new(value);
-                    state.focus = Some(focus);
-                }
-            }
-        }
+        state.focus_on(focus);
         cx.notify();
     }
 
@@ -1037,6 +1752,13 @@ impl SaberApp {
             cx.notify();
             return true;
         }
+        if key == "tab" && !ctrl && !alt {
+            if let Some(state) = self.active_catalog_mut() {
+                state.cycle_focus(keystroke.modifiers.shift);
+            }
+            cx.notify();
+            return true;
+        }
         let entries = self.catalog_entries();
         let Some(state) = self.active_catalog_mut() else {
             return false;
@@ -1045,37 +1767,201 @@ impl SaberApp {
             cx.notify();
             return true;
         };
-        let changed = match &focus {
-            CatalogFocus::Search => apply_text_field_key(
-                &mut state.search,
-                &key,
-                keystroke.key_char.as_deref(),
-                ctrl,
-                alt,
-            ),
-            CatalogFocus::Node { .. } => {
-                let changed = apply_text_field_key(
-                    &mut state.field,
+        let navigation = matches!(
+            key.as_str(),
+            "space"
+                | " "
+                | "enter"
+                | "left"
+                | "arrowleft"
+                | "right"
+                | "arrowright"
+                | "up"
+                | "arrowup"
+                | "down"
+                | "arrowdown"
+        );
+        let backwards = matches!(key.as_str(), "left" | "arrowleft" | "up" | "arrowup");
+        let selector_field = matches!(
+            &focus,
+            CatalogFocus::Node {
+                field: CatalogNodeField::Invocation
+                    | CatalogNodeField::InputValueClass(_)
+                    | CatalogNodeField::OutputValueClass(_),
+                ..
+            } | CatalogFocus::Type {
+                field: CatalogTypeField::Kind,
+                ..
+            }
+        );
+        let mut status_override: Option<String> = None;
+        let mut revalidate = false;
+        let changed = if selector_field {
+            if !navigation {
+                false
+            } else {
+                match &focus {
+                    CatalogFocus::Node {
+                        index,
+                        field: CatalogNodeField::Invocation,
+                    } => match state.toggle_node_invocation(*index) {
+                        Ok(()) => {
+                            revalidate = true;
+                            status_override = Some("Updated node invocation".to_string());
+                            true
+                        }
+                        Err(error) => {
+                            status_override = Some(error);
+                            false
+                        }
+                    },
+                    CatalogFocus::Node {
+                        index,
+                        field: CatalogNodeField::InputValueClass(pin_index),
+                    } => {
+                        state.cycle_pin_value_class(*index, false, *pin_index, backwards);
+                        revalidate = true;
+                        status_override = Some("Updated pin value class".to_string());
+                        true
+                    }
+                    CatalogFocus::Node {
+                        index,
+                        field: CatalogNodeField::OutputValueClass(pin_index),
+                    } => {
+                        state.cycle_pin_value_class(*index, true, *pin_index, backwards);
+                        revalidate = true;
+                        status_override = Some("Updated pin value class".to_string());
+                        true
+                    }
+                    CatalogFocus::Type {
+                        index,
+                        field: CatalogTypeField::Kind,
+                    } => {
+                        state.cycle_type_kind(*index, backwards);
+                        revalidate = true;
+                        status_override = Some("Updated type kind".to_string());
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        } else {
+            let changed = match &focus {
+                CatalogFocus::Search => apply_text_field_key(
+                    &mut state.search,
                     &key,
                     keystroke.key_char.as_deref(),
                     ctrl,
                     alt,
-                );
-                if changed {
-                    state.apply_focus_field();
+                ),
+                CatalogFocus::Node { .. } | CatalogFocus::Type { .. } => {
+                    let changed = apply_text_field_key(
+                        &mut state.field,
+                        &key,
+                        keystroke.key_char.as_deref(),
+                        ctrl,
+                        alt,
+                    );
+                    if changed {
+                        state.apply_focus_field();
+                    }
+                    changed
                 }
-                changed
+            };
+            if changed {
+                revalidate = true;
             }
+            changed
         };
-        if changed {
+        if changed || revalidate {
             state.revalidate(&entries);
-            if let Some(state) = self.active_catalog_mut() {
-                state.drop_target = None;
-            }
+            state.drop_target = None;
+        }
+        if let Some(status) = status_override {
+            self.status = status;
+        } else if changed {
             self.status = "Editing catalog".into();
         }
         cx.notify();
         true
+    }
+
+    pub(crate) fn catalog_set_node_kind(
+        &mut self,
+        index: usize,
+        graph_kind: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut result = Ok(());
+        if self.with_active_catalog(|state| {
+            result = state.set_node_kind(index, graph_kind);
+        }) {
+            match result {
+                Ok(()) => self.status = "Updated node kind".into(),
+                Err(error) => self.status = error,
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn catalog_toggle_invocation(&mut self, index: usize, cx: &mut Context<Self>) {
+        let mut result = Ok(());
+        if self.with_active_catalog(|state| {
+            result = state.toggle_node_invocation(index);
+        }) {
+            match result {
+                Ok(()) => self.status = "Updated node invocation".into(),
+                Err(error) => self.status = error,
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn catalog_cycle_pin_value_class(
+        &mut self,
+        index: usize,
+        outputs: bool,
+        pin_index: usize,
+        backwards: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.with_active_catalog(|state| {
+            state.cycle_pin_value_class(index, outputs, pin_index, backwards);
+        }) {
+            self.status = "Updated pin value class".into();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn catalog_add_type(
+        &mut self,
+        kind: saber_core::model::TypeDeclKind,
+        cx: &mut Context<Self>,
+    ) {
+        let mut added = None;
+        if self.with_active_catalog(|state| {
+            added = state.add_type(kind);
+            if let Some(name) = &added {
+                state.types_collapsed = false;
+                if let Some(index) = state
+                    .type_names()
+                    .iter()
+                    .position(|candidate| candidate == name)
+                {
+                    state.focus_on(CatalogFocus::Type {
+                        index,
+                        field: CatalogTypeField::Name,
+                    });
+                    // Start with an empty edit field so typing replaces the
+                    // generated placeholder name; leaving focus keeps it.
+                    state.field = TextField::new("");
+                }
+            }
+        }) && let Some(name) = added
+        {
+            self.status = format!("Added type '{name}'");
+            cx.notify();
+        }
     }
 
     pub(crate) fn catalog_add_node(&mut self, cx: &mut Context<Self>) {
