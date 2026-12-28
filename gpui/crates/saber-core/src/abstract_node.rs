@@ -38,6 +38,7 @@ pub fn contract_from_definition(definition: &NodeDefinition) -> AbstractContract
                 name: pin.name.clone(),
                 data_type: pin.data_type.clone(),
                 mock: None,
+                value_class: pin.value_class.clone(),
             })
             .collect(),
         outputs: definition
@@ -47,6 +48,7 @@ pub fn contract_from_definition(definition: &NodeDefinition) -> AbstractContract
                 name: pin.name.clone(),
                 data_type: pin.data_type.clone(),
                 mock: pin.mock.clone(),
+                value_class: pin.value_class.clone(),
             })
             .collect(),
         error_enabled: definition.error.is_some(),
@@ -400,6 +402,7 @@ pub fn contract_pin_input_from_text(
         name: name.trim().to_string(),
         data_type: data_type.trim().to_string(),
         mock: parse_mock_text(mock_text)?,
+        value_class: None,
     })
 }
 
@@ -798,11 +801,13 @@ mod tests {
                 name: "x".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: Some(json!(42)),
+                value_class: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
@@ -852,11 +857,13 @@ mod tests {
                 name: "x".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: Some(json!(7)),
+                value_class: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
@@ -1281,17 +1288,20 @@ mod tests {
                     name: "x".into(),
                     data_type: "int".into(),
                     mock: None,
+                    value_class: None,
                 },
                 PinInput {
                     name: "y".into(),
                     data_type: "int".into(),
                     mock: None,
+                    value_class: None,
                 },
             ],
             outputs: vec![PinInput {
                 name: "sum".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             error_enabled: false,
             error_name: "error".into(),

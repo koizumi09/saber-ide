@@ -1,15 +1,46 @@
 use super::*;
 use crate::input::apply_text_field_key;
 use saber_core::graph_node::GraphNodeMode;
+use saber_core::model::NodeInvocation;
 use saber_core::node_contract::{
     NodeContractEditInput, script_relative_name, update_existing_node_contract,
     validate_node_contract_edit,
 };
 
+pub(crate) const VALUE_CLASS_OPTIONS: &[Option<&str>] = &[
+    None,
+    Some("copy"),
+    Some("immutable"),
+    Some("shared"),
+    Some("affine"),
+    Some("linear"),
+];
+
 #[derive(Clone, Debug)]
 pub(crate) struct ContractPinField {
     pub(crate) name: TextField,
     pub(crate) data_type: TextField,
+    pub(crate) value_class: Option<String>,
+}
+
+impl ContractPinField {
+    pub(crate) fn value_class_label(&self) -> &str {
+        self.value_class.as_deref().unwrap_or("Auto")
+    }
+
+    pub(crate) fn cycle_value_class(&mut self, backwards: bool) {
+        let current = self.value_class.as_deref();
+        let index = VALUE_CLASS_OPTIONS
+            .iter()
+            .position(|option| *option == current)
+            .unwrap_or(0);
+        let next = if backwards {
+            (index + VALUE_CLASS_OPTIONS.len() - 1) % VALUE_CLASS_OPTIONS.len()
+        } else {
+            (index + 1) % VALUE_CLASS_OPTIONS.len()
+        };
+        self.value_class = VALUE_CLASS_OPTIONS[next].map(str::to_string);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,12 +48,15 @@ pub(crate) enum EditContractFocus {
     LanguageVersion,
     ScriptFile,
     Comment,
+    Effects,
+    TypeParams,
     InputName(usize),
     InputType(usize),
+    InputValueClass(usize),
     OutputName(usize),
     OutputType(usize),
+    OutputValueClass(usize),
     ErrorName,
-    ErrorType,
 }
 
 #[derive(Clone, Debug)]
@@ -39,9 +73,19 @@ pub(crate) struct EditNodeContractState {
     pub(crate) outputs: Vec<ContractPinField>,
     pub(crate) error_enabled: bool,
     pub(crate) error_name: TextField,
-    pub(crate) error_type: TextField,
+    pub(crate) invocation: NodeInvocation,
+    pub(crate) effects: TextField,
+    pub(crate) type_params: TextField,
     pub(crate) focus: EditContractFocus,
     pub(crate) error: Option<String>,
+}
+
+fn split_contract_list(text: &str) -> Vec<String> {
+    text.split(|ch: char| ch == ',' || ch.is_whitespace())
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 impl EditNodeContractState {
@@ -77,6 +121,7 @@ impl EditNodeContractState {
                 .map(|pin| ContractPinField {
                     name: TextField::new(pin.name.clone()),
                     data_type: TextField::new(pin.data_type.clone()),
+                    value_class: pin.value_class.clone(),
                 })
                 .collect(),
             outputs: definition
@@ -85,6 +130,7 @@ impl EditNodeContractState {
                 .map(|pin| ContractPinField {
                     name: TextField::new(pin.name.clone()),
                     data_type: TextField::new(pin.data_type.clone()),
+                    value_class: pin.value_class.clone(),
                 })
                 .collect(),
             error_enabled: definition.error.is_some()
@@ -96,13 +142,13 @@ impl EditNodeContractState {
                     .map(|pin| pin.name.clone())
                     .unwrap_or_else(|| "error".into()),
             ),
-            error_type: TextField::new(
-                definition
-                    .error
-                    .as_ref()
-                    .map(|pin| pin.data_type.clone())
-                    .unwrap_or_else(|| "string".into()),
-            ),
+            invocation: if graph {
+                NodeInvocation::Stateless
+            } else {
+                definition.invocation
+            },
+            effects: TextField::new(definition.effects.join(", ")),
+            type_params: TextField::new(definition.type_params.join(", ")),
             focus: if graph {
                 EditContractFocus::Comment
             } else {
@@ -114,6 +160,14 @@ impl EditNodeContractState {
 
     pub(crate) fn is_graph(&self) -> bool {
         self.definition.kind == NodeKind::Graph
+    }
+
+    pub(crate) fn is_pure(&self) -> bool {
+        if self.is_graph() {
+            self.graph_mode == GraphNodeMode::Pure
+        } else {
+            !self.exec_in && !self.exec_out
+        }
     }
 
     pub(crate) fn contract(&self) -> NodeContractEditInput {
@@ -139,6 +193,12 @@ impl EditNodeContractState {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
                     mock: None,
+                    value_class: pin
+                        .value_class
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|class| !class.is_empty())
+                        .map(str::to_string),
                 })
                 .collect(),
             outputs: self
@@ -148,13 +208,72 @@ impl EditNodeContractState {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
                     mock: None,
+                    value_class: pin
+                        .value_class
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|class| !class.is_empty())
+                        .map(str::to_string),
                 })
                 .collect(),
             error_enabled: self.error_enabled
                 && (!self.is_graph() || self.graph_mode == GraphNodeMode::Control),
             error_name: self.error_name.value.clone(),
-            error_type: self.error_type.value.clone(),
-            invocation: saber_core::model::NodeInvocation::Stateless,
+            error_type: "Error".into(),
+            invocation: if self.is_graph() {
+                NodeInvocation::Stateless
+            } else {
+                self.invocation
+            },
+            effects: if self.is_pure() {
+                Vec::new()
+            } else {
+                split_contract_list(&self.effects.value)
+            },
+            type_params: split_contract_list(&self.type_params.value),
+        }
+    }
+
+    pub(crate) fn set_invocation(&mut self, invocation: NodeInvocation) {
+        if self.is_graph() {
+            self.invocation = NodeInvocation::Stateless;
+            return;
+        }
+        self.invocation = invocation;
+        if invocation == NodeInvocation::Persistent {
+            self.exec_in = true;
+            self.exec_out = true;
+        }
+        self.error = None;
+    }
+
+    pub(crate) fn toggle_exec_in(&mut self) {
+        self.exec_in = !self.exec_in;
+        if !self.exec_in && !self.exec_out {
+            self.error_enabled = false;
+            self.effects = TextField::new("");
+        }
+        self.clamp_focus();
+    }
+
+    pub(crate) fn toggle_exec_out(&mut self) {
+        self.exec_out = !self.exec_out;
+        if !self.exec_in && !self.exec_out {
+            self.error_enabled = false;
+            self.effects = TextField::new("");
+        }
+        self.clamp_focus();
+    }
+
+    pub(crate) fn cycle_value_class(&mut self, outputs: bool, index: usize, backwards: bool) {
+        let pin = if outputs {
+            self.outputs.get_mut(index)
+        } else {
+            self.inputs.get_mut(index)
+        };
+        if let Some(pin) = pin {
+            pin.cycle_value_class(backwards);
+            self.error = None;
         }
     }
 
@@ -165,17 +284,22 @@ impl EditNodeContractState {
             fields.push(EditContractFocus::ScriptFile);
         }
         fields.push(EditContractFocus::Comment);
+        if !self.is_pure() {
+            fields.push(EditContractFocus::Effects);
+        }
+        fields.push(EditContractFocus::TypeParams);
         for index in 0..self.inputs.len() {
             fields.push(EditContractFocus::InputName(index));
             fields.push(EditContractFocus::InputType(index));
+            fields.push(EditContractFocus::InputValueClass(index));
         }
         for index in 0..self.outputs.len() {
             fields.push(EditContractFocus::OutputName(index));
             fields.push(EditContractFocus::OutputType(index));
+            fields.push(EditContractFocus::OutputValueClass(index));
         }
-        if self.error_enabled {
+        if self.error_enabled && (!self.is_graph() || self.graph_mode == GraphNodeMode::Control) {
             fields.push(EditContractFocus::ErrorName);
-            fields.push(EditContractFocus::ErrorType);
         }
         fields
     }
@@ -211,6 +335,7 @@ impl EditNodeContractState {
         let pin = ContractPinField {
             name: TextField::new(""),
             data_type: TextField::new("int"),
+            value_class: None,
         };
         if outputs {
             self.outputs.push(pin);
@@ -250,6 +375,7 @@ impl EditNodeContractState {
         self.graph_mode = mode;
         if mode != GraphNodeMode::Control {
             self.error_enabled = false;
+            self.effects = TextField::new("");
         }
         self.clamp_focus();
     }
@@ -271,6 +397,16 @@ impl EditNodeContractState {
             EditContractFocus::Comment => {
                 apply_text_field_key(&mut self.comment, key, key_char, ctrl, alt)
             }
+            EditContractFocus::Effects => {
+                if self.is_pure() {
+                    false
+                } else {
+                    apply_text_field_key(&mut self.effects, key, key_char, ctrl, alt)
+                }
+            }
+            EditContractFocus::TypeParams => {
+                apply_text_field_key(&mut self.type_params, key, key_char, ctrl, alt)
+            }
             EditContractFocus::InputName(index) => {
                 if let Some(pin) = self.inputs.get_mut(index) {
                     apply_text_field_key(&mut pin.name, key, key_char, ctrl, alt)
@@ -285,6 +421,17 @@ impl EditNodeContractState {
                     false
                 }
             }
+            EditContractFocus::InputValueClass(index) => match key {
+                "space" | " " | "right" | "arrowright" | "down" | "arrowdown" => {
+                    self.cycle_value_class(false, index, false);
+                    true
+                }
+                "left" | "arrowleft" | "up" | "arrowup" => {
+                    self.cycle_value_class(false, index, true);
+                    true
+                }
+                _ => false,
+            },
             EditContractFocus::OutputName(index) => {
                 if let Some(pin) = self.outputs.get_mut(index) {
                     apply_text_field_key(&mut pin.name, key, key_char, ctrl, alt)
@@ -299,11 +446,19 @@ impl EditNodeContractState {
                     false
                 }
             }
+            EditContractFocus::OutputValueClass(index) => match key {
+                "space" | " " | "right" | "arrowright" | "down" | "arrowdown" => {
+                    self.cycle_value_class(true, index, false);
+                    true
+                }
+                "left" | "arrowleft" | "up" | "arrowup" => {
+                    self.cycle_value_class(true, index, true);
+                    true
+                }
+                _ => false,
+            },
             EditContractFocus::ErrorName => {
                 apply_text_field_key(&mut self.error_name, key, key_char, ctrl, alt)
-            }
-            EditContractFocus::ErrorType => {
-                apply_text_field_key(&mut self.error_type, key, key_char, ctrl, alt)
             }
         };
         if changed {

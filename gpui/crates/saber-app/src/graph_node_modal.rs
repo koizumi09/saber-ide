@@ -51,6 +51,7 @@ impl UseGraphNodeState {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
                     mock: None,
+                    value_class: None,
                 })
                 .collect(),
             outputs: self
@@ -60,6 +61,7 @@ impl UseGraphNodeState {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
                     mock: None,
+                    value_class: None,
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.mode == GraphNodeMode::Control,

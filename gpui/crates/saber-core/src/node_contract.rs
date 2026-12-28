@@ -1,15 +1,19 @@
 //! Editing contracts for existing non-abstract catalog nodes.
 
 use crate::catalog::{
-    basename, escapes_root, is_absolute_path, normalize_error_pin_type, normalize_relative_path,
-    resolve_relative, validate_invocation_for_node,
+    basename, escapes_root, is_absolute_path, normalize_effects_for_exec, normalize_error_pin_type,
+    normalize_relative_path, resolve_relative, validate_invocation_for_node,
+    validate_pin_value_class_for_type,
 };
 use crate::graph_node::{GraphNodeInput, GraphNodeMode, validate_graph_node_edit_input};
-use crate::model::{ExecSpec, NodeDefinition, NodeInvocation, NodeKind, ProjectModel};
+use crate::model::{
+    ExecSpec, NodeDefinition, NodeInvocation, NodeKind, NominalTypeDecl, ProjectModel,
+};
 use crate::scaffold::{
     PinInput, is_language_keyword, is_node_identifier, script_extension,
     validate_pin_type_for_language_in_context,
 };
+use crate::schema::is_reserved_type_name;
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +31,8 @@ pub struct NodeContractEditInput {
     pub error_name: String,
     pub error_type: String,
     pub invocation: NodeInvocation,
+    pub effects: Vec<String>,
+    pub type_params: Vec<String>,
 }
 
 pub fn relative_to_directory(directory: &str, path: &str) -> String {
@@ -39,6 +45,95 @@ pub fn relative_to_directory(directory: &str, path: &str) -> String {
         .strip_prefix(&prefix)
         .unwrap_or(normalized.as_str())
         .to_string()
+}
+
+fn normalize_contract_type_params(
+    params: &[String],
+    definition: &NodeDefinition,
+) -> Result<Vec<String>, Vec<String>> {
+    let mut normalized = Vec::with_capacity(params.len());
+    let mut errors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (index, raw) in params.iter().enumerate() {
+        let param = raw.trim();
+        if param.is_empty() {
+            errors.push(format!("Type parameter {} is required.", index + 1));
+            continue;
+        }
+        if !is_node_identifier(param) {
+            errors.push(format!(
+                "Type parameter '{param}' must be a valid identifier."
+            ));
+            continue;
+        }
+        if is_reserved_type_name(param) {
+            errors.push(format!(
+                "Type parameter '{param}' cannot shadow a canonical/prelude type."
+            ));
+            continue;
+        }
+        if definition.types.iter().any(|decl| decl.name == param) {
+            errors.push(format!(
+                "Type parameter '{param}' conflicts with declared nominal type '{param}'."
+            ));
+            continue;
+        }
+        if !seen.insert(param.to_string()) {
+            errors.push(format!("Type parameter '{param}' is duplicated."));
+            continue;
+        }
+        normalized.push(param.to_string());
+    }
+    if errors.is_empty() {
+        Ok(normalized)
+    } else {
+        Err(errors)
+    }
+}
+
+fn normalize_contract_effects(exec: ExecSpec, effects: &[String]) -> Result<Vec<String>, String> {
+    let trimmed: Vec<String> = effects
+        .iter()
+        .map(|label| label.trim().to_string())
+        .collect();
+    normalize_effects_for_exec(exec, &trimmed).map_err(|error| format!("Effects: {error}"))
+}
+
+fn validate_pin_value_classes(
+    pins: &[PinInput],
+    side: &str,
+    type_params: &[String],
+    types: &[NominalTypeDecl],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (index, pin) in pins.iter().enumerate() {
+        let Some(raw_class) = pin.value_class.as_deref() else {
+            continue;
+        };
+        let class = raw_class.trim();
+        let prefix = format!("{side} {}", index + 1);
+        if let Err(error) =
+            validate_pin_value_class_for_type(pin.data_type.trim(), class, type_params, types)
+        {
+            errors.push(format!("{prefix} value class: {error}"));
+        }
+    }
+    errors
+}
+
+fn filtered_type_constraints(existing: Option<&Value>, type_params: &[String]) -> Option<Value> {
+    let source = existing?.as_object()?;
+    let mut filtered = Map::new();
+    for (param, values) in source {
+        if type_params.iter().any(|declared| declared == param) {
+            filtered.insert(param.clone(), values.clone());
+        }
+    }
+    if filtered.is_empty() {
+        None
+    } else {
+        Some(Value::Object(filtered))
+    }
 }
 
 fn validate_script_contract(
@@ -74,6 +169,38 @@ fn validate_script_contract(
     {
         errors.push(format!("Invocation: {error}"));
     }
+    let type_params = match normalize_contract_type_params(&input.type_params, definition) {
+        Ok(params) => params,
+        Err(type_param_errors) => {
+            errors.extend(type_param_errors);
+            input
+                .type_params
+                .iter()
+                .map(|param| param.trim().to_string())
+                .filter(|param| {
+                    !param.is_empty()
+                        && is_node_identifier(param)
+                        && !is_reserved_type_name(param)
+                        && !definition.types.iter().any(|decl| decl.name == *param)
+                })
+                .collect()
+        }
+    };
+    if let Err(error) = normalize_contract_effects(exec, &input.effects) {
+        errors.push(error);
+    }
+    errors.extend(validate_pin_value_classes(
+        &input.inputs,
+        "Input",
+        &type_params,
+        &definition.types,
+    ));
+    errors.extend(validate_pin_value_classes(
+        &input.outputs,
+        "Output",
+        &type_params,
+        &definition.types,
+    ));
 
     let script_file = input.script_file.trim();
     let extension = script_extension(language);
@@ -122,7 +249,7 @@ fn validate_script_contract(
         } else if let Some(error) = validate_pin_type_for_language_in_context(
             language,
             data_type,
-            &definition.type_params,
+            &type_params,
             &definition.types,
         ) {
             errors.push(format!("{prefix} type: {error}"));
@@ -144,7 +271,7 @@ fn validate_script_contract(
         } else if let Some(error) = validate_pin_type_for_language_in_context(
             language,
             data_type,
-            &definition.type_params,
+            &type_params,
             &definition.types,
         ) {
             errors.push(format!("{prefix} type: {error}"));
@@ -208,6 +335,49 @@ pub fn validate_node_contract_edit(
                     "Graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control).".into(),
                 );
             }
+            let type_params = match normalize_contract_type_params(&input.type_params, definition) {
+                Ok(params) => params,
+                Err(type_param_errors) => {
+                    errors.extend(type_param_errors);
+                    input
+                        .type_params
+                        .iter()
+                        .map(|param| param.trim().to_string())
+                        .filter(|param| {
+                            !param.is_empty()
+                                && is_node_identifier(param)
+                                && !is_reserved_type_name(param)
+                                && !definition.types.iter().any(|decl| decl.name == *param)
+                        })
+                        .collect()
+                }
+            };
+            let exec = if input.exec_in == 0 && input.exec_out == 0 {
+                ExecSpec {
+                    exec_in: 0,
+                    exec_out: 0,
+                }
+            } else {
+                ExecSpec {
+                    exec_in: 1,
+                    exec_out: 1,
+                }
+            };
+            if let Err(error) = normalize_contract_effects(exec, &input.effects) {
+                errors.push(error);
+            }
+            errors.extend(validate_pin_value_classes(
+                &input.inputs,
+                "Input",
+                &type_params,
+                &definition.types,
+            ));
+            errors.extend(validate_pin_value_classes(
+                &input.outputs,
+                "Output",
+                &type_params,
+                &definition.types,
+            ));
             errors
         }
         NodeKind::Script => validate_script_contract(project, definition, input),
@@ -246,11 +416,19 @@ fn preserve_pin_metadata(pins: &[PinInput], existing_raw: Option<&Value>) -> Val
                         candidate.get("name").and_then(Value::as_str) == Some(pin.name.trim())
                     })
                 {
-                    for key in ["default", "mock", "valueClass"] {
+                    for key in ["default", "mock"] {
                         if let Some(value) = existing_pin.get(key) {
                             object.insert(key.into(), value.clone());
                         }
                     }
+                }
+                if let Some(value_class) = pin
+                    .value_class
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|class| !class.is_empty())
+                {
+                    object.insert("valueClass".into(), json!(value_class));
                 }
                 Value::Object(object)
             })
@@ -284,22 +462,54 @@ pub fn update_existing_node_contract(
         return Err("Primitive and built-in nodes do not have editable contracts.".into());
     }
     let existing = existing_entry(existing_text, &definition.name)?;
+    let type_params = normalize_contract_type_params(&input.type_params, definition)
+        .map_err(|errors| errors.join("\n"))?;
     let mut metadata = existing.clone();
     metadata.remove("abstract");
+    let exec = if definition.kind == NodeKind::Graph {
+        let (exec_in, exec_out) = if input.exec_in == 0 && input.exec_out == 0 {
+            (0, 0)
+        } else {
+            (1, 1)
+        };
+        if input.invocation == NodeInvocation::Persistent {
+            return Err(
+                "Invocation: persistent invocation is supported only for script nodes".into(),
+            );
+        }
+        ExecSpec { exec_in, exec_out }
+    } else {
+        ExecSpec {
+            exec_in: input.exec_in as usize,
+            exec_out: input.exec_out as usize,
+        }
+    };
+    let effects = normalize_contract_effects(exec, &input.effects)?;
+    let value_class_errors =
+        validate_pin_value_classes(&input.inputs, "Input", &type_params, &definition.types)
+            .into_iter()
+            .chain(validate_pin_value_classes(
+                &input.outputs,
+                "Output",
+                &type_params,
+                &definition.types,
+            ))
+            .collect::<Vec<_>>();
+    if !value_class_errors.is_empty() {
+        return Err(value_class_errors.join("\n"));
+    }
     if definition.kind == NodeKind::Graph {
         let graph_file = definition
             .graph
             .as_deref()
             .map(|path| relative_to_directory(&definition.directory, path))
             .ok_or_else(|| "Graph node has no graph file.".to_string())?;
-        let (exec_in, exec_out) = if input.exec_in == 0 && input.exec_out == 0 {
-            (0, 0)
-        } else {
-            (1, 1)
-        };
         metadata.insert("kind".into(), json!("graph"));
         metadata.insert("graph".into(), json!(graph_file));
-        metadata.insert("exec".into(), json!({ "in": exec_in, "out": exec_out }));
+        metadata.insert(
+            "exec".into(),
+            json!({ "in": exec.exec_in, "out": exec.exec_out }),
+        );
         metadata.insert(
             "inputs".into(),
             preserve_pin_metadata(&input.inputs, existing.get("inputs")),
@@ -309,7 +519,7 @@ pub fn update_existing_node_contract(
             preserve_pin_metadata(&input.outputs, existing.get("outputs")),
         );
         metadata.remove("invocation");
-        if input.error_enabled && exec_in == 1 && exec_out == 1 {
+        if input.error_enabled && exec.exec_in == 1 && exec.exec_out == 1 {
             let error_type = normalize_error_pin_type(&input.error_type)
                 .map_err(|error| format!("Error pin type: {error}"))?;
             metadata.insert(
@@ -361,16 +571,30 @@ pub fn update_existing_node_contract(
         } else {
             metadata.remove("error");
         }
-        let exec = ExecSpec {
-            exec_in: input.exec_in as usize,
-            exec_out: input.exec_out as usize,
-        };
         validate_invocation_for_node(input.invocation, NodeKind::Script, false, exec)
             .map_err(|error| format!("Invocation: {error}"))?;
         if input.invocation == NodeInvocation::Persistent {
             metadata.insert("invocation".into(), json!("persistent"));
         } else {
             metadata.remove("invocation");
+        }
+    }
+    if type_params.is_empty() {
+        metadata.remove("typeParams");
+    } else {
+        metadata.insert("typeParams".into(), json!(type_params));
+    }
+    if effects.is_empty() {
+        metadata.remove("effects");
+    } else {
+        metadata.insert("effects".into(), json!(effects));
+    }
+    match filtered_type_constraints(existing.get("typeConstraints"), &type_params) {
+        Some(constraints) => {
+            metadata.insert("typeConstraints".into(), constraints);
+        }
+        None => {
+            metadata.remove("typeConstraints");
         }
     }
     if input.comment.trim().is_empty() {
@@ -484,16 +708,20 @@ mod tests {
                 name: "x".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "Error".into(),
             invocation: NodeInvocation::Stateless,
+            effects: Vec::new(),
+            type_params: Vec::new(),
         }
     }
 
@@ -585,6 +813,7 @@ mod tests {
         let definition = definition();
         let mut edit = input();
         edit.invocation = NodeInvocation::Persistent;
+        edit.effects = vec!["time".into()];
         assert!(validate_node_contract_edit(&project, &definition, &edit).is_empty());
         let updated = update_existing_node_contract(catalog, &definition, &edit).unwrap();
         let parsed: Value = serde_json::from_str(&updated).unwrap();
@@ -630,6 +859,169 @@ mod tests {
         graph_edit.invocation = NodeInvocation::Persistent;
         let errors = validate_node_contract_edit(&project, &graph, &graph_edit).join("\n");
         assert!(errors.contains("script nodes"), "{errors}");
+    }
+
+    #[test]
+    fn writes_and_removes_effects_type_params_and_value_classes_preserving_metadata() {
+        let catalog = r#"{
+          "version": 1,
+          "extensions": { "keep": true },
+          "types": [
+            { "name": "Point", "kind": "record", "fields": [
+              { "name": "x", "type": "int" },
+              { "name": "y", "type": "int" }
+            ] }
+          ],
+          "nodes": {
+            "increment": {
+              "kind": "script",
+              "language": "python",
+              "languageVersion": "3.14",
+              "script": "scripts/math.py",
+              "exec": { "in": 1, "out": 1 },
+              "effects": ["time"],
+              "typeParams": ["T"],
+              "typeConstraints": { "T": ["int"], "Old": ["string"] },
+              "custom": { "keep": 1 },
+              "inputs": [{ "name": "x", "type": "int", "default": 2, "valueClass": "copy" }],
+              "outputs": [{ "name": "result", "type": "int" }]
+            }
+          }
+        }"#;
+        let project = project();
+        let mut definition = definition();
+        definition.types = vec![NominalTypeDecl {
+            name: "Point".into(),
+            kind: crate::model::TypeDeclKind::Record,
+            type_params: Vec::new(),
+            fields: vec![
+                crate::model::TypeField {
+                    name: "x".into(),
+                    data_type: "int".into(),
+                },
+                crate::model::TypeField {
+                    name: "y".into(),
+                    data_type: "int".into(),
+                },
+            ],
+            variants: Vec::new(),
+            alias_type: None,
+        }];
+        let mut edit = input();
+        edit.effects = vec!["fs.read".into(), "time".into()];
+        edit.type_params = vec!["T".into()];
+        edit.inputs[0].data_type = "T".into();
+        edit.inputs[0].value_class = Some("copy".into());
+        edit.outputs[0].data_type = "Point".into();
+        edit.outputs[0].value_class = Some("immutable".into());
+        assert!(
+            validate_node_contract_edit(&project, &definition, &edit).is_empty(),
+            "{:?}",
+            validate_node_contract_edit(&project, &definition, &edit)
+        );
+        let updated = update_existing_node_contract(catalog, &definition, &edit).unwrap();
+        let parsed: Value = serde_json::from_str(&updated).unwrap();
+        let node = &parsed["nodes"]["increment"];
+        assert_eq!(node["effects"], json!(["fs.read", "time"]));
+        assert_eq!(node["typeParams"], json!(["T"]));
+        assert_eq!(node["typeConstraints"], json!({ "T": ["int"] }));
+        assert_eq!(node["inputs"][0]["valueClass"], "copy");
+        assert_eq!(node["inputs"][0]["default"], 2);
+        assert_eq!(node["outputs"][0]["valueClass"], "immutable");
+        assert_eq!(node["custom"], json!({ "keep": 1 }));
+        assert_eq!(parsed["version"], 1);
+        assert_eq!(parsed["extensions"], json!({ "keep": true }));
+        assert!(parsed["types"].is_array());
+
+        // Removing valueClass, effects, typeParams drops the metadata and stale constraints.
+        let mut cleared = edit.clone();
+        cleared.effects.clear();
+        cleared.type_params.clear();
+        cleared.inputs[0].data_type = "int".into();
+        cleared.outputs[0].data_type = "int".into();
+        cleared.inputs[0].value_class = None;
+        cleared.outputs[0].value_class = None;
+        let updated = update_existing_node_contract(&updated, &definition, &cleared).unwrap();
+        let parsed: Value = serde_json::from_str(&updated).unwrap();
+        let node = &parsed["nodes"]["increment"];
+        assert!(node.get("effects").is_none());
+        assert!(node.get("typeParams").is_none());
+        assert!(node.get("typeConstraints").is_none());
+        assert!(node["inputs"][0].get("valueClass").is_none());
+        assert!(node["outputs"][0].get("valueClass").is_none());
+        assert_eq!(node["inputs"][0]["default"], 2);
+
+        // Invalid value class for a fixed-class type and an undeclared nominal type.
+        let mut bad_class = edit.clone();
+        bad_class.inputs[0].data_type = "int".into();
+        bad_class.inputs[0].value_class = Some("immutable".into());
+        let errors = validate_node_contract_edit(&project, &definition, &bad_class).join("\n");
+        assert!(errors.contains("valueClass"), "{errors}");
+        assert!(update_existing_node_contract(catalog, &definition, &bad_class).is_err());
+
+        let mut bad_nominal = edit.clone();
+        bad_nominal.language = "rust".into();
+        bad_nominal.outputs[0].data_type = "Missing".into();
+        bad_nominal.outputs[0].value_class = None;
+        let errors = validate_node_contract_edit(&project, &definition, &bad_nominal).join("\n");
+        assert!(
+            errors.contains("Missing") || errors.contains("unsupported type"),
+            "{errors}"
+        );
+    }
+
+    #[test]
+    fn rejects_pure_effects_and_invalid_type_params_and_graph_invocation_writes() {
+        let catalog = r#"{
+          "nodes": {
+            "increment": {
+              "language": "python",
+              "languageVersion": "3.14",
+              "script": "scripts/math.py",
+              "exec": { "in": 1, "out": 1 },
+              "inputs": [{ "name": "x", "type": "int" }],
+              "outputs": [{ "name": "result", "type": "int" }]
+            }
+          }
+        }"#;
+        let project = project();
+        let definition = definition();
+        let mut pure = input();
+        pure.exec_in = 0;
+        pure.exec_out = 0;
+        pure.effects = vec!["time".into()];
+        let errors = validate_node_contract_edit(&project, &definition, &pure).join("\n");
+        assert!(
+            errors.contains("pure") && errors.contains("effects"),
+            "{errors}"
+        );
+        assert!(update_existing_node_contract(catalog, &definition, &pure).is_err());
+
+        let mut bad_params = input();
+        bad_params.type_params = vec!["T".into(), "T".into(), "int".into(), "1bad".into()];
+        let errors = validate_node_contract_edit(&project, &definition, &bad_params).join("\n");
+        assert!(errors.contains("duplicated"), "{errors}");
+        assert!(errors.contains("canonical/prelude"), "{errors}");
+        assert!(errors.contains("identifier"), "{errors}");
+        assert!(update_existing_node_contract(catalog, &definition, &bad_params).is_err());
+
+        let mut graph_def = definition.clone();
+        graph_def.kind = NodeKind::Graph;
+        graph_def.graph = Some("scripts/graph.excalidraw".into());
+        let mut graph_edit = input();
+        graph_edit.invocation = NodeInvocation::Persistent;
+        assert!(update_existing_node_contract(catalog, &graph_def, &graph_edit).is_err());
+
+        // Pure graph nodes cannot declare effects either.
+        let mut graph_pure = input();
+        graph_pure.exec_in = 0;
+        graph_pure.exec_out = 0;
+        graph_pure.effects = vec!["net".into()];
+        let errors = validate_node_contract_edit(&project, &graph_def, &graph_pure).join("\n");
+        assert!(
+            errors.contains("pure") && errors.contains("effects"),
+            "{errors}"
+        );
     }
 
     #[test]

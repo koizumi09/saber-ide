@@ -1,6 +1,7 @@
 use super::*;
 use crate::graph_node_modal::write_new_graph_node_files;
 use crate::input::apply_text_field_key;
+use saber_core::model::NodeInvocation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NewNodeLanguage {
@@ -56,7 +57,6 @@ pub(crate) enum NewNodeFocus {
     OutputMock(usize),
     Comment,
     ErrorName,
-    ErrorType,
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +87,7 @@ pub(crate) struct NewNodeState {
     pub(crate) outputs: Vec<NewNodePinField>,
     pub(crate) error_enabled: bool,
     pub(crate) error_name: TextField,
-    pub(crate) error_type: TextField,
+    pub(crate) invocation: NodeInvocation,
     pub(crate) prompt: TextField,
     pub(crate) autonomous: bool,
     pub(crate) focus: NewNodeFocus,
@@ -124,7 +124,7 @@ impl NewNodeState {
             }],
             error_enabled: false,
             error_name: TextField::new("error"),
-            error_type: TextField::new("string"),
+            invocation: NodeInvocation::Stateless,
             prompt: TextField::new(""),
             autonomous: false,
             focus: NewNodeFocus::Name,
@@ -147,6 +147,39 @@ impl NewNodeState {
         }
     }
 
+    pub(crate) fn can_be_persistent(&self) -> bool {
+        self.language != NewNodeLanguage::Graph && !self.is_abstract
+    }
+
+    pub(crate) fn effective_invocation(&self) -> NodeInvocation {
+        if self.can_be_persistent() {
+            self.invocation
+        } else {
+            NodeInvocation::Stateless
+        }
+    }
+
+    pub(crate) fn set_invocation(&mut self, invocation: NodeInvocation) {
+        if invocation == NodeInvocation::Persistent && !self.can_be_persistent() {
+            return;
+        }
+        self.invocation = invocation;
+        if invocation == NodeInvocation::Persistent {
+            self.exec_in = true;
+            self.exec_out = true;
+        }
+        self.error = None;
+    }
+
+    pub(crate) fn toggle_invocation(&mut self) {
+        let next = if self.invocation == NodeInvocation::Persistent {
+            NodeInvocation::Stateless
+        } else {
+            NodeInvocation::Persistent
+        };
+        self.set_invocation(next);
+    }
+
     pub(crate) fn graph_node_input(&self) -> GraphNodeInput {
         GraphNodeInput {
             name: self.name.value.clone(),
@@ -158,6 +191,7 @@ impl NewNodeState {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
                     mock: None,
+                    value_class: None,
                 })
                 .collect(),
             outputs: self
@@ -173,11 +207,12 @@ impl NewNodeState {
                     } else {
                         None
                     },
+                    value_class: None,
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.error_pins_available(),
             error_name: self.error_name.value.clone(),
-            error_type: self.error_type.value.clone(),
+            error_type: "Error".into(),
             is_abstract: self.is_abstract,
             comment: self.comment.value.clone(),
         }
@@ -198,6 +233,7 @@ impl NewNodeState {
                     name: pin.name.value.clone(),
                     data_type: pin.data_type.value.clone(),
                     mock: None,
+                    value_class: None,
                 })
                 .collect(),
             outputs: self
@@ -213,14 +249,15 @@ impl NewNodeState {
                     } else {
                         None
                     },
+                    value_class: None,
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.error_pins_available(),
             error_name: self.error_name.value.clone(),
-            error_type: self.error_type.value.clone(),
+            error_type: "Error".into(),
             is_abstract: self.is_abstract,
             comment: self.comment.value.clone(),
-            invocation: saber_core::model::NodeInvocation::Stateless,
+            invocation: self.effective_invocation(),
         }
     }
 
@@ -310,6 +347,7 @@ impl NewNodeState {
             self.agent_enabled = false;
             self.contract_expanded = false;
             self.graph_mode = GraphNodeMode::Control;
+            self.invocation = NodeInvocation::Stateless;
         } else {
             if was_graph {
                 self.agent_enabled = true;
@@ -404,7 +442,6 @@ impl NewNodeState {
             }
             if self.error_enabled && self.error_pins_available() {
                 fields.push(NewNodeFocus::ErrorName);
-                fields.push(NewNodeFocus::ErrorType);
             }
         }
         fields
@@ -478,9 +515,6 @@ impl NewNodeState {
             }
             NewNodeFocus::ErrorName => {
                 apply_text_field_key(&mut self.error_name, key, key_char, ctrl, alt)
-            }
-            NewNodeFocus::ErrorType => {
-                apply_text_field_key(&mut self.error_type, key, key_char, ctrl, alt)
             }
         };
         if changed && focus == NewNodeFocus::Name {
