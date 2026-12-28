@@ -330,6 +330,41 @@ impl SaberApp {
 
         let node_id = node.id.clone();
         let node_id_right = node.id.clone();
+        let order_numbers = effective_order_numbers(&graph.graph, &graph.selected_nodes);
+        let order_badge = order_numbers.get(&node.id).map(|number| {
+            let active = graph.selected_node.as_deref() == Some(node.id.as_str());
+            let diameter = (18.0 * zoom).clamp(9.0, 18.0);
+            let font_size = (9.0 * zoom).clamp(6.0, 10.0);
+            let (border, fill, text) = if active {
+                (
+                    rgba(with_alpha(WARNING, 0x7a)),
+                    rgba(with_alpha(WARNING, 0x29)),
+                    rgb(WARNING),
+                )
+            } else {
+                (
+                    rgba(with_alpha(ACCENT, 0x52)),
+                    rgba(with_alpha(ACCENT, 0x1f)),
+                    rgb(ACCENT),
+                )
+            };
+            div()
+                .id(format!("node-order-{}", node.id))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(diameter))
+                .h(px(diameter))
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .bg(fill)
+                .text_size(px(font_size))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(text)
+                .child(number.to_string())
+        });
         let title_edit = graph
             .node_title_edit
             .as_ref()
@@ -423,7 +458,8 @@ impl SaberApp {
                             .text_size(px(kind_size))
                             .text_color(rgb(MUTED))
                             .child(kind_label),
-                    ),
+                    )
+                    .children(order_badge),
             )
             .children(pins)
             .into_any_element()
@@ -815,6 +851,7 @@ impl SaberApp {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .capture_any_mouse_up(cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_pinch(cx.listener(Self::on_pinch))
             .on_drag_move::<SidebarNodeDrag>(cx.listener(
                 |app, event: &DragMoveEvent<SidebarNodeDrag>, _window, _cx| {
                     let origin = app.canvas_origin.get();

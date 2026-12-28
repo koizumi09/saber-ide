@@ -751,7 +751,7 @@ impl SaberApp {
                     self.status = match selected {
                         Some(node) => format!("Selected {node}"),
                         None => {
-                            "Ready · drag background to select · Alt/middle-drag pan · scroll to zoom · drag a node".into()
+                            "Ready · drag background to select · Alt/middle-drag or scroll to pan · Ctrl+scroll or pinch to zoom · drag a node".into()
                         }
                     };
                 }
@@ -877,12 +877,53 @@ impl SaberApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scroll_y = match event.delta {
-            ScrollDelta::Pixels(delta) => delta.y.as_f32(),
-            ScrollDelta::Lines(delta) => delta.y * 14.0,
-        };
         let anchor = self.canvas_local(event.position);
-        let factor = (scroll_y * 0.002).exp();
+        let zoom = event.modifiers.control;
+        if zoom {
+            // Ctrl+scroll (and Ctrl+two-finger drag) zooms around the cursor.
+            let scroll_y = match event.delta {
+                ScrollDelta::Pixels(delta) => delta.y.as_f32(),
+                ScrollDelta::Lines(delta) => delta.y * 14.0,
+            };
+            let factor = (scroll_y * 0.002).exp();
+            if let Some(graph) = self.active_graph_mut() {
+                graph.viewport.zoom_at(anchor, factor);
+                graph.pointer_world = graph.viewport.screen_to_world(anchor);
+                self.status = format!("Zoom {:.0}%", graph.viewport.zoom * 100.0);
+            }
+        } else {
+            // Two-finger drags pan the canvas. WSLg and the X11 backend deliver
+            // touchpad scrolling as wheel line deltas, so treat those as pan
+            // too (with a coarser step) instead of zooming.
+            let pan = match event.delta {
+                ScrollDelta::Pixels(delta) => Vec2::new(delta.x.as_f32(), -delta.y.as_f32()),
+                ScrollDelta::Lines(delta) => Vec2::new(delta.x * 36.0, -delta.y * 36.0),
+            };
+            if let Some(graph) = self.active_graph_mut() {
+                graph.viewport.pan_by(pan);
+                graph.pointer_world = graph.viewport.screen_to_world(anchor);
+                self.status = "Pan canvas".into();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn on_pinch(
+        &mut self,
+        event: &PinchEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+            || event.delta.abs() < f32::EPSILON
+        {
+            return;
+        }
+        let factor = 1.0 + event.delta;
+        if factor <= 0.0 {
+            return;
+        }
+        let anchor = self.canvas_local(event.position);
         if let Some(graph) = self.active_graph_mut() {
             graph.viewport.zoom_at(anchor, factor);
             graph.pointer_world = graph.viewport.screen_to_world(anchor);

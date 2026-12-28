@@ -40,7 +40,7 @@ For local development:
 ```bash
 # In ../saber-foundry
 cargo build
-# Then launch the GPUI IDE (run.sh auto-detects ../saber-foundry/target/debug/saber)
+# Then launch the GPUI IDE (run.sh prefers ../saber-foundry/target/release/saber, then target/debug/saber)
 ./gpui/run.sh [project-path]
 # Or point it explicitly:
 SABER_CLI=/path/to/saber ./gpui/run.sh [project-path]

@@ -2,7 +2,10 @@ use super::*;
 use crate::hint_mode::HintMode;
 use crate::icons::icon_svg;
 use crate::shell_ui::{custom_nodes_for_panel, file_icon_name, graph_languages_in_graph};
-use gpui::{Modifiers, MouseButton, TestAppContext};
+use gpui::{
+    Modifiers, MouseButton, PinchEvent, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
+    TouchPhase,
+};
 use saber_core::model::{NodeInvocation, TypeDeclKind};
 
 fn manual_new_node_state(name: &str) -> NewNodeState {
@@ -30,6 +33,187 @@ fn screen_point(
         let screen = graph.viewport.world_to_screen(world);
         point(px(origin.x + screen.x), px(origin.y + screen.y))
     })
+}
+
+#[gpui::test]
+async fn node_order_numbers_drive_tab_cycling_and_orphan_selection(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+    let order = app.read_with(cx, |app, _| {
+        default_node_order(&app.active_graph().unwrap().graph)
+    });
+    assert!(order.len() >= 3);
+
+    // Tab cycles nodes in default addition order, Shift+Tab backwards.
+    cx.simulate_keystrokes("tab");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.selected_nodes, vec![order[0].clone()]);
+        assert_eq!(graph.selected_node.as_deref(), Some(order[0].as_str()));
+    });
+    cx.simulate_keystrokes("tab");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.selected_nodes, vec![order[1].clone()]);
+    });
+    cx.simulate_keystrokes("shift-tab");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.selected_nodes, vec![order[0].clone()]);
+    });
+
+    // With multiple nodes selected, Tab moves the active node within the
+    // preserved selection order (matching the displayed order badges).
+    app.update(cx, |app, _| {
+        let graph = app.active_graph_mut().unwrap();
+        graph.selected_nodes = vec![order[2].clone(), order[0].clone()];
+        graph.selected_node = Some(order[2].clone());
+    });
+    let numbers = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        effective_order_numbers(&graph.graph, &graph.selected_nodes)
+    });
+    assert_eq!(numbers.get(&order[2]), Some(&1));
+    assert_eq!(numbers.get(&order[0]), Some(&2));
+    cx.simulate_keystrokes("tab");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(
+            graph.selected_nodes,
+            vec![order[2].clone(), order[0].clone()]
+        );
+        assert_eq!(graph.selected_node.as_deref(), Some(order[0].as_str()));
+    });
+    cx.simulate_keystrokes("shift-tab");
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.selected_node.as_deref(), Some(order[2].as_str()));
+    });
+
+    // Holding Tab selects orphaned nodes (the newly inserted literal is
+    // disconnected from the graph).
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("literal");
+    cx.simulate_keystrokes("enter");
+    let orphan_id = app.read_with(cx, |app, _| {
+        app.active_graph().unwrap().selected_node.clone().unwrap()
+    });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("tab").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert_eq!(graph.selected_nodes, vec![orphan_id.clone()]);
+        assert_eq!(graph.selected_node.as_deref(), Some(orphan_id.as_str()));
+    });
+
+    // Holding Tab with an unrelated selection collapses to no selection when
+    // no selected node is orphaned.
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("tab");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_graph().unwrap().selected_nodes,
+            vec![order[0].clone()]
+        );
+    });
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("tab").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.active_graph().unwrap().selected_nodes.is_empty());
+    });
+}
+
+#[gpui::test]
+async fn touchpad_scroll_pans_canvas_and_ctrl_scroll_or_pinch_zooms(cx: &mut TestAppContext) {
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+    let position = app.read_with(cx, |app, _| {
+        let origin = app.canvas_origin.get();
+        point(px(origin.x + 200.0), px(origin.y + 150.0))
+    });
+    let (pan, zoom) = app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        (graph.viewport.pan, graph.viewport.zoom)
+    });
+
+    // A precise two-finger drag pans the canvas without zooming.
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(12.0), px(-24.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!((graph.viewport.pan.x - (pan.x + 12.0)).abs() < 0.01);
+        assert!((graph.viewport.pan.y - (pan.y + 24.0)).abs() < 0.01);
+        assert!((graph.viewport.zoom - zoom).abs() < f32::EPSILON);
+    });
+
+    // Line-based wheel deltas (mouse wheels, X11, WSLg touchpads) pan as well,
+    // with a coarser step so a two-finger drag still makes progress under WSLg.
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(1.0, -2.0)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!((graph.viewport.pan.x - (pan.x + 12.0 + 36.0)).abs() < 0.01);
+        assert!((graph.viewport.pan.y - (pan.y + 24.0 + 72.0)).abs() < 0.01);
+        assert!((graph.viewport.zoom - zoom).abs() < f32::EPSILON);
+    });
+
+    // Ctrl + wheel notches zoom around the cursor.
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0.0, 1.0)),
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    let wheel_zoom = app.read_with(cx, |app, _| app.active_graph().unwrap().viewport.zoom);
+    assert!(wheel_zoom > zoom);
+
+    // Ctrl + precise two-finger drag also zooms instead of panning.
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    let ctrl_zoom = app.read_with(cx, |app, _| app.active_graph().unwrap().viewport.zoom);
+    assert!(ctrl_zoom > wheel_zoom);
+
+    // Trackpad pinch zooms around the gesture position.
+    cx.simulate_event(PinchEvent {
+        position,
+        delta: 0.2,
+        modifiers: Modifiers::default(),
+        phase: TouchPhase::Moved,
+    });
+    let pinch_zoom = app.read_with(cx, |app, _| app.active_graph().unwrap().viewport.zoom);
+    assert!((pinch_zoom - ctrl_zoom * 1.2).abs() < 0.001);
 }
 
 #[gpui::test]

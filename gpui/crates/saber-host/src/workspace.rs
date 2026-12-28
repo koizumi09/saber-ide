@@ -1021,8 +1021,8 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
 fn sibling_rust_cli_candidates() -> Vec<PathBuf> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     [
-        "../../../../saber-foundry/target/debug/saber",
         "../../../../saber-foundry/target/release/saber",
+        "../../../../saber-foundry/target/debug/saber",
     ]
     .into_iter()
     .map(|relative| manifest.join(relative))
@@ -1083,7 +1083,7 @@ pub(crate) fn resolve_backend() -> Result<ResolvedBackend, String> {
     }
     if mode == "rust" || mode == "rust-cli" {
         return discover_rust_cli_backend().ok_or_else(|| {
-            "Rust Saber CLI not found (set SABER_CLI or build saber-foundry/target/debug/saber)"
+            "Rust Saber CLI not found (set SABER_CLI or build saber-foundry/target/release/saber)"
                 .to_string()
         });
     }

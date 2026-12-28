@@ -1065,6 +1065,16 @@ impl SaberApp {
                 cx.stop_propagation();
                 return;
             }
+            if key == "tab" && !ctrl && !alt {
+                if event.is_held {
+                    self.select_orphan_nodes();
+                } else {
+                    self.cycle_graph_selection(keystroke.modifiers.shift);
+                }
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             if self.binding_matches("insertNode", event, false) {
                 self.open_node_search(SearchMode::Insert, window, cx);
                 cx.stop_propagation();
@@ -1091,6 +1101,7 @@ impl SaberApp {
                 return;
             }
             if self.binding_matches("firstSelected", event, false) {
+                let mut center_id = None;
                 if let Some(graph) = self.active_graph_mut() {
                     graph.sync_selection();
                     if let Some(id) = graph
@@ -1100,13 +1111,19 @@ impl SaberApp {
                         .or_else(|| default_node_order(&graph.graph).first().cloned())
                     {
                         graph.select_only_node(&id);
+                        center_id = Some(id);
                     }
+                }
+                if let Some(id) = center_id {
+                    self.center_graph_node(&id);
+                    self.status = format!("Selected {id}");
                 }
                 cx.notify();
                 cx.stop_propagation();
                 return;
             }
             if self.binding_matches("lastSelected", event, false) {
+                let mut center_id = None;
                 if let Some(graph) = self.active_graph_mut() {
                     graph.sync_selection();
                     if let Some(id) = graph
@@ -1116,7 +1133,12 @@ impl SaberApp {
                         .or_else(|| default_node_order(&graph.graph).last().cloned())
                     {
                         graph.select_only_node(&id);
+                        center_id = Some(id);
                     }
+                }
+                if let Some(id) = center_id {
+                    self.center_graph_node(&id);
+                    self.status = format!("Selected {id}");
                 }
                 cx.notify();
                 cx.stop_propagation();

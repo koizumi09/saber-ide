@@ -878,6 +878,153 @@ impl SaberApp {
         }
     }
 
+    /// Centers the active graph's viewport on a node without changing zoom.
+    pub(crate) fn center_graph_node(&mut self, node_id: &str) {
+        let size = self.canvas_size.get();
+        let Some(graph) = self.active_graph_mut() else {
+            return;
+        };
+        let Some((center_x, center_y)) = graph
+            .graph
+            .node(node_id)
+            .map(|node| (node.x + node.width * 0.5, node.y + node.height * 0.5))
+        else {
+            return;
+        };
+        let zoom = graph.viewport.zoom;
+        graph.viewport.pan = Vec2::new(
+            size.x * 0.5 - center_x * zoom,
+            size.y * 0.5 - center_y * zoom,
+        );
+    }
+
+    /// Tab/Shift+Tab selection cycling, mirroring the legacy Tauri UI:
+    /// cycles nodes in default addition order, or the active node within a
+    /// multi-node selection (preserving selection order for numbered wiring).
+    pub(crate) fn cycle_graph_selection(&mut self, backwards: bool) {
+        let mut center_id = None;
+        let mut status = None;
+        if let Some(graph) = self.active_graph_mut() {
+            graph.sync_selection();
+            if graph.selected_nodes.len() > 1 {
+                let order = graph.selected_nodes.clone();
+                let current = graph.selected_node.clone();
+                let index = current
+                    .as_deref()
+                    .and_then(|active| order.iter().position(|id| id == active));
+                let len = order.len();
+                let next_index = match index {
+                    Some(index) => {
+                        if backwards {
+                            (index + len - 1) % len
+                        } else {
+                            (index + 1) % len
+                        }
+                    }
+                    None => 0,
+                };
+                let next = order[next_index].clone();
+                graph.selected_node = Some(next.clone());
+                graph.selected_wire = None;
+                graph.selected_comment = None;
+                center_id = Some(next.clone());
+                status = Some(format!("Active {next}"));
+            } else {
+                let order = default_node_order(&graph.graph);
+                if order.is_empty() {
+                    return;
+                }
+                let len = order.len();
+                let index = if graph.selected_nodes.len() == 1 {
+                    graph
+                        .selected_nodes
+                        .first()
+                        .and_then(|id| order.iter().position(|candidate| candidate == id))
+                } else {
+                    None
+                };
+                let next_index = match index {
+                    Some(index) => {
+                        if backwards {
+                            (index + len - 1) % len
+                        } else {
+                            (index + 1) % len
+                        }
+                    }
+                    None => {
+                        if backwards {
+                            len - 1
+                        } else {
+                            0
+                        }
+                    }
+                };
+                let next = order[next_index].clone();
+                graph.select_only_node(&next);
+                center_id = Some(next.clone());
+                status = Some(format!("Selected {next}"));
+            }
+        }
+        if let Some(id) = center_id {
+            self.center_graph_node(&id);
+        }
+        if let Some(status) = status {
+            self.status = status;
+        }
+    }
+
+    /// Holding Tab selects unreachable/orphaned nodes, or collapses an
+    /// existing selection to its orphaned nodes.
+    pub(crate) fn select_orphan_nodes(&mut self) {
+        let mut center_id = None;
+        let mut status = None;
+        if let Some(graph) = self.active_graph_mut() {
+            graph.sync_selection();
+            let orphans = orphan_node_ids(&graph.graph);
+            let orphan_set: HashSet<String> = orphans.iter().cloned().collect();
+            if graph.selected_nodes.is_empty() {
+                if orphans.is_empty() {
+                    status = Some("No orphaned nodes".into());
+                } else {
+                    graph.selected_nodes = orphans.clone();
+                    graph.selected_node = orphans.first().cloned();
+                    graph.selected_wire = None;
+                    graph.selected_comment = None;
+                    center_id = orphans.first().cloned();
+                    status = Some(format!(
+                        "Selected {} orphaned node{}",
+                        orphans.len(),
+                        if orphans.len() == 1 { "" } else { "s" }
+                    ));
+                }
+            } else {
+                let kept: Vec<String> = graph
+                    .selected_nodes
+                    .iter()
+                    .filter(|id| orphan_set.contains(*id))
+                    .cloned()
+                    .collect();
+                if kept.is_empty() {
+                    graph.clear_selection();
+                    status = Some("No orphaned nodes in the current selection".into());
+                } else {
+                    center_id = kept.first().cloned();
+                    let first = kept[0].clone();
+                    graph.selected_nodes = kept;
+                    graph.selected_node = Some(first);
+                    graph.selected_wire = None;
+                    graph.selected_comment = None;
+                }
+            }
+        }
+        if let Some(id) = center_id {
+            self.center_graph_node(&id);
+        }
+        if let Some(status) = status {
+            self.status = status;
+        }
+    }
+
     pub(crate) fn navigate_graph(&mut self, direction: DirectionKey) {
         let size = self.canvas_size.get();
         let moved = {

@@ -30,8 +30,8 @@ fi
 unset SABER_FOUNDRY_PYTHONPATH
 if [[ -z "${SABER_CLI:-}" ]]; then
   for candidate in \
-    "$REPO_DIR/../saber-foundry/target/debug/saber" \
-    "$REPO_DIR/../saber-foundry/target/release/saber"; do
+    "$REPO_DIR/../saber-foundry/target/release/saber" \
+    "$REPO_DIR/../saber-foundry/target/debug/saber"; do
     if [[ -x "$candidate" ]]; then
       export SABER_CLI="$candidate"
       break

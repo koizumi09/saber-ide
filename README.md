@@ -7,7 +7,7 @@ The retired Svelte 5 + Tauri 2 IDE is preserved on the `legacy-tauri` branch.
 ## Requirements
 
 - Rust 1.101+ (`gpui = 0.3.0` uses APIs stabilized in 1.101)
-- A built Saber Foundry CLI (`../saber-foundry/target/debug/saber` or `target/release/saber`), or set `SABER_CLI`
+- A built Saber Foundry CLI (`../saber-foundry/target/release/saber` preferred, or `target/debug/saber`), or set `SABER_CLI`. Release is selected first because the runtime overhead per node is much lower.
 - Linux Wayland/X11 development libraries (Vulkan/Wayland/X11/XKB/fontconfig) to build and run the GPUI app
 
 ## Build and run
@@ -20,7 +20,7 @@ cd ../saber-ide
 ./gpui/run.sh [project-path]                 # incremental build + launch
 ```
 
-`gpui/run.sh` unsets `SABER_FOUNDRY_PYTHONPATH`, auto-detects the sibling Rust `saber` CLI under `../saber-foundry/target/{debug,release}/saber`, and can be overridden with `SABER_CLI`.
+`gpui/run.sh` unsets `SABER_FOUNDRY_PYTHONPATH`, auto-detects the sibling Rust `saber` CLI under `../saber-foundry/target/{release,debug}/saber`, and can be overridden with `SABER_CLI`.
 
 Run directly with Cargo:
 
@@ -63,7 +63,7 @@ App config is stored at `$SABER_IDE_CONFIG_DIR/config.json` if set, else `$XDG_C
 ## Features
 
 - Project tree and open graph/text tabs with unsaved-change confirmation, save/undo/redo, rename/delete, and recent projects
-- Canvas authoring: palette insert/search, pin-drag and best-effort wiring, multi-select/marquee, node drag/move/navigation, Delete/Backspace, node/wire/comment context actions, clipboard copy/cut/paste/duplicate, wire waypoints, straight/curved/orthogonal wire styles with rounded elbows, grid snapping
+- Canvas authoring: palette insert/search, pin-drag and best-effort wiring, multi-select/marquee, node drag/move/navigation, Delete/Backspace, node/wire/comment context actions, clipboard copy/cut/paste/duplicate, wire waypoints, straight/curved/orthogonal wire styles with rounded elbows, grid snapping, Alt/middle-drag panning, scroll/two-finger touchpad panning, Ctrl+scroll and pinch zooming, per-node order badges (addition order, or selection order for wiring)
 - Nested graph overlays with breadcrumb/back/close, mounted levels, cycle/duplicate-editor guards
 - Comments (`C` free note, `Shift+C` area note): inline edit, drag/resize, sticky nodes, color/background styling
 - Node contract editing: literal values, event names/signals/mode, `.vars` bindings, start/return/break_tuple pins, dynamic exec pins, callable reference/frozen, abstract-node contracts and output mocks
@@ -94,7 +94,9 @@ Default graph shortcuts (remappable in Settings → Keyboard Shortcuts):
 | Select first/last selected node | `[` / `]` |
 | Add free comment / area comment | `c` / `Shift+C` |
 
-Fixed shortcuts include Save, Undo/Redo, Run, `Ctrl+Enter`, `F5`, `Ctrl+A`, `Escape`, `Delete`/`Backspace`, and `Tab`. `Tab` cycles nodes in default order (or within a selection); holding `Tab` selects orphaned nodes.
+Fixed shortcuts include Save, Undo/Redo, Run, `Ctrl+Enter`, `F5`, `Ctrl+A`, `Escape`, `Delete`/`Backspace`, and `Tab`.
+
+Every node shows an order number badge: default addition order normally, or selection order (1, 2, 3…) while multiple nodes are selected (matching `w` wiring order). `Tab`/`Shift+Tab` cycles nodes in default order, or the active node within a multi-node selection; holding `Tab` selects orphaned nodes (or narrows an existing selection to its orphaned nodes).
 
 ## Creating nodes with OpenCode
 

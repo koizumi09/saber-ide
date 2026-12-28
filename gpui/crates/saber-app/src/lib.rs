@@ -68,9 +68,9 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DragMoveEvent,
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, PathPromptOptions, Pixels, Point, QuitMode, Render, Rgba, ScrollDelta,
-    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowOptions, canvas, div, point, px, size,
+    PathBuilder, PathPromptOptions, PinchEvent, Pixels, Point, QuitMode, Render, Rgba, ScrollDelta,
+    ScrollEvent, ScrollHandle, TitlebarOptions, TouchPhase, Window, WindowBounds,
+    WindowDecorations, WindowOptions, canvas, div, point, px, size,
 };
 use gpui_platform::application;
 use icons::material_icon;
@@ -123,7 +123,7 @@ use saber_core::node_edit::{
     set_callable_frozen, set_event_mode, set_event_name, set_pin_label, set_pin_type,
     sync_callable_reference, sync_event_node, sync_variable_node, update_literal_value,
 };
-use saber_core::order::default_node_order;
+use saber_core::order::{default_node_order, effective_order_numbers, orphan_node_ids};
 use saber_core::report::{format_test_case_io, parse_test_report};
 use saber_core::scaffold::{
     CreateBaseNodeInput, PinInput, PreparedNodeScaffold, catalog_path_for_directory,
@@ -1518,7 +1518,7 @@ impl SaberApp {
         } else {
             app.open_file("reference.excalidraw", cx);
         }
-        app.status = "Ready · drag background to select · Alt/middle-drag pan · scroll to zoom · drag a node".into();
+        app.status = "Ready · drag background to select · Alt/middle-drag or scroll to pan · Ctrl+scroll or pinch to zoom · drag a node".into();
         app
     }
 
