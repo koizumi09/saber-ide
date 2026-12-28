@@ -514,12 +514,12 @@ impl SaberApp {
         let Some((key, node_name)) = self.active_graph().and_then(|graph| {
             let node = graph.graph.node(node_id)?;
             let definition = node.definition.as_ref()?;
-            if definition.kind != saber_core::model::NodeKind::Script {
+            if !can_run_node_tests(definition) {
                 return None;
             }
             Some((node_test_key(definition)?, definition.name.clone()))
         }) else {
-            self.status = "Select a script node before running tests".into();
+            self.status = "Select a node before running tests".into();
             cx.notify();
             return;
         };
@@ -569,7 +569,7 @@ impl SaberApp {
                 .graph
                 .node(node_id)
                 .and_then(|node| node.definition.clone())
-                .filter(|definition| definition.kind == saber_core::model::NodeKind::Script)
+                .filter(can_run_node_tests)
         }) else {
             return;
         };

@@ -35,6 +35,8 @@ pub(crate) use graph_node_modal::{UseGraphNodeFocus, UseGraphNodeState};
 mod icons;
 mod input;
 mod inspector_ui;
+mod intrinsic_picker;
+pub(crate) use intrinsic_picker::{BuiltinsState, IntrinsicPickerState};
 mod modal_actions;
 mod modal_ui;
 mod new_node;
@@ -120,6 +122,9 @@ use saber_core::node_edit::{
     update_literal_value,
 };
 use saber_core::order::default_node_order;
+use saber_core::report::{
+    format_blame, format_details_summary, parse_test_report, truncate_summary,
+};
 use saber_core::scaffold::{
     CreateBaseNodeInput, PinInput, PreparedNodeScaffold, catalog_path_for_directory,
     default_language_version, default_script_file_name, prepare_base_node,
@@ -137,9 +142,9 @@ use saber_host::config::{
 };
 use saber_host::opencode::OpenCodeConnection;
 use saber_host::workspace::{
-    BackendStatus, TestRunResult, backend_status, create_new_text_file, delete_file,
-    python_node_docstring, read_text_file, rename_file, run_node_tests, rust_node_docstring,
-    scan_workspace, write_text_file,
+    BackendStatus, TestRunResult, backend_status, builtins_catalog, create_new_text_file,
+    delete_file, python_node_docstring, read_text_file, rename_file, run_node_tests,
+    rust_node_docstring, scan_workspace, write_text_file,
 };
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -653,6 +658,7 @@ enum Modal {
         world: Vec2,
         screen: Vec2,
     },
+    IntrinsicPicker(IntrinsicPickerState),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -699,6 +705,7 @@ pub struct SaberApp {
     agent_sessions: Vec<AgentSessionEntry>,
     agent_creating: bool,
     new_node_submitting: bool,
+    builtins: BuiltinsState,
     node_test_runs: HashMap<String, NodeTestRunState>,
     sidebar_file_menu: Option<String>,
     explorer_filter: hint_mode::SectionFilter,
@@ -1041,6 +1048,12 @@ fn node_test_key(definition: &NodeDefinition) -> Option<String> {
     Some(format!("{catalog_path}::{}", definition.name))
 }
 
+/// Node tests apply to concrete executable node definitions: non-abstract
+/// scripts and compiler built-in primitives (runtime `.tests` supports both).
+pub(crate) fn can_run_node_tests(definition: &NodeDefinition) -> bool {
+    !definition.abstract_node && matches!(definition.kind, NodeKind::Script | NodeKind::Primitive)
+}
+
 fn find_test_suite<'a>(
     model: &'a ProjectModel,
     definition: &NodeDefinition,
@@ -1115,6 +1128,91 @@ fn summarize_test_case(case: &TestCase) -> String {
     format!("{} · {}", case.name, parts.join(" · "))
 }
 
+fn brief_json(value: Option<&serde_json::Value>, max_chars: usize) -> String {
+    match value {
+        None => "—".into(),
+        Some(value) => {
+            let text = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
+            truncate_summary(&text, max_chars)
+        }
+    }
+}
+
+/// Structured error detail lines shared by the Node Tests output modal and the
+/// inspector's inline test results.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_test_error_lines(
+    category: Option<&str>,
+    code: Option<&str>,
+    error_type: Option<&str>,
+    blame: Option<&saber_core::canvas::CanvasBlame>,
+    details: Option<&serde_json::Value>,
+    trace: Option<&str>,
+    stack: Option<&str>,
+) -> Vec<String> {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let mut lines = Vec::new();
+    let category = clean(category);
+    let code = clean(code);
+    let error_type = clean(error_type);
+    let mut label = String::new();
+    if let Some(category) = category.as_deref() {
+        label.push_str(category);
+    }
+    if let Some(code) = code.as_deref() {
+        if !label.is_empty() {
+            label.push_str(" · ");
+        }
+        label.push_str(code);
+    }
+    if let Some(error_type) = error_type
+        .as_deref()
+        .filter(|value| code.as_deref() != Some(*value))
+    {
+        if !label.is_empty() {
+            label.push_str(" · ");
+        }
+        label.push_str(error_type);
+    }
+    if !label.is_empty() {
+        lines.push(format!("error: {label}"));
+    }
+    if let Some(blame) = blame.and_then(format_blame) {
+        lines.push(format!("blame: {blame}"));
+    }
+    if let Some(details) = details.and_then(|details| format_details_summary(details, 200)) {
+        lines.push(format!("details: {details}"));
+    }
+    if let Some(trace) = clean(trace) {
+        lines.push(format!(
+            "trace: {}",
+            truncate_summary(&trace.replace('\n', " ⏎ "), 240)
+        ));
+    } else if let Some(stack) = clean(stack) {
+        lines.push(format!(
+            "stack: {}",
+            truncate_summary(&stack.replace('\n', " ⏎ "), 240)
+        ));
+    }
+    lines
+}
+
+pub(crate) fn format_test_case_io(case: &saber_core::report::NodeTestCaseResult) -> Option<String> {
+    if case.passed() || (case.expected.is_none() && case.actual.is_none()) {
+        return None;
+    }
+    Some(format!(
+        "expected: {} · actual: {}",
+        brief_json(case.expected.as_ref(), 110),
+        brief_json(case.actual.as_ref(), 110)
+    ))
+}
+
 fn format_node_tests_result(result: Result<TestRunResult, String>) -> (bool, Vec<String>) {
     match result {
         Err(error) => (false, vec![format!("Node tests error: {error}")]),
@@ -1124,65 +1222,62 @@ fn format_node_tests_result(result: Result<TestRunResult, String>) -> (bool, Vec
                 lines.push(message.clone());
             }
             if let Some(report) = &result.report {
-                if let Some(errors) = report.get("errors").and_then(|value| value.as_array()) {
-                    for error in errors {
-                        let text = error
-                            .as_str()
-                            .map(str::to_string)
-                            .or_else(|| {
-                                error
-                                    .get("message")
-                                    .and_then(|value| value.as_str())
-                                    .map(str::to_string)
-                            })
-                            .unwrap_or_else(|| error.to_string());
-                        lines.push(format!("error: {text}"));
-                    }
+                let summary = parse_test_report(report);
+                for error in &summary.errors {
+                    lines.push(format!("error: {error}"));
                 }
-                if let Some(nodes) = report.get("nodes").and_then(|value| value.as_array()) {
-                    for suite in nodes {
-                        let node = suite
-                            .get("node")
-                            .or_else(|| suite.get("nodeName"))
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("?");
-                        let status = suite
-                            .get("status")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("?");
-                        let duration = suite
-                            .get("durationMs")
-                            .and_then(|value| value.as_f64())
-                            .unwrap_or(0.0);
-                        lines.push(format!("{node}: {status} ({duration:.1} ms)"));
-                        if let Some(message) = suite
-                            .get("message")
-                            .and_then(|value| value.as_str())
+                for suite in &summary.nodes {
+                    lines.push(format!(
+                        "{}: {} ({:.1} ms)",
+                        suite.node, suite.status, suite.duration_ms
+                    ));
+                    if let Some(message) = suite
+                        .message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        lines.push(format!("  {message}"));
+                    }
+                    for detail in format_test_error_lines(
+                        suite.category.as_deref(),
+                        suite.code.as_deref(),
+                        suite.error_type.as_deref(),
+                        suite.blame.as_ref(),
+                        suite.details.as_ref(),
+                        suite.trace.as_deref(),
+                        suite.stack.as_deref(),
+                    ) {
+                        lines.push(format!("  {detail}"));
+                    }
+                    for case in &suite.cases {
+                        match case
+                            .message
+                            .as_deref()
+                            .map(str::trim)
                             .filter(|text| !text.is_empty())
                         {
-                            lines.push(format!("  {message}"));
-                        }
-                        if let Some(cases) = suite.get("cases").and_then(|value| value.as_array()) {
-                            for test_case in cases {
-                                let name = test_case
-                                    .get("name")
-                                    .and_then(|value| value.as_str())
-                                    .unwrap_or("?");
-                                let status = test_case
-                                    .get("status")
-                                    .and_then(|value| value.as_str())
-                                    .unwrap_or("?");
-                                let message = test_case
-                                    .get("message")
-                                    .and_then(|value| value.as_str())
-                                    .filter(|text| !text.is_empty());
-                                match message {
-                                    Some(message) => {
-                                        lines.push(format!("  {status} {name}: {message}"))
-                                    }
-                                    None => lines.push(format!("  {status} {name}")),
-                                }
+                            Some(message) => {
+                                lines.push(format!("  {} {}: {message}", case.status, case.name))
                             }
+                            None => lines.push(format!("  {} {}", case.status, case.name)),
+                        }
+                        if let Some(io) = format_test_case_io(case) {
+                            lines.push(format!("    {io}"));
+                        }
+                        for detail in format_test_error_lines(
+                            case.category.as_deref(),
+                            case.code.as_deref(),
+                            case.error_type.as_deref(),
+                            case.blame.as_ref(),
+                            case.details.as_ref(),
+                            case.trace.as_deref(),
+                            case.stack.as_deref(),
+                        ) {
+                            lines.push(format!("    {detail}"));
+                        }
+                        if case.setup_error {
+                            lines.push("    setup error".into());
                         }
                     }
                 }
@@ -1594,6 +1689,7 @@ impl SaberApp {
             agent_sessions: Vec::new(),
             agent_creating: false,
             new_node_submitting: false,
+            builtins: BuiltinsState::NotLoaded,
             node_test_runs: HashMap::new(),
             sidebar_file_menu: None,
             explorer_filter: hint_mode::SectionFilter::new(),

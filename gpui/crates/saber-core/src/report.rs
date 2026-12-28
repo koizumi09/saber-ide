@@ -212,6 +212,76 @@ impl RunFailure {
     }
 }
 
+/// Compact human-readable blame label such as `target add/x` or `operation int.div`.
+/// Returns `None` when no blame field is present.
+pub fn format_blame(blame: &CanvasBlame) -> Option<String> {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let side = clean(blame.side.as_deref());
+    let node = clean(blame.node.as_deref());
+    let pin = clean(blame.pin.as_deref());
+    let mut target = String::new();
+    if let Some(node) = node.as_deref() {
+        target.push_str(node);
+        if let Some(pin) = pin.as_deref() {
+            target.push('/');
+            target.push_str(pin);
+        }
+    } else if let Some(pin) = pin.as_deref() {
+        target.push_str(pin);
+    }
+    let mut parts = Vec::new();
+    if let Some(side) = side {
+        parts.push(side);
+    }
+    if !target.is_empty() {
+        parts.push(target);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+/// Truncate text to at most `max_chars` characters (ellipsis counts as one).
+pub fn truncate_summary(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Compact JSON summary for metadata/details values, truncated safely on char
+/// boundaries. Null, empty objects, and empty arrays return `None`.
+pub fn format_value_summary(value: &Value, max_chars: usize) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    if matches!(value, Value::Object(map) if map.is_empty())
+        || matches!(value, Value::Array(items) if items.is_empty())
+    {
+        return None;
+    }
+    let text = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
+    Some(truncate_summary(&text, max_chars))
+}
+
+/// Compact details-object summary for diagnostics and test failures.
+pub fn format_details_summary(details: &Value, max_chars: usize) -> Option<String> {
+    format_value_summary(details, max_chars)
+}
+
 pub fn format_failure_summary(
     category: Option<&str>,
     code: Option<&str>,
@@ -640,6 +710,54 @@ pub fn parse_node_test_suite(report: &Value) -> Option<NodeTestSuiteResult> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn formats_blame_and_compact_value_summaries() {
+        let blame = CanvasBlame {
+            side: Some("target".into()),
+            node: Some("add".into()),
+            pin: Some("x".into()),
+        };
+        assert_eq!(format_blame(&blame).as_deref(), Some("target add/x"));
+        let blame_no_side = CanvasBlame {
+            side: None,
+            node: Some("node-a".into()),
+            pin: None,
+        };
+        assert_eq!(format_blame(&blame_no_side).as_deref(), Some("node-a"));
+        let blame_pin_only = CanvasBlame {
+            side: Some("worker".into()),
+            node: None,
+            pin: Some("value".into()),
+        };
+        assert_eq!(
+            format_blame(&blame_pin_only).as_deref(),
+            Some("worker value")
+        );
+        assert_eq!(
+            format_blame(&CanvasBlame {
+                side: None,
+                node: None,
+                pin: None
+            }),
+            None
+        );
+
+        assert_eq!(
+            format_details_summary(&json!({ "pin": "x", "expected": "int" }), 120).as_deref(),
+            Some("{\"pin\":\"x\",\"expected\":\"int\"}")
+        );
+        assert!(format_details_summary(&json!(null), 120).is_none());
+        assert!(format_details_summary(&json!({}), 120).is_none());
+        assert!(format_details_summary(&json!([]), 120).is_none());
+        let truncated =
+            format_details_summary(&json!({ "text": "abcdefghijklmnopqrstuvwxyz" }), 10)
+                .expect("summary");
+        assert_eq!(truncated.chars().count(), 10);
+        assert!(truncated.ends_with('…'));
+        // Truncation counts chars, not bytes.
+        assert_eq!(truncate_summary("éééééé", 4).chars().count(), 4);
+    }
 
     #[test]
     fn parses_python_exception_run_failure() {

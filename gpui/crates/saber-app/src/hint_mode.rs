@@ -641,7 +641,7 @@ impl SaberApp {
                     ));
                 }
             }
-            if node.kind == CanvasNodeKind::Script {
+            if node.definition.as_ref().is_some_and(can_run_node_tests) {
                 entries.push(HintEntry::action(
                     format!("run-node-tests-{node_id}"),
                     "Run node tests",
@@ -1821,6 +1821,7 @@ impl SaberApp {
                 | Modal::Signal(_)
                 | Modal::RenameCatalogNode(_)
                 | Modal::RenameFile { .. }
+                | Modal::IntrinsicPicker(_)
                 | Modal::AgentSession { .. },
             ) => true,
             Some(Modal::Settings) => {

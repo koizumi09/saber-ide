@@ -303,6 +303,13 @@ impl SaberApp {
                             cx,
                             |app, _window, cx| app.catalog_add_node(cx),
                         ))
+                        .child(self.small_button(
+                            "catalog-add-primitive".into(),
+                            "+ Add primitive".into(),
+                            false,
+                            cx,
+                            |app, _window, cx| app.open_intrinsic_picker(cx),
+                        ))
                     })
             })
             .when(issue_count > 0, |bar| {

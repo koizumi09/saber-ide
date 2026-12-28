@@ -6748,3 +6748,430 @@ async fn catalog_editor_types_keyboard_cycle_and_metadata_shortcuts(cx: &mut Tes
     });
     let _ = std::fs::remove_dir_all(&temp_root);
 }
+
+fn sample_intrinsic_catalog() -> saber_core::intrinsics::IntrinsicCatalog {
+    saber_core::intrinsics::IntrinsicCatalog::from_json_str(
+        r#"{
+          "version": 1,
+          "semanticsVersion": 1,
+          "nodes": {
+            "bool.not": {
+              "kind": "primitive",
+              "intrinsic": "bool.not",
+              "exec": { "in": 0, "out": 0 },
+              "inputs": [{ "name": "value", "type": "bool" }],
+              "outputs": [{ "name": "result", "type": "bool" }]
+            },
+            "int.add": {
+              "kind": "primitive",
+              "intrinsic": "int.add",
+              "exec": { "in": 0, "out": 0 },
+              "inputs": [{ "name": "x", "type": "int" }, { "name": "y", "type": "int" }],
+              "outputs": [{ "name": "sum", "type": "int" }],
+              "partial": true
+            },
+            "list.get": {
+              "kind": "primitive",
+              "intrinsic": "list.get",
+              "exec": { "in": 0, "out": 0 },
+              "inputs": [{ "name": "list", "type": "list<T>" }, { "name": "index", "type": "int" }],
+              "outputs": [{ "name": "value", "type": "T" }],
+              "typeParams": ["T"],
+              "partial": true
+            },
+            "equal": {
+              "kind": "primitive",
+              "intrinsic": "equal",
+              "exec": { "in": 0, "out": 0 },
+              "inputs": [{ "name": "left", "type": "T" }, { "name": "right", "type": "T" }],
+              "outputs": [{ "name": "equal", "type": "bool" }],
+              "typeParams": ["T"]
+            },
+            "less": {
+              "kind": "primitive",
+              "intrinsic": "less",
+              "exec": { "in": 0, "out": 0 },
+              "inputs": [{ "name": "left", "type": "T" }, { "name": "right", "type": "T" }],
+              "outputs": [{ "name": "less", "type": "bool" }],
+              "typeParams": ["T"],
+              "typeConstraints": { "T": ["int", "float", "string", "bytes"] }
+            }
+          }
+        }"#,
+    )
+    .expect("sample intrinsic catalog parses")
+}
+
+#[test]
+fn intrinsic_picker_state_filters_navigates_and_formats_entries() {
+    let catalog = sample_intrinsic_catalog();
+    let mut state = IntrinsicPickerState::new();
+    assert_eq!(state.filtered(&catalog).len(), 5);
+
+    state.query = TextField::new("polymorphic");
+    let ids: Vec<&str> = state
+        .filtered(&catalog)
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["equal", "less"]);
+    state.move_selection(2, -1);
+    assert_eq!(state.selected, 1);
+    assert_eq!(state.selected_entry(&catalog).unwrap().id, "less");
+    state.move_selection(2, 1);
+    assert_eq!(state.selected, 0);
+    state.page_selection(2, true);
+    assert_eq!(state.selected, 1);
+    state.page_selection(2, false);
+    assert_eq!(state.selected, 0);
+    state.end_selection(2);
+    assert_eq!(state.selected, 1);
+    state.move_selection(0, 1);
+    assert_eq!(state.selected, 0);
+
+    state.query = TextField::new("INT.ADD");
+    let entry = state.selected_entry(&catalog).unwrap();
+    assert_eq!(entry.id, "int.add");
+    let hint = crate::intrinsic_picker::intrinsic_hint(entry);
+    assert!(hint.contains("(x: int, y: int) → (sum: int)"));
+    assert!(hint.contains("partial"));
+
+    state.query = TextField::new("less");
+    let hint = crate::intrinsic_picker::intrinsic_hint(state.selected_entry(&catalog).unwrap());
+    assert!(hint.contains("typeParams: T"));
+    assert!(hint.contains("constraints: T: int | float | string | bytes"));
+
+    state.query = TextField::new("no-such-pin");
+    assert!(state.filtered(&catalog).is_empty());
+    assert!(state.selected_entry(&catalog).is_none());
+
+    assert_eq!(CatalogState::primitive_key_base("int.add"), "int_add");
+    assert_eq!(CatalogState::primitive_key_base("1.x"), "primitive_1_x");
+    assert_eq!(CatalogState::primitive_key_base("  "), "primitive");
+}
+
+#[test]
+fn catalog_editor_insert_primitive_appends_unique_valid_entries() {
+    let doc = r#"{
+      "version": 1,
+      "types": {
+        "Point": { "kind": "record", "fields": [{ "name": "x", "type": "int" }] }
+      },
+      "extensions": { "keep": true },
+      "nodes": {
+        "existing": {
+          "language": "python",
+          "languageVersion": "3.14",
+          "script": "scripts/math.py",
+          "exec": { "in": 1, "out": 1 },
+          "comment": "keep me",
+          "inputs": [{ "name": "a", "type": "int", "valueClass": "copy" }],
+          "outputs": [{ "name": "b", "type": "int" }]
+        }
+      }
+    }"#;
+    let catalog = sample_intrinsic_catalog();
+    let add = catalog.get("int.add").unwrap();
+    let list_get = catalog.get("list.get").unwrap();
+    let mut state = CatalogState::new(".saber", doc);
+    assert_eq!(state.insert_primitive(add).unwrap(), "int_add");
+    assert_eq!(state.insert_primitive(add).unwrap(), "int_add_2");
+    assert_eq!(state.insert_primitive(list_get).unwrap(), "list_get");
+    assert_eq!(
+        state.node_names(),
+        vec!["existing", "int_add", "int_add_2", "list_get"]
+    );
+
+    let inserted = state.node_value("int_add").unwrap();
+    assert_eq!(inserted["kind"], "primitive");
+    assert_eq!(inserted["intrinsic"], "int.add");
+    assert_eq!(inserted["inputs"][0]["name"], "x");
+    assert!(inserted.get("partial").is_none());
+    assert_eq!(state.node_value("existing").unwrap()["comment"], "keep me");
+    assert_eq!(
+        state.node_value("existing").unwrap()["inputs"][0]["valueClass"],
+        "copy"
+    );
+    assert_eq!(state.doc["version"], 1);
+    assert_eq!(state.doc["types"]["Point"]["kind"], "record");
+    assert_eq!(state.doc["extensions"]["keep"], true);
+
+    state.revalidate(&catalog_test_entries());
+    assert!(
+        state.validation.file_issues.is_empty(),
+        "{:?}",
+        state.validation
+    );
+    assert!(
+        state
+            .validation
+            .node_issues
+            .values()
+            .all(|issues| issues.is_empty()),
+        "{:?}",
+        state.validation.node_issues
+    );
+    let parsed = saber_core::catalog::parse_catalog_document(
+        ".saber",
+        &state.serialized_doc(),
+        &catalog_test_entries(),
+    );
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    assert!(parsed.nodes.iter().all(|node| node.issues.is_empty()));
+
+    let mut fragment = CatalogState::new(
+        "draft.saber",
+        r#"{ "nodes": { "draft": { "language": "python", "languageVersion": "3.14", "script": "scripts/math.py", "exec": { "in": 0, "out": 0 }, "inputs": [], "outputs": [] } } }"#,
+    );
+    assert!(
+        fragment
+            .insert_primitive(add)
+            .unwrap_err()
+            .contains("fragment")
+    );
+    let mut invalid = CatalogState::new(".saber", doc);
+    invalid.doc = serde_json::json!({ "nodes": [] });
+    assert!(invalid.insert_primitive(add).unwrap_err().contains("nodes"));
+}
+
+#[gpui::test]
+async fn intrinsic_picker_inserts_selected_primitive_into_catalog(cx: &mut TestAppContext) {
+    let temp_root = temp_fixture("intrinsic-picker");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.builtins = BuiltinsState::Loaded(sample_intrinsic_catalog());
+        app.open_file(".saber", cx);
+    });
+    cx.run_until_parked();
+    // An unavailable cached result opens the picker without re-querying and
+    // reports the backend message.
+    app.update(cx, |app, cx| {
+        app.builtins = BuiltinsState::Unavailable("old backend without builtins".into());
+        app.open_file(".saber", cx);
+        app.open_intrinsic_picker(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.modal, Some(Modal::IntrinsicPicker(_))));
+        assert!(matches!(app.builtins, BuiltinsState::Unavailable(_)));
+    });
+    app.update(cx, |app, _| {
+        app.modal = None;
+        app.builtins = BuiltinsState::Loaded(sample_intrinsic_catalog());
+    });
+    app.update(cx, |app, cx| app.open_intrinsic_picker(cx));
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.modal, Some(Modal::IntrinsicPicker(_))));
+    });
+    cx.simulate_input("add");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let state = app.active_catalog().unwrap();
+        assert!(state.node_names().contains(&"int_add".to_string()));
+        assert!(state.is_dirty());
+        assert!(state.validation.file_issues.is_empty());
+        assert!(app.status.contains("int_add"));
+    });
+    // Re-open with the cached catalog and insert a duplicate under a suffix.
+    app.update(cx, |app, cx| app.open_intrinsic_picker(cx));
+    cx.simulate_input("add");
+    cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        let state = app.active_catalog().unwrap();
+        assert!(state.node_names().contains(&"int_add_2".to_string()));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn inspector_metadata_helpers_format_contract_and_types() {
+    let mut definition = NodeDefinition::builtin("work", 1, 1);
+    definition.kind = NodeKind::Script;
+    definition.invocation = NodeInvocation::Persistent;
+    definition.effects = vec!["fs.read".into(), "time".into()];
+    definition.type_params = vec!["T".into(), "U".into()];
+    definition
+        .type_constraints
+        .insert("T".into(), vec!["int".into(), "float".into()]);
+    definition.types = vec![
+        saber_core::model::NominalTypeDecl {
+            name: "Point".into(),
+            kind: TypeDeclKind::Record,
+            type_params: Vec::new(),
+            fields: Vec::new(),
+            variants: Vec::new(),
+            alias_type: None,
+        },
+        saber_core::model::NominalTypeDecl {
+            name: "Color".into(),
+            kind: TypeDeclKind::Enum,
+            type_params: Vec::new(),
+            fields: Vec::new(),
+            variants: Vec::new(),
+            alias_type: None,
+        },
+    ];
+    let mut input = saber_core::model::PinSpec::new("x", "int");
+    input.value_class = Some("shared".into());
+    definition.inputs = vec![input];
+    let mut output = saber_core::model::PinSpec::new("out", "T");
+    output.value_class = Some("copy".into());
+    definition.outputs = vec![output];
+    let mut error = saber_core::model::PinSpec::new("error", "Error");
+    error.value_class = Some("immutable".into());
+    definition.error = Some(error);
+
+    assert_eq!(
+        crate::inspector_ui::format_invocation_label(definition.invocation),
+        "persistent session"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_invocation_label(NodeInvocation::Stateless),
+        "stateless"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_effects_line(&definition.effects),
+        "fs.read, time"
+    );
+    assert_eq!(crate::inspector_ui::format_effects_line(&[]), "none");
+    assert_eq!(
+        crate::inspector_ui::format_type_params_line(&definition.type_params),
+        "T, U"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_type_constraints_line(&definition.type_constraints),
+        "T: int | float"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_type_names_line(&definition.types),
+        "Point, Color"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_pin_spec_line(&definition.inputs[0]),
+        "x: int · class: shared"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_pin_spec_line(&saber_core::model::PinSpec::new(
+            "plain", "bool"
+        )),
+        "plain: bool"
+    );
+    assert_eq!(
+        crate::inspector_ui::format_pin_spec_line(definition.error.as_ref().unwrap()),
+        "error: Error · class: immutable"
+    );
+
+    let mut primitive = NodeDefinition::builtin("add", 0, 0);
+    primitive.kind = NodeKind::Primitive;
+    primitive.intrinsic = Some("int.add".into());
+    primitive.inputs = vec![
+        saber_core::model::PinSpec::new("x", "int"),
+        saber_core::model::PinSpec::new("y", "int"),
+    ];
+    primitive.outputs = vec![saber_core::model::PinSpec::new("sum", "int")];
+    assert_eq!(
+        crate::inspector_ui::format_primitive_contract_summary(&primitive),
+        "primitive · int.add · exec 0/0 · (x: int, y: int) → (sum: int)"
+    );
+    primitive.type_params = vec!["T".into()];
+    primitive
+        .type_constraints
+        .insert("T".into(), vec!["int".into()]);
+    primitive.effects = vec!["time".into()];
+    let summary = crate::inspector_ui::format_primitive_contract_summary(&primitive);
+    assert!(summary.contains("typeParams: T"));
+    assert!(summary.contains("constraints: T: int"));
+    assert!(summary.contains("effects: time"));
+}
+
+#[test]
+fn node_tests_eligibility_and_structured_report_output() {
+    let mut script = NodeDefinition::builtin("node", 0, 0);
+    script.kind = NodeKind::Script;
+    assert!(can_run_node_tests(&script));
+    script.abstract_node = true;
+    assert!(!can_run_node_tests(&script));
+
+    let mut primitive = NodeDefinition::builtin("add", 0, 0);
+    primitive.kind = NodeKind::Primitive;
+    assert!(can_run_node_tests(&primitive));
+
+    let mut graph = NodeDefinition::builtin("flow", 0, 0);
+    graph.kind = NodeKind::Graph;
+    assert!(!can_run_node_tests(&graph));
+    assert!(!can_run_node_tests(&NodeDefinition::builtin("start", 0, 1)));
+
+    let report = serde_json::json!({
+        "ok": false,
+        "errors": ["no tests found for node 'missing'"],
+        "nodes": [{
+            "node": "add",
+            "status": "failed",
+            "durationMs": 12.5,
+            "message": "suite failed",
+            "cases": [
+                { "name": "passes", "status": "passed", "durationMs": 0.4 },
+                {
+                    "name": "rejects",
+                    "status": "failed",
+                    "durationMs": 1.25,
+                    "expected": { "sum": 3 },
+                    "actual": { "sum": 4 },
+                    "message": "output mismatch",
+                    "category": "boundary",
+                    "code": "output.type_mismatch",
+                    "blame": { "side": "target", "node": "add", "pin": "sum" },
+                    "details": { "expected": "int", "actual": "string" },
+                    "trace": "at line 1\nat line 2"
+                }
+            ]
+        }]
+    });
+    let result = Ok(saber_host::workspace::TestRunResult {
+        ok: false,
+        exit_code: Some(1),
+        stdout: String::new(),
+        stderr: String::new(),
+        report: Some(report),
+        timed_out: false,
+        duration_ms: 5,
+        interpreter: None,
+        message: None,
+    });
+    let (ok, lines) = format_node_tests_result(result);
+    assert!(!ok);
+    for expected in [
+        "error: no tests found for node 'missing'",
+        "add: failed (12.5 ms)",
+        "  suite failed",
+        "  passed passes",
+        "  failed rejects: output mismatch",
+        "    expected: {\"sum\":3} · actual: {\"sum\":4}",
+        "    error: boundary · output.type_mismatch",
+        "    blame: target add/sum",
+        "    details: {\"expected\":\"int\",\"actual\":\"string\"}",
+        "    trace: at line 1 ⏎ at line 2",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "missing `{expected}` in {lines:#?}"
+        );
+    }
+    assert_eq!(
+        format_test_error_lines(
+            Some("compile"),
+            Some("generic-constraint"),
+            Some("TypeError"),
+            None,
+            None,
+            None,
+            Some("stack line")
+        ),
+        vec![
+            "error: compile · generic-constraint · TypeError".to_string(),
+            "stack: stack line".to_string()
+        ]
+    );
+}
