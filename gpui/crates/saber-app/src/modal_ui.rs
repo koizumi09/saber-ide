@@ -1,4 +1,5 @@
 use super::*;
+use crate::intrinsic_picker::{INTRINSIC_PICKER_WINDOW, intrinsic_hint};
 
 impl SaberApp {
     fn render_insert_search_popover(
@@ -2817,6 +2818,7 @@ impl SaberApp {
                 SearchMode::Insert => "Add node".to_string(),
                 SearchMode::Select => "Select graph node".to_string(),
             },
+            Modal::IntrinsicPicker(_) => "Add primitive node".to_string(),
         })
     }
 
@@ -2861,6 +2863,8 @@ impl SaberApp {
             580.0
         } else if matches!(self.modal, Some(Modal::RenameCatalogNode(_))) {
             620.0
+        } else if matches!(self.modal, Some(Modal::IntrinsicPicker(_))) {
+            640.0
         } else {
             520.0
         };
@@ -4026,6 +4030,7 @@ impl SaberApp {
             Modal::NewVariable(state) => self.render_new_variable_modal(state, cx),
             Modal::Signal(state) => self.render_signal_modal(state, cx),
             Modal::RenameCatalogNode(state) => self.render_rename_catalog_modal(state, cx),
+            Modal::IntrinsicPicker(state) => self.render_intrinsic_picker_modal(state, cx),
             Modal::RenameFile { path, name, error } => div()
                 .flex()
                 .flex_col()
@@ -4860,6 +4865,269 @@ impl SaberApp {
             }
         };
         Self::render_modal_shell(card, modal_width)
+    }
+
+    fn render_intrinsic_picker_modal(
+        &self,
+        state: &IntrinsicPickerState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let info_box = |text: String, color: u32, fill: u32, border: u32| {
+            div()
+                .p_2()
+                .relative()
+                .child(chamfer_surface(
+                    Some(rgb(fill)),
+                    Some((1.0, rgb(border))),
+                    4.0,
+                ))
+                .text_size(px(10.5))
+                .text_color(rgb(color))
+                .child(text)
+                .into_any_element()
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child("Add primitive node"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgb(MUTED))
+                    .child("Insert a compiler built-in primitive into the active .saber catalog under a generated local key."),
+            )
+            .child(self.render_modal_filter_row(cx));
+
+        if let Some(error) = state.error.as_ref() {
+            body = body.child(info_box(error.clone(), ERROR, 0x2a1a1f, ERROR));
+        }
+
+        match &self.builtins {
+            BuiltinsState::NotLoaded => {
+                body = body.child(info_box(
+                    "Built-in catalog has not been loaded yet. Press Enter to load it.".into(),
+                    MUTED,
+                    CANVAS,
+                    BORDER,
+                ));
+                body = body.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(self.primary_button("Load", cx, |app, window, cx| {
+                            app.submit_intrinsic_picker(window, cx);
+                        })),
+                );
+            }
+            BuiltinsState::Loading => {
+                body = body.child(info_box(
+                    "Loading built-in primitive catalog from `saber builtins --json`…".into(),
+                    MUTED,
+                    CANVAS,
+                    BORDER,
+                ));
+                body = body.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            BuiltinsState::Unavailable(message) => {
+                body = body.child(info_box(message.clone(), ERROR, 0x2a1a1f, ERROR));
+                body = body.child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(rgb(MUTED))
+                        .child("Older compiler backends may not support `saber builtins --json`. Retry after updating the backend, or add the primitive manually in JSON mode."),
+                );
+                body = body.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(self.primary_button("Retry", cx, |app, _window, cx| {
+                            app.retry_builtins(cx);
+                        })),
+                );
+            }
+            BuiltinsState::Loaded(catalog) => {
+                let entries = state.filtered(catalog);
+                let selected = state.selected_index(entries.len());
+                let add_disabled = entries.is_empty();
+                body = body.child(div().w_full().child(input_box(
+                    "intrinsic-picker-query".into(),
+                    &state.query.value,
+                    state.query.cursor,
+                    true,
+                    "Search primitives…",
+                )));
+                if entries.is_empty() {
+                    body = body.child(info_box(
+                        format!("No primitives match '{}'.", state.query.value.trim()),
+                        MUTED,
+                        CANVAS,
+                        BORDER,
+                    ));
+                } else {
+                    let total = entries.len();
+                    let start = if total <= INTRINSIC_PICKER_WINDOW {
+                        0
+                    } else {
+                        selected
+                            .saturating_sub(INTRINSIC_PICKER_WINDOW / 2)
+                            .min(total - INTRINSIC_PICKER_WINDOW)
+                    };
+                    let end = (start + INTRINSIC_PICKER_WINDOW).min(total);
+                    let mut rows: Vec<AnyElement> = Vec::new();
+                    let mut last_namespace: Option<&str> = None;
+                    for (index, entry) in entries.iter().enumerate().take(end).skip(start) {
+                        let entry = *entry;
+                        let namespace = entry.namespace();
+                        if last_namespace != Some(namespace) {
+                            last_namespace = Some(namespace);
+                            rows.push(
+                                div()
+                                    .px_1()
+                                    .pt_1()
+                                    .text_size(px(9.5))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child(namespace.to_uppercase())
+                                    .into_any_element(),
+                            );
+                        }
+                        let active = index == selected;
+                        let hint = intrinsic_hint(entry);
+                        let partial = entry.partial;
+                        rows.push(
+                            div()
+                                .id(format!("intrinsic-picker-entry-{index}"))
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .px_2()
+                                .py_1()
+                                .relative()
+                                .when(active, |row| {
+                                    row.child(chamfer_surface(
+                                        Some(rgb(0x263452)),
+                                        Some((1.0, rgb(ACCENT))),
+                                        4.0,
+                                    ))
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    move |app, _: &gpui::ClickEvent, window, cx| {
+                                        if let Some(Modal::IntrinsicPicker(state)) =
+                                            app.modal.as_mut()
+                                        {
+                                            state.selected = index;
+                                            state.error = None;
+                                        }
+                                        app.submit_intrinsic_picker(window, cx);
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(TEXT))
+                                                .child(entry.id.clone()),
+                                        )
+                                        .when(partial, |row| {
+                                            row.child(
+                                                div()
+                                                    .px_1()
+                                                    .rounded(px(2.0))
+                                                    .bg(rgb(0x232a3a))
+                                                    .text_size(px(8.5))
+                                                    .text_color(rgb(WARNING))
+                                                    .child("partial"),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(MUTED))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(hint),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    body = body.child(
+                        div()
+                            .id("intrinsic-picker-list")
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(rows),
+                    );
+                    body = body.child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgb(MUTED))
+                            .child(format!(
+                                "Showing {}–{} of {} · ↑↓ navigate · PgUp/PgDn page · Enter add · Esc cancel",
+                                start + 1,
+                                end,
+                                total
+                            )),
+                    );
+                }
+                body = body.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(self.secondary_button("Cancel", cx, |app, window, cx| {
+                            app.modal = None;
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            self.primary_button("Add primitive", cx, move |app, window, cx| {
+                                if !add_disabled {
+                                    app.submit_intrinsic_picker(window, cx);
+                                }
+                            }),
+                        ),
+                );
+            }
+        }
+        body.into_any_element()
     }
 
     fn render_modal_shell(card: AnyElement, modal_width: f32) -> AnyElement {

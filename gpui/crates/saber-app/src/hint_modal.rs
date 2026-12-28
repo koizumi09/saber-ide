@@ -97,6 +97,23 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
     };
     match modal {
         Modal::NodeSearch { .. } => Vec::new(),
+        Modal::IntrinsicPicker(_) => {
+            let mut entries = Vec::new();
+            match &app.builtins {
+                BuiltinsState::Unavailable(_) => {
+                    entries.push(submit_entry("primary-Retry", "Retry"));
+                }
+                BuiltinsState::NotLoaded => {
+                    entries.push(submit_entry("primary-Load", "Load"));
+                }
+                BuiltinsState::Loaded(_) => {
+                    entries.push(submit_entry("primary-Add primitive", "Add primitive"));
+                }
+                BuiltinsState::Loading => {}
+            }
+            entries.push(cancel_entry());
+            entries
+        }
         Modal::Confirm { message, action } => {
             let mut entries = Vec::new();
             let can_save_close = match action {
@@ -1439,6 +1456,7 @@ pub(crate) fn dispatch_modal_hint(
             Some(Modal::NewVariable(_)) => app.submit_new_variable_modal(window, cx),
             Some(Modal::Signal(_)) => app.submit_signal_modal(window, cx),
             Some(Modal::RenameCatalogNode(_)) => app.submit_rename_catalog_node_modal(window, cx),
+            Some(Modal::IntrinsicPicker(_)) => app.submit_intrinsic_picker(window, cx),
             _ => app.submit_modal(window, cx),
         }
         return;

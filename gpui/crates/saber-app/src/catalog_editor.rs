@@ -4,6 +4,7 @@ use saber_core::catalog::{
     CatalogDocumentParse, normalize_effects_for_exec, normalize_error_pin_type,
     parse_catalog_document, validate_invocation_for_node, validate_node_kind_conversion,
 };
+use saber_core::intrinsics::IntrinsicEntry;
 use saber_core::model::{ExecSpec, NodeInvocation};
 use saber_core::node_authoring::{normalize_invocation, validate_abstract_for_kind};
 use serde_json::{Map, Value, json};
@@ -248,6 +249,88 @@ impl CatalogState {
             nodes
         });
         Some(name)
+    }
+
+    /// Derive a valid local catalog node key from an intrinsic id by replacing
+    /// dots/other separators with underscores and sanitizing to an identifier.
+    pub(crate) fn primitive_key_base(intrinsic_id: &str) -> String {
+        let mut key = String::new();
+        let mut last_underscore = false;
+        for ch in intrinsic_id.chars() {
+            let normalized = if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            };
+            if normalized == '_' {
+                if !last_underscore && !key.is_empty() {
+                    key.push('_');
+                }
+                last_underscore = true;
+            } else {
+                key.push(normalized);
+                last_underscore = false;
+            }
+        }
+        let key = key.trim_matches('_');
+        if key.is_empty() {
+            return "primitive".into();
+        }
+        if key.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+            format!("primitive_{key}")
+        } else {
+            key.to_string()
+        }
+    }
+
+    /// Unique local key for inserting a primitive from the built-in catalog.
+    pub(crate) fn unique_primitive_key(&self, intrinsic_id: &str) -> String {
+        let taken: HashSet<String> = self.node_names().into_iter().collect();
+        let builtins = saber_core::catalog::builtin_nodes();
+        let reserved: HashSet<&str> = builtins
+            .iter()
+            .map(|builtin| builtin.name.as_str())
+            .collect();
+        let base = Self::primitive_key_base(intrinsic_id);
+        let available =
+            |candidate: &str| !taken.contains(candidate) && !reserved.contains(candidate);
+        if available(&base) {
+            return base;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}_{suffix}");
+            if available(&candidate) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+
+    /// Insert a built-in primitive entry under a unique local key, appended at
+    /// the end of the catalog `nodes` object. Returns the generated local key.
+    pub(crate) fn insert_primitive(&mut self, entry: &IntrinsicEntry) -> Result<String, String> {
+        if self.is_fragment {
+            return Err(
+                "Primitives cannot be added to fragments; open the directory's .saber catalog."
+                    .into(),
+            );
+        }
+        if !self.doc.is_object() {
+            return Err("Catalog document must be a JSON object.".into());
+        }
+        if self.doc.get("nodes").is_none_or(|nodes| !nodes.is_object()) {
+            return Err("Catalog document needs a 'nodes' object before adding primitives.".into());
+        }
+        let key = self.unique_primitive_key(&entry.id);
+        let value = entry.to_project_entry_json(&key)?;
+        let Some(nodes) = self.doc.get_mut("nodes").and_then(Value::as_object_mut) else {
+            return Err("Catalog document needs a 'nodes' object before adding primitives.".into());
+        };
+        nodes.insert(key.clone(), value);
+        self.collapsed.remove(&key);
+        self.focus = None;
+        Ok(key)
     }
 
     pub(crate) fn remove_node(&mut self, name: &str) {
@@ -1121,7 +1204,13 @@ impl CatalogState {
             let mut issues: Vec<String> = definition
                 .issues
                 .into_iter()
-                .map(|issue| issue.message)
+                .map(|issue| {
+                    if issue.code.trim().is_empty() {
+                        issue.message
+                    } else {
+                        format!("{}: {}", issue.code, issue.message)
+                    }
+                })
                 .collect();
             // Mirror compiler-side naming checks that the catalog parser does not
             // repeat for every language.
@@ -1684,7 +1773,7 @@ impl SaberApp {
         })
     }
 
-    fn catalog_entries(&self) -> Vec<FileEntry> {
+    pub(crate) fn catalog_entries(&self) -> Vec<FileEntry> {
         self.project
             .as_ref()
             .map(|project| project.model.entries.clone())

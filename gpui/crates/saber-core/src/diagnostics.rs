@@ -11,6 +11,77 @@ pub enum DiagnosticTarget {
     Wire(String),
 }
 
+/// One-line structured diagnostic label: `category · code` when a category is
+/// present, otherwise the diagnostic code.
+pub fn format_diagnostic_code(diagnostic: &CanvasDiagnostic) -> String {
+    let code = diagnostic.code.trim();
+    match diagnostic
+        .category()
+        .map(str::trim)
+        .filter(|category| !category.is_empty())
+    {
+        Some(category) if !code.is_empty() => format!("{category} · {code}"),
+        Some(category) => category.to_string(),
+        None => diagnostic.code.clone(),
+    }
+}
+
+/// Compact blame label for a diagnostic (`side node/pin`).
+pub fn format_diagnostic_blame(diagnostic: &CanvasDiagnostic) -> Option<String> {
+    diagnostic.blame().and_then(crate::report::format_blame)
+}
+
+/// Compact details-object summary for a diagnostic (truncated).
+pub fn format_diagnostic_details(diagnostic: &CanvasDiagnostic) -> Option<String> {
+    diagnostic
+        .details()
+        .and_then(|details| crate::report::format_details_summary(details, 180))
+}
+
+/// Compact trace/stack summary for a diagnostic (newlines folded, truncated).
+pub fn format_diagnostic_trace(diagnostic: &CanvasDiagnostic) -> Option<String> {
+    diagnostic
+        .trace()
+        .map(str::trim)
+        .filter(|trace| !trace.is_empty())
+        .map(|trace| crate::report::truncate_summary(&trace.replace('\n', " ⏎ "), 240))
+}
+
+/// Inline detail suffix combining blame and details (no trace), suitable for a
+/// compact diagnostics row.
+pub fn format_diagnostic_inline_detail(diagnostic: &CanvasDiagnostic) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(blame) = format_diagnostic_blame(diagnostic) {
+        parts.push(format!("blame: {blame}"));
+    }
+    if let Some(details) = format_diagnostic_details(diagnostic) {
+        parts.push(format!("details: {details}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+/// Detail lines (blame, details, trace/stack) for a diagnostic inspector row.
+pub fn format_diagnostic_detail_lines(diagnostic: &CanvasDiagnostic) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(blame) = format_diagnostic_blame(diagnostic) {
+        lines.push(format!("blame: {blame}"));
+    }
+    if let Some(details) = diagnostic
+        .details()
+        .and_then(|details| crate::report::format_details_summary(details, 400))
+    {
+        lines.push(format!("details: {details}"));
+    }
+    if let Some(trace) = format_diagnostic_trace(diagnostic) {
+        lines.push(format!("trace: {trace}"));
+    }
+    lines
+}
+
 pub fn resolve_diagnostic_target(
     graph: &CanvasGraph,
     diagnostic: &CanvasDiagnostic,
@@ -500,6 +571,76 @@ mod check_report_tests {
             variable_name: None,
         });
         graph
+    }
+
+    #[test]
+    fn formats_structured_diagnostic_code_blame_details_and_trace() {
+        let diagnostic = CanvasDiagnostic {
+            code: "generic-constraint".into(),
+            message: "type parameter T does not satisfy int".into(),
+            severity: Severity::Error,
+            element_id: Some("pin-a-out".into()),
+            structured: Some(StructuredDiagnostic {
+                category: Some("compile".into()),
+                error_type: Some("TypeError".into()),
+                blame: Some(CanvasBlame {
+                    side: Some("target".into()),
+                    node: Some("alpha".into()),
+                    pin: Some("out".into()),
+                }),
+                details: Some(json!({ "typeParam": "T", "expected": "int" })),
+                trace: Some("at generic-constraint\nsecond line".into()),
+                stack: None,
+            }),
+        };
+        assert_eq!(
+            format_diagnostic_code(&diagnostic),
+            "compile · generic-constraint"
+        );
+        assert_eq!(
+            format_diagnostic_blame(&diagnostic).as_deref(),
+            Some("target alpha/out")
+        );
+        assert_eq!(
+            format_diagnostic_details(&diagnostic).as_deref(),
+            Some("{\"typeParam\":\"T\",\"expected\":\"int\"}")
+        );
+        let inline = format_diagnostic_inline_detail(&diagnostic).expect("inline detail");
+        assert!(inline.contains("blame: target alpha/out"));
+        assert!(inline.contains("details: {\"typeParam\":\"T\""));
+        let lines = format_diagnostic_detail_lines(&diagnostic);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("blame: target alpha/out"));
+        assert!(lines[1].starts_with("details: "));
+        assert!(lines[2].starts_with("trace: at generic-constraint"));
+
+        // Unstructured diagnostics keep legacy code-only formatting.
+        let legacy = CanvasDiagnostic {
+            code: "unused-pin".into(),
+            message: "pin not wired".into(),
+            severity: Severity::Warning,
+            element_id: None,
+            structured: None,
+        };
+        assert_eq!(format_diagnostic_code(&legacy), "unused-pin");
+        assert!(format_diagnostic_inline_detail(&legacy).is_none());
+        assert!(format_diagnostic_detail_lines(&legacy).is_empty());
+
+        // Huge details are truncated.
+        let big = CanvasDiagnostic {
+            code: "big".into(),
+            message: "big details".into(),
+            severity: Severity::Error,
+            element_id: None,
+            structured: Some(StructuredDiagnostic {
+                category: Some("runtime".into()),
+                details: Some(json!({ "blob": "x".repeat(2000) })),
+                ..Default::default()
+            }),
+        };
+        let details = format_diagnostic_details(&big).expect("details");
+        assert!(details.chars().count() <= 180);
+        assert!(details.ends_with('…'));
     }
 
     #[test]

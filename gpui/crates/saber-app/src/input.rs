@@ -383,6 +383,13 @@ impl SaberApp {
                 },
                 _ => 0,
             };
+            let intrinsic_picker_count = match &self.modal {
+                Some(Modal::IntrinsicPicker(state)) => self
+                    .loaded_builtins()
+                    .map(|catalog| catalog.search(&state.query.value).len())
+                    .unwrap_or(0),
+                _ => 0,
+            };
             match self.modal.as_mut().unwrap() {
                 Modal::Confirm { .. } => {
                     if key == "escape" {
@@ -769,6 +776,47 @@ impl SaberApp {
                         {
                             query.insert(text);
                             *selected = 0;
+                        }
+                    }
+                },
+                Modal::IntrinsicPicker(state) => match key.as_str() {
+                    "escape" => close_modal = true,
+                    "enter" => submit_modal = true,
+                    "arrowdown" | "down" => {
+                        state.move_selection(intrinsic_picker_count, 1);
+                        state.error = None;
+                    }
+                    "arrowup" | "up" => {
+                        state.move_selection(intrinsic_picker_count, -1);
+                        state.error = None;
+                    }
+                    "pagedown" | "page-down" => {
+                        state.page_selection(intrinsic_picker_count, true);
+                        state.error = None;
+                    }
+                    "pageup" | "page-up" => {
+                        state.page_selection(intrinsic_picker_count, false);
+                        state.error = None;
+                    }
+                    "home" => {
+                        state.selected = 0;
+                        state.error = None;
+                    }
+                    "end" => {
+                        state.end_selection(intrinsic_picker_count);
+                        state.error = None;
+                    }
+                    _ => {
+                        let changed = apply_text_field_key(
+                            &mut state.query,
+                            &key,
+                            keystroke.key_char.as_deref(),
+                            ctrl,
+                            alt,
+                        );
+                        if changed {
+                            state.selected = 0;
+                            state.error = None;
                         }
                     }
                 },

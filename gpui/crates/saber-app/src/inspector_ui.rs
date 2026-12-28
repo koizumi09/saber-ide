@@ -1,5 +1,171 @@
 use super::*;
 use crate::hint_mode::HintEntryKind;
+use saber_core::diagnostics::{
+    format_diagnostic_code, format_diagnostic_detail_lines, format_diagnostic_inline_detail,
+};
+use saber_core::model::{NodeInvocation, NominalTypeDecl, PinSpec};
+
+/// Display label for a node invocation contract; persistent nodes show a
+/// session indicator.
+pub(crate) fn format_invocation_label(invocation: NodeInvocation) -> &'static str {
+    match invocation {
+        NodeInvocation::Stateless => "stateless",
+        NodeInvocation::Persistent => "persistent session",
+    }
+}
+
+pub(crate) fn format_effects_line(effects: &[String]) -> String {
+    if effects.is_empty() {
+        "none".into()
+    } else {
+        effects.join(", ")
+    }
+}
+
+pub(crate) fn format_type_params_line(params: &[String]) -> String {
+    params.join(", ")
+}
+
+pub(crate) fn format_type_constraints_line(constraints: &BTreeMap<String, Vec<String>>) -> String {
+    constraints
+        .iter()
+        .map(|(param, values)| format!("{param}: {}", values.join(" | ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub(crate) fn format_type_names_line(types: &[NominalTypeDecl]) -> String {
+    types
+        .iter()
+        .map(|decl| decl.name.clone())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(crate) fn format_pin_spec_text(pins: &[PinSpec]) -> String {
+    if pins.is_empty() {
+        "—".into()
+    } else {
+        pins.iter()
+            .map(|pin| format!("{}: {}", pin.name, pin.data_type))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+pub(crate) fn format_pin_spec_line(pin: &PinSpec) -> String {
+    match pin
+        .value_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|class| !class.is_empty())
+    {
+        Some(class) => format!("{}: {} · class: {class}", pin.name, pin.data_type),
+        None => format!("{}: {}", pin.name, pin.data_type),
+    }
+}
+
+/// Readable contract summary for a primitive catalog node.
+pub(crate) fn format_primitive_contract_summary(definition: &NodeDefinition) -> String {
+    let intrinsic = definition
+        .intrinsic
+        .as_deref()
+        .map(str::trim)
+        .filter(|intrinsic| !intrinsic.is_empty())
+        .unwrap_or("(no intrinsic)");
+    let mut parts = vec![
+        format!("primitive · {intrinsic}"),
+        format!(
+            "exec {}/{}",
+            definition.exec.exec_in, definition.exec.exec_out
+        ),
+        format!(
+            "({}) → ({})",
+            format_pin_spec_text(&definition.inputs),
+            format_pin_spec_text(&definition.outputs)
+        ),
+    ];
+    if !definition.type_params.is_empty() {
+        parts.push(format!(
+            "typeParams: {}",
+            format_type_params_line(&definition.type_params)
+        ));
+    }
+    if !definition.type_constraints.is_empty() {
+        parts.push(format!(
+            "constraints: {}",
+            format_type_constraints_line(&definition.type_constraints)
+        ));
+    }
+    if !definition.effects.is_empty() {
+        parts.push(format!("effects: {}", definition.effects.join(", ")));
+    }
+    parts.join(" · ")
+}
+
+fn inspector_meta_row(label: &'static str, value: String) -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(
+            div()
+                .w(px(64.0))
+                .flex_none()
+                .text_size(px(10.0))
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(10.5))
+                .text_color(rgb(0xc9d2e3))
+                .child(value),
+        )
+        .into_any_element()
+}
+
+fn inspector_pin_row(side: &'static str, pin: &PinSpec) -> AnyElement {
+    let class = pin
+        .value_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|class| !class.is_empty());
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .w(px(24.0))
+                .flex_none()
+                .text_size(px(9.0))
+                .text_color(rgb(MUTED))
+                .child(side),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(10.5))
+                .text_color(rgb(0xc9d2e3))
+                .child(format!("{}: {}", pin.name, pin.data_type)),
+        )
+        .when_some(class, |row, class| {
+            row.child(
+                div()
+                    .px_1()
+                    .rounded(px(2.0))
+                    .bg(rgb(0x232a3a))
+                    .text_size(px(8.5))
+                    .text_color(rgb(ACCENT))
+                    .child(format!("class: {class}")),
+            )
+        })
+        .into_any_element()
+}
 
 impl SaberApp {
     pub(crate) fn primary_button<F>(
@@ -863,23 +1029,38 @@ impl SaberApp {
                 definition.exec.exec_in, definition.exec.exec_out
             ),
         ));
-        let pins_text = |pins: &[saber_core::model::PinSpec]| {
-            if pins.is_empty() {
-                "—".to_string()
-            } else {
-                pins.iter()
-                    .map(|pin| format!("{}: {}", pin.name, pin.data_type))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        };
-        rows.push(detail("Inputs", pins_text(&definition.inputs)));
-        rows.push(detail("Outputs", pins_text(&definition.outputs)));
-        if let Some(error) = &definition.error {
+        rows.push(detail(
+            "Invocation",
+            format_invocation_label(definition.invocation).to_string(),
+        ));
+        if !definition.effects.is_empty() {
+            rows.push(detail("Effects", format_effects_line(&definition.effects)));
+        }
+        if !definition.type_params.is_empty() {
             rows.push(detail(
-                "Error",
-                format!("{}: {}", error.name, error.data_type),
+                "Type params",
+                format_type_params_line(&definition.type_params),
             ));
+        }
+        if !definition.type_constraints.is_empty() {
+            rows.push(detail(
+                "Constraints",
+                format_type_constraints_line(&definition.type_constraints),
+            ));
+        }
+        if !definition.types.is_empty() {
+            rows.push(detail("Types", format_type_names_line(&definition.types)));
+        }
+        if definition.kind == NodeKind::Primitive {
+            rows.push(detail(
+                "Contract",
+                format_primitive_contract_summary(definition),
+            ));
+        }
+        rows.push(detail("Inputs", format_pin_spec_text(&definition.inputs)));
+        rows.push(detail("Outputs", format_pin_spec_text(&definition.outputs)));
+        if let Some(error) = &definition.error {
+            rows.push(detail("Error", format_pin_spec_line(error)));
         }
         if let Some(catalog) = definition
             .fragment_path
@@ -1049,12 +1230,21 @@ impl SaberApp {
                     .and_then(|id| graph.graph.node(id).map(|node| (graph, node)))
             }) {
                 Some((graph, node)) => {
-                    let kind = match node.kind {
-                        CanvasNodeKind::Script => "script",
-                        CanvasNodeKind::Graph => "graph",
-                        CanvasNodeKind::Builtin => "builtin",
-                        CanvasNodeKind::Unresolved => "unresolved",
-                    };
+                    let kind = node
+                        .definition
+                        .as_ref()
+                        .map(|definition| match definition.kind {
+                            NodeKind::Script => "script",
+                            NodeKind::Graph => "graph",
+                            NodeKind::Primitive => "primitive",
+                            NodeKind::Builtin => "builtin",
+                        })
+                        .unwrap_or(match node.kind {
+                            CanvasNodeKind::Script => "script",
+                            CanvasNodeKind::Graph => "graph",
+                            CanvasNodeKind::Builtin => "builtin",
+                            CanvasNodeKind::Unresolved => "unresolved",
+                        });
                     let node_id = node.id.clone();
                     let mut rows: Vec<AnyElement> = Vec::new();
                     let toggleable = node
@@ -1136,6 +1326,87 @@ impl SaberApp {
                                 ))
                                 .into_any_element(),
                         );
+                    }
+
+                    if let Some(definition) = node.definition.as_ref() {
+                        let mut meta_rows: Vec<AnyElement> = Vec::new();
+                        if definition.kind == NodeKind::Primitive {
+                            meta_rows.push(inspector_meta_row(
+                                "Contract",
+                                format_primitive_contract_summary(definition),
+                            ));
+                        }
+                        if definition.kind == NodeKind::Script
+                            || definition.invocation == NodeInvocation::Persistent
+                        {
+                            meta_rows.push(inspector_meta_row(
+                                "Invocation",
+                                format_invocation_label(definition.invocation).to_string(),
+                            ));
+                        }
+                        if definition.kind != NodeKind::Primitive && !definition.effects.is_empty()
+                        {
+                            meta_rows.push(inspector_meta_row(
+                                "Effects",
+                                format_effects_line(&definition.effects),
+                            ));
+                        }
+                        if definition.kind != NodeKind::Primitive
+                            && !definition.type_params.is_empty()
+                        {
+                            meta_rows.push(inspector_meta_row(
+                                "Type params",
+                                format_type_params_line(&definition.type_params),
+                            ));
+                        }
+                        if definition.kind != NodeKind::Primitive
+                            && !definition.type_constraints.is_empty()
+                        {
+                            meta_rows.push(inspector_meta_row(
+                                "Constraints",
+                                format_type_constraints_line(&definition.type_constraints),
+                            ));
+                        }
+                        if !definition.types.is_empty() {
+                            meta_rows.push(inspector_meta_row(
+                                "Types",
+                                format_type_names_line(&definition.types),
+                            ));
+                        }
+                        if !meta_rows.is_empty() {
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child("METADATA")
+                                    .into_any_element(),
+                            );
+                            rows.extend(meta_rows);
+                        }
+                        let mut pin_rows: Vec<AnyElement> = Vec::new();
+                        for pin in &definition.inputs {
+                            pin_rows.push(inspector_pin_row("in", pin));
+                        }
+                        for pin in &definition.outputs {
+                            pin_rows.push(inspector_pin_row("out", pin));
+                        }
+                        if let Some(error) = &definition.error {
+                            pin_rows.push(inspector_pin_row("err", error));
+                        }
+                        if !pin_rows.is_empty() {
+                            rows.push(
+                                div()
+                                    .mt_2()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child("PINS")
+                                    .into_any_element(),
+                            );
+                            rows.extend(pin_rows);
+                        }
                     }
 
                     if let Some(comment) = node
@@ -1873,8 +2144,10 @@ impl SaberApp {
                         );
                     }
 
-                    if node.kind == CanvasNodeKind::Script
-                        && let Some(definition) = node.definition.as_ref()
+                    if let Some(definition) = node
+                        .definition
+                        .as_ref()
+                        .filter(|definition| can_run_node_tests(definition))
                     {
                         let test_key = node_test_key(definition);
                         let running = test_key.as_ref().is_some_and(|key| {
@@ -2038,91 +2311,113 @@ impl SaberApp {
                                             .into_any_element(),
                                     );
                                     if let Some(report) = &result.report {
-                                        if let Some(errors) =
-                                            report.get("errors").and_then(|value| value.as_array())
-                                        {
-                                            for error in errors {
-                                                let text = error
-                                                    .as_str()
-                                                    .map(str::to_string)
-                                                    .or_else(|| {
-                                                        error
-                                                            .get("message")
-                                                            .and_then(|value| value.as_str())
-                                                            .map(str::to_string)
-                                                    })
-                                                    .unwrap_or_else(|| error.to_string());
+                                        let summary = parse_test_report(report);
+                                        for error in &summary.errors {
+                                            rows.push(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(rgb(ERROR))
+                                                    .child(error.clone())
+                                                    .into_any_element(),
+                                            );
+                                        }
+                                        for suite in &summary.nodes {
+                                            let color = if suite.passed() { OK } else { ERROR };
+                                            rows.push(
+                                                div()
+                                                    .mt_0p5()
+                                                    .text_size(px(10.0))
+                                                    .text_color(rgb(color))
+                                                    .child(format!(
+                                                        "{}: {}",
+                                                        suite.node, suite.status
+                                                    ))
+                                                    .into_any_element(),
+                                            );
+                                            if let Some(message) = suite
+                                                .message
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .filter(|text| !text.is_empty())
+                                            {
                                                 rows.push(
                                                     div()
-                                                        .text_size(px(10.0))
+                                                        .text_size(px(9.5))
                                                         .text_color(rgb(ERROR))
-                                                        .child(text)
+                                                        .child(message.to_string())
                                                         .into_any_element(),
                                                 );
                                             }
-                                        }
-                                        if let Some(nodes) =
-                                            report.get("nodes").and_then(|value| value.as_array())
-                                        {
-                                            for suite in nodes {
-                                                let node_name = suite
-                                                    .get("node")
-                                                    .and_then(|value| value.as_str())
-                                                    .unwrap_or("?");
-                                                let status = suite
-                                                    .get("status")
-                                                    .and_then(|value| value.as_str())
-                                                    .unwrap_or("?");
-                                                let color =
-                                                    if status == "passed" { OK } else { ERROR };
+                                            for detail in format_test_error_lines(
+                                                suite.category.as_deref(),
+                                                suite.code.as_deref(),
+                                                suite.error_type.as_deref(),
+                                                suite.blame.as_ref(),
+                                                suite.details.as_ref(),
+                                                suite.trace.as_deref(),
+                                                suite.stack.as_deref(),
+                                            ) {
                                                 rows.push(
                                                     div()
-                                                        .mt_0p5()
-                                                        .text_size(px(10.0))
-                                                        .text_color(rgb(color))
-                                                        .child(format!("{node_name}: {status}"))
+                                                        .text_size(px(9.5))
+                                                        .text_color(rgb(MUTED))
+                                                        .child(detail)
                                                         .into_any_element(),
                                                 );
-                                                if let Some(cases) = suite
-                                                    .get("cases")
-                                                    .and_then(|value| value.as_array())
-                                                {
-                                                    for test_case in cases {
-                                                        let name = test_case
-                                                            .get("name")
-                                                            .and_then(|value| value.as_str())
-                                                            .unwrap_or("?");
-                                                        let case_status = test_case
-                                                            .get("status")
-                                                            .and_then(|value| value.as_str())
-                                                            .unwrap_or("?");
-                                                        let mark = if case_status == "passed" {
-                                                            "✓"
+                                            }
+                                            for test_case in &suite.cases {
+                                                let passed = test_case.passed();
+                                                let mark = if passed { "✓" } else { "✗" };
+                                                let message = test_case
+                                                    .message
+                                                    .as_deref()
+                                                    .map(str::trim)
+                                                    .filter(|text| !text.is_empty())
+                                                    .map(|text| format!(" — {text}"))
+                                                    .unwrap_or_default();
+                                                rows.push(
+                                                    div()
+                                                        .text_size(px(9.5))
+                                                        .text_color(rgb(if passed {
+                                                            MUTED
                                                         } else {
-                                                            "✗"
-                                                        };
-                                                        let message = test_case
-                                                            .get("message")
-                                                            .and_then(|value| value.as_str())
-                                                            .filter(|text| !text.is_empty())
-                                                            .map(|text| format!(" — {text}"))
-                                                            .unwrap_or_default();
-                                                        rows.push(
-                                                            div()
-                                                                .text_size(px(9.5))
-                                                                .text_color(rgb(
-                                                                    if case_status == "passed" {
-                                                                        MUTED
-                                                                    } else {
-                                                                        ERROR
-                                                                    },
-                                                                ))
-                                                                .child(format!(
-                                                                    "{mark} {name}{message}"
-                                                                ))
-                                                                .into_any_element(),
-                                                        );
-                                                    }
+                                                            ERROR
+                                                        }))
+                                                        .child(format!(
+                                                            "{mark} {}{message}",
+                                                            test_case.name
+                                                        ))
+                                                        .into_any_element(),
+                                                );
+                                                if let Some(io) = format_test_case_io(test_case) {
+                                                    rows.push(
+                                                        div()
+                                                            .text_size(px(9.0))
+                                                            .text_color(rgb(MUTED))
+                                                            .child(io)
+                                                            .into_any_element(),
+                                                    );
+                                                }
+                                                for detail in format_test_error_lines(
+                                                    test_case.category.as_deref(),
+                                                    test_case.code.as_deref(),
+                                                    test_case.error_type.as_deref(),
+                                                    test_case.blame.as_ref(),
+                                                    test_case.details.as_ref(),
+                                                    test_case.trace.as_deref(),
+                                                    test_case.stack.as_deref(),
+                                                ) {
+                                                    rows.push(
+                                                        div()
+                                                            .text_size(px(9.0))
+                                                            .text_color(rgb(if passed {
+                                                                MUTED
+                                                            } else {
+                                                                ERROR
+                                                            }))
+                                                            .child(detail)
+                                                            .into_any_element(),
+                                                    );
                                                 }
                                             }
                                         }
@@ -2165,13 +2460,34 @@ impl SaberApp {
                                 Severity::Error => ERROR,
                                 Severity::Warning => WARNING,
                             };
-                            rows.push(
+                            let mut block = div().mt_1().flex().flex_col().gap_0p5();
+                            let code_label = format_diagnostic_code(diagnostic);
+                            if !code_label.is_empty() {
+                                block = block.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(MUTED))
+                                        .child(code_label)
+                                        .into_any_element(),
+                                );
+                            }
+                            block = block.child(
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(rgb(color))
                                     .child(diagnostic.message.clone())
                                     .into_any_element(),
                             );
+                            for line in format_diagnostic_detail_lines(diagnostic) {
+                                block = block.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(MUTED))
+                                        .child(line)
+                                        .into_any_element(),
+                                );
+                            }
+                            rows.push(block.into_any_element());
                         }
                     }
                     rows.push(
@@ -2308,6 +2624,8 @@ impl SaberApp {
                 };
                 let element_id = diagnostic.element_id.clone();
                 let badge = self.hint_overlay_badge(&format!("diagnostic-{index}"));
+                let code_label = format_diagnostic_code(diagnostic);
+                let detail = format_diagnostic_inline_detail(diagnostic);
                 div()
                     .id(format!("diagnostic-row-{index}"))
                     .relative()
@@ -2350,7 +2668,7 @@ impl SaberApp {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(diagnostic.code.clone()),
+                            .child(code_label),
                     )
                     .child(
                         div()
@@ -2363,6 +2681,19 @@ impl SaberApp {
                             .text_ellipsis()
                             .child(diagnostic.message.clone()),
                     )
+                    .when_some(detail, |row, detail| {
+                        row.child(
+                            div()
+                                .max_w(px(190.0))
+                                .flex_none()
+                                .text_size(px(9.5))
+                                .text_color(rgb(MUTED))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(detail),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();

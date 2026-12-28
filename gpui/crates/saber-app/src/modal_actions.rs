@@ -30,6 +30,10 @@ impl SaberApp {
             self.submit_abstract_contract_modal(window, cx);
             return;
         }
+        if matches!(self.modal, Some(Modal::IntrinsicPicker(_))) {
+            self.submit_intrinsic_picker(window, cx);
+            return;
+        }
         if let Some(Modal::ConfirmAbstractRegenerate(_)) = self.modal.as_ref() {
             if let Some(Modal::ConfirmAbstractRegenerate(state)) = self.modal.take() {
                 self.confirm_abstract_regenerate(*state, cx);
@@ -442,7 +446,8 @@ impl SaberApp {
             | Modal::UseGraphNode(_)
             | Modal::NewVariable(_)
             | Modal::Signal(_)
-            | Modal::RenameCatalogNode(_) => {
+            | Modal::RenameCatalogNode(_)
+            | Modal::IntrinsicPicker(_) => {
                 window.focus(&self.focus_handle, cx);
             }
         }
