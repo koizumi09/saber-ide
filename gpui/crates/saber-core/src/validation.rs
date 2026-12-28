@@ -25,6 +25,7 @@ fn add(
         message,
         severity,
         element_id,
+        structured: None,
     });
 }
 

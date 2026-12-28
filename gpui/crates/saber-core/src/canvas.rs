@@ -5,6 +5,7 @@
 
 use crate::model::{NodeDefinition, NodeKind, Severity};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const NODE_WIDTH: f32 = 260.0;
 pub const HEADER_HEIGHT: f32 = 38.0;
@@ -163,13 +164,99 @@ pub struct CanvasComment {
     pub stick_to_nodes: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Optional structured attribution `{ side, node, pin? }` from compiler or
+/// runtime error records. Mirrors the frozen runtime/wire blame shape, but
+/// tolerant of partial/legacy objects.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasBlame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<String>,
+}
+
+impl CanvasBlame {
+    /// Parse a blame object tolerantly (`side`, `node`/`nodeId`/`nodeName`,
+    /// `pin`/`pinId`/`pinName`). Returns `None` when no field is present.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let string = |keys: &[&str]| {
+            keys.iter().find_map(|key| {
+                obj.get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
+            })
+        };
+        let side = string(&["side", "blameSide"]);
+        let node = string(&["node", "nodeId", "node_id", "nodeName", "node_name"]);
+        let pin = string(&["pin", "pinId", "pin_id", "pinName", "pin_name"]);
+        if side.is_none() && node.is_none() && pin.is_none() {
+            return None;
+        }
+        Some(Self { side, node, pin })
+    }
+}
+
+/// Additive structured error data carried by diagnostics when the compiler or
+/// runtime report provides it (category/code taxonomy, blame, details, trace).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredDiagnostic {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blame: Option<CanvasBlame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CanvasDiagnostic {
     pub code: String,
     pub message: String,
     pub severity: Severity,
     pub element_id: Option<String>,
+    /// Structured error metadata when present in the source report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured: Option<StructuredDiagnostic>,
+}
+
+impl CanvasDiagnostic {
+    pub fn category(&self) -> Option<&str> {
+        self.structured
+            .as_ref()
+            .and_then(|structured| structured.category.as_deref())
+    }
+
+    pub fn blame(&self) -> Option<&CanvasBlame> {
+        self.structured
+            .as_ref()
+            .and_then(|structured| structured.blame.as_ref())
+    }
+
+    pub fn details(&self) -> Option<&Value> {
+        self.structured
+            .as_ref()
+            .and_then(|structured| structured.details.as_ref())
+    }
+
+    pub fn trace(&self) -> Option<&str> {
+        self.structured
+            .as_ref()
+            .and_then(|structured| structured.trace.as_deref().or(structured.stack.as_deref()))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

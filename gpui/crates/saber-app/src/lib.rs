@@ -978,6 +978,7 @@ fn issue_diagnostic(issue: &saber_core::model::NodeIssue) -> CanvasDiagnostic {
             saber_core::model::IssueSeverity::Warning => Severity::Warning,
         },
         element_id: None,
+        structured: None,
     }
 }
 

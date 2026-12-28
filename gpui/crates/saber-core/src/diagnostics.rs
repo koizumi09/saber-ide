@@ -1,6 +1,9 @@
 //! Diagnostic element resolution mirrored from `src/lib/canvas/diagnostics.ts`.
 
-use crate::canvas::{CanvasDiagnostic, CanvasGraph};
+use crate::canvas::{CanvasBlame, CanvasDiagnostic, CanvasGraph, StructuredDiagnostic};
+use crate::model::Severity;
+use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiagnosticTarget {
@@ -24,10 +27,6 @@ pub fn resolve_diagnostic_target(
     None
 }
 
-use crate::model::Severity;
-use serde_json::Value;
-use std::collections::HashSet;
-
 fn resolve_graph_element_id(graph: &CanvasGraph, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -44,28 +43,88 @@ fn resolve_graph_element_id(graph: &CanvasGraph, raw: &str) -> Option<String> {
     None
 }
 
-fn resolve_node_candidate(graph: &CanvasGraph, raw: &str) -> Option<String> {
-    if let Some(id) = resolve_graph_element_id(graph, raw) {
-        return Some(id);
-    }
+fn resolve_node_id(graph: &CanvasGraph, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let matches: Vec<&str> = graph
-        .nodes
-        .iter()
-        .filter(|node| node.title == trimmed)
-        .map(|node| node.id.as_str())
-        .collect();
+    if graph.nodes.iter().any(|node| node.id == trimmed) {
+        return Some(trimmed.to_string());
+    }
+    let mut matches: Vec<&str> = Vec::new();
+    for node in &graph.nodes {
+        let title_match = node.title == trimmed;
+        let name_match = node
+            .definition
+            .as_ref()
+            .is_some_and(|definition| definition.name == trimmed);
+        if (title_match || name_match) && !matches.contains(&node.id.as_str()) {
+            matches.push(node.id.as_str());
+        }
+    }
     if matches.len() == 1 {
         return Some(matches[0].to_string());
     }
     None
 }
 
-fn value_string<'a>(value: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
-    let obj = value?.as_object()?;
+fn resolve_node_candidate(graph: &CanvasGraph, raw: &str) -> Option<String> {
+    if let Some(id) = resolve_node_id(graph, raw) {
+        return Some(id);
+    }
+    resolve_graph_element_id(graph, raw)
+}
+
+fn resolve_pin_id(node: &crate::canvas::CanvasNode, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(pin) = node.pins.iter().find(|pin| pin.id == trimmed) {
+        return Some(pin.id.clone());
+    }
+    let mut matches: Vec<&str> = Vec::new();
+    for pin in &node.pins {
+        if pin.label.as_deref().map(str::trim) == Some(trimmed)
+            && !matches.contains(&pin.id.as_str())
+        {
+            matches.push(pin.id.as_str());
+        }
+    }
+    if matches.len() == 1 {
+        return Some(matches[0].to_string());
+    }
+    None
+}
+
+/// Resolve a structured blame `{ side, node, pin? }` to a canvas target.
+///
+/// `blame.node` may be a canvas node id, node title, or catalog definition
+/// name. When the node resolves, the target is that node (including when a pin
+/// was resolved, matching how pin-level element ids are targeted). Returns
+/// `None` when the blame refers to something that is not a canvas node (for
+/// example an intrinsic operation such as `int.div`).
+pub fn resolve_blame_target(graph: &CanvasGraph, blame: &CanvasBlame) -> Option<DiagnosticTarget> {
+    let raw_node = blame.node.as_deref()?;
+    let node_id = resolve_node_id(graph, raw_node)?;
+    Some(DiagnosticTarget::Node(node_id))
+}
+
+/// Resolve a blame record to the canvas element id that should be highlighted:
+/// the resolved pin id when possible, otherwise the resolved node id.
+pub fn resolve_blame_element_id(graph: &CanvasGraph, blame: &CanvasBlame) -> Option<String> {
+    let raw_node = blame.node.as_deref()?;
+    let node_id = resolve_node_id(graph, raw_node)?;
+    if let Some(pin_raw) = blame.pin.as_deref()
+        && let Some(node) = graph.node(&node_id)
+        && let Some(pin_id) = resolve_pin_id(node, pin_raw)
+    {
+        return Some(pin_id);
+    }
+    Some(node_id)
+}
+
+fn obj_string<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
     for key in keys {
         if let Some(text) = obj.get(*key).and_then(Value::as_str) {
             let trimmed = text.trim();
@@ -75,6 +134,72 @@ fn value_string<'a>(value: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> 
         }
     }
     None
+}
+
+fn value_string<'a>(value: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
+    let obj = value?.as_object()?;
+    obj_string(obj, keys)
+}
+
+fn structured_string<'a>(
+    primary: &'a serde_json::Map<String, Value>,
+    nested: Option<&'a serde_json::Map<String, Value>>,
+    keys: &[&str],
+) -> Option<&'a str> {
+    obj_string(primary, keys).or_else(|| nested.and_then(|nested| obj_string(nested, keys)))
+}
+
+fn parse_blame(value: Option<&Value>) -> Option<CanvasBlame> {
+    let obj = value?.as_object()?;
+    let side = obj_string(obj, &["side", "blameSide"]).map(str::to_string);
+    let node = obj_string(obj, &["node", "nodeId", "node_id", "nodeName", "node_name"])
+        .map(str::to_string);
+    let pin =
+        obj_string(obj, &["pin", "pinId", "pin_id", "pinName", "pin_name"]).map(str::to_string);
+    if side.is_none() && node.is_none() && pin.is_none() {
+        return None;
+    }
+    Some(CanvasBlame { side, node, pin })
+}
+
+fn parse_structured_diagnostic(value: &Value) -> Option<StructuredDiagnostic> {
+    let obj = value.as_object()?;
+    let nested = obj.get("structured").and_then(Value::as_object);
+
+    let category = structured_string(obj, nested, &["category"]).map(str::to_string);
+    let error_type = structured_string(obj, nested, &["errorType", "error_type", "type", "kind"])
+        .map(str::to_string);
+    let blame = parse_blame(obj.get("blame"))
+        .or_else(|| nested.and_then(|nested| parse_blame(nested.get("blame"))));
+    let details = obj
+        .get("details")
+        .filter(|details| !details.is_null())
+        .or_else(|| {
+            nested.and_then(|nested| nested.get("details").filter(|details| !details.is_null()))
+        })
+        .cloned();
+    let trace = structured_string(obj, nested, &["trace", "traceback"]).map(str::to_string);
+    let stack = structured_string(obj, nested, &["stack", "stackTrace"]).map(str::to_string);
+
+    let structured = StructuredDiagnostic {
+        category,
+        error_type,
+        blame,
+        details,
+        trace,
+        stack,
+    };
+    if structured.category.is_none()
+        && structured.error_type.is_none()
+        && structured.blame.is_none()
+        && structured.details.is_none()
+        && structured.trace.is_none()
+        && structured.stack.is_none()
+    {
+        None
+    } else {
+        Some(structured)
+    }
 }
 
 fn parse_report_severity(value: Option<&Value>, default: Severity) -> Severity {
@@ -134,6 +259,7 @@ fn parse_diagnostic_object(
                 message: message.to_string(),
                 severity: default_severity,
                 element_id: None,
+                structured: None,
             });
         }
         return None;
@@ -143,8 +269,10 @@ fn parse_diagnostic_object(
         &["message", "msg", "description", "error", "detail"],
     )?
     .to_string();
-    let code = value_string(
-        Some(value),
+    let nested = obj.get("structured").and_then(Value::as_object);
+    let code = structured_string(
+        obj,
+        nested,
         &["code", "errorType", "error_type", "type", "kind"],
     )
     .unwrap_or(default_code)
@@ -153,26 +281,36 @@ fn parse_diagnostic_object(
         obj.get("severity").or_else(|| obj.get("level")),
         default_severity,
     );
-    let element_id = report_element_id(graph, obj);
+    let structured = parse_structured_diagnostic(value);
+    let blame_element = structured
+        .as_ref()
+        .and_then(|structured| structured.blame.as_ref())
+        .and_then(|blame| resolve_blame_element_id(graph, blame));
+    let element_id = blame_element.or_else(|| report_element_id(graph, obj));
     Some(CanvasDiagnostic {
         code,
         message,
         severity,
         element_id,
+        structured,
+    })
+}
+
+fn diagnostic_key(diagnostic: &CanvasDiagnostic) -> String {
+    serde_json::to_string(diagnostic).unwrap_or_else(|_| {
+        format!(
+            "{}\u{1f}{}\u{1f}{:?}\u{1f}{:?}",
+            diagnostic.code, diagnostic.message, diagnostic.element_id, diagnostic.severity
+        )
     })
 }
 
 fn push_unique(
     diagnostics: &mut Vec<CanvasDiagnostic>,
-    seen: &mut HashSet<(String, String, Option<String>, Severity)>,
+    seen: &mut HashSet<String>,
     diagnostic: CanvasDiagnostic,
 ) {
-    let key = (
-        diagnostic.code.clone(),
-        diagnostic.message.clone(),
-        diagnostic.element_id.clone(),
-        diagnostic.severity,
-    );
+    let key = diagnostic_key(&diagnostic);
     if seen.insert(key) {
         diagnostics.push(diagnostic);
     }
@@ -184,7 +322,7 @@ fn parse_diagnostic_list(
     default_code: &str,
     default_severity: Severity,
     diagnostics: &mut Vec<CanvasDiagnostic>,
-    seen: &mut HashSet<(String, String, Option<String>, Severity)>,
+    seen: &mut HashSet<String>,
 ) {
     let Some(raw) = raw else {
         return;
@@ -220,8 +358,9 @@ fn node_status_is_ok(status: &str) -> bool {
 /// Interpret a `saber check --json` report and merge its diagnostics into
 /// canvas diagnostics. Handles structured diagnostics, explicit error/warning
 /// lists, failed preflight node reports, and top-level load/compile errors.
-/// Element/node ids are resolved to canvas ids when possible; anything else
-/// becomes a graph-level diagnostic.
+/// Element/node ids are resolved to canvas ids when possible; structured blame
+/// `{ side, node, pin? }` resolves node names/ids and pin labels to the exact
+/// node/pin element; anything else becomes a graph-level diagnostic.
 pub fn parse_check_report_diagnostics(
     report: &Value,
     graph: &CanvasGraph,
@@ -282,10 +421,16 @@ pub fn parse_check_report_diagnostics(
             let message = value_string(Some(node), &["message", "error", "detail", "reason"])
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("Node '{node_label}' failed preflight ({status})"));
+            let structured = parse_structured_diagnostic(node);
             let code = value_string(Some(node), &["errorType", "error_type", "code", "phase"])
+                .or_else(|| structured.as_ref().and_then(|s| s.error_type.as_deref()))
                 .unwrap_or("check-failed")
                 .to_string();
-            let element_id = report_element_id(graph, node_obj);
+            let blame_element = structured
+                .as_ref()
+                .and_then(|structured| structured.blame.as_ref())
+                .and_then(|blame| resolve_blame_element_id(graph, blame));
+            let element_id = blame_element.or_else(|| report_element_id(graph, node_obj));
             push_unique(
                 &mut diagnostics,
                 &mut seen,
@@ -294,6 +439,7 @@ pub fn parse_check_report_diagnostics(
                     message,
                     severity: Severity::Error,
                     element_id,
+                    structured,
                 },
             );
         }
@@ -464,5 +610,150 @@ mod check_report_tests {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].code, "check-load");
         assert_eq!(diagnostics[0].element_id.as_deref(), Some("node-a"));
+    }
+
+    #[test]
+    fn parses_structured_diagnostics_and_resolves_pin_blame() {
+        let graph = test_graph();
+        let report = json!({
+            "ok": false,
+            "diagnostics": [
+                {
+                    "severity": "error",
+                    "category": "compile",
+                    "code": "generic-constraint",
+                    "message": "type parameter T does not satisfy int",
+                    "nodeName": "alpha",
+                    "blame": { "side": "target", "node": "alpha", "pin": "out" },
+                    "details": { "typeParam": "T", "expected": "int" },
+                    "stack": "at generic-constraint"
+                },
+                {
+                    "severity": "error",
+                    "category": "boundary",
+                    "code": "type.mismatch",
+                    "message": "primitive contract mismatch",
+                    "blame": { "side": "operation", "node": "int.div" }
+                }
+            ],
+            "error": {
+                "phase": "compile",
+                "message": "bad graph",
+                "category": "compile",
+                "code": "generic-unresolved",
+                "blame": { "side": "target", "node": "node-a", "pin": "out" },
+                "details": { "symbol": "T" }
+            }
+        });
+        let diagnostics = parse_check_report_diagnostics(&report, &graph);
+        let constraint = diagnostics
+            .iter()
+            .find(|d| d.code == "generic-constraint")
+            .expect("generic-constraint diagnostic");
+        assert_eq!(constraint.element_id.as_deref(), Some("pin-a-out"));
+        assert_eq!(constraint.category(), Some("compile"));
+        assert_eq!(
+            constraint.details().and_then(|d| d.get("typeParam")),
+            Some(&json!("T"))
+        );
+        assert_eq!(constraint.trace(), Some("at generic-constraint"));
+        let blame = constraint.blame().expect("blame");
+        assert_eq!(blame.side.as_deref(), Some("target"));
+        assert_eq!(blame.pin.as_deref(), Some("out"));
+        assert_eq!(
+            resolve_blame_target(&graph, blame),
+            Some(DiagnosticTarget::Node("node-a".into()))
+        );
+
+        let contract = diagnostics
+            .iter()
+            .find(|d| d.code == "type.mismatch")
+            .expect("primitive contract mismatch");
+        assert_eq!(contract.element_id, None);
+        assert_eq!(contract.category(), Some("boundary"));
+
+        let unresolved = diagnostics
+            .iter()
+            .find(|d| d.code == "generic-unresolved")
+            .expect("structured top-level error code kept");
+        assert_eq!(unresolved.element_id.as_deref(), Some("pin-a-out"));
+        assert_eq!(unresolved.category(), Some("compile"));
+    }
+
+    #[test]
+    fn parses_new_compiler_diagnostic_codes_as_generic_diagnostics() {
+        let graph = test_graph();
+        let codes = [
+            "catalog-version",
+            "generic-conflict",
+            "generic-constraint",
+            "generic-unresolved",
+            "ownership-fanout",
+            "ownership-fork-capture",
+            "ownership-join",
+            "ownership-variable",
+            "ownership-loop-carry",
+            "ownership-return",
+            "primitive-contract-mismatch",
+        ];
+        let diagnostics_json: Vec<Value> = codes
+            .iter()
+            .enumerate()
+            .map(|(index, code)| {
+                json!({
+                    "severity": "error",
+                    "category": "compile",
+                    "code": code,
+                    "message": format!("failure {code}"),
+                    "nodeName": "alpha",
+                    "blame": {
+                        "side": "target",
+                        "node": "alpha",
+                        "pin": if index % 2 == 0 { json!("out") } else { Value::Null }
+                    }
+                })
+            })
+            .collect();
+        let report = json!({ "ok": false, "diagnostics": diagnostics_json });
+        let diagnostics = parse_check_report_diagnostics(&report, &graph);
+        assert_eq!(diagnostics.len(), codes.len());
+        for (index, code) in codes.iter().enumerate() {
+            let diagnostic = diagnostics
+                .iter()
+                .find(|d| d.code == *code)
+                .unwrap_or_else(|| panic!("missing diagnostic {code}"));
+            assert_eq!(diagnostic.message, format!("failure {code}"));
+            assert_eq!(diagnostic.category(), Some("compile"));
+            let expected_id = if index % 2 == 0 {
+                "pin-a-out"
+            } else {
+                "node-a"
+            };
+            assert_eq!(diagnostic.element_id.as_deref(), Some(expected_id));
+        }
+    }
+
+    #[test]
+    fn dedupe_key_includes_structured_fields() {
+        let graph = test_graph();
+        let report = json!({
+            "ok": false,
+            "diagnostics": [
+                {
+                    "code": "same",
+                    "message": "same",
+                    "elementId": "node-a",
+                    "category": "compile"
+                },
+                {
+                    "code": "same",
+                    "message": "same",
+                    "elementId": "node-a",
+                    "category": "boundary"
+                }
+            ]
+        });
+        let diagnostics = parse_check_report_diagnostics(&report, &graph);
+        assert_eq!(diagnostics.len(), 2);
     }
 }
