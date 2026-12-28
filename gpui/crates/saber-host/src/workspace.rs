@@ -104,6 +104,22 @@ pub struct TestRunResult {
     pub message: Option<String>,
 }
 
+/// Result of querying the compiler CLI for the built-in primitive catalog.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinsCatalogResult {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub report: Option<serde_json::Value>,
+    pub catalog: Option<saber_core::intrinsics::IntrinsicCatalog>,
+    pub timed_out: bool,
+    pub duration_ms: u64,
+    pub interpreter: Option<String>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackendStatus {
@@ -1101,6 +1117,102 @@ pub fn backend_status() -> BackendStatus {
     }
 }
 
+fn builtins_stderr_snippet(stderr: &str) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        let snippet: String = trimmed.chars().take(400).collect();
+        format!(": {snippet}")
+    }
+}
+
+fn run_builtins_catalog_command(
+    mut command: Command,
+    program: &str,
+    timeout: Duration,
+) -> Result<BuiltinsCatalogResult, String> {
+    command
+        .arg("--json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot run '{program}': {error}"))?;
+    let captured = capture_process(child, timeout)?;
+    let mut result = BuiltinsCatalogResult {
+        ok: false,
+        exit_code: captured.status.code(),
+        stdout: captured.stdout,
+        stderr: captured.stderr,
+        report: None,
+        catalog: None,
+        timed_out: captured.timed_out,
+        duration_ms: captured.duration_ms,
+        interpreter: Some(program.to_string()),
+        message: None,
+    };
+    if captured.timed_out {
+        result.message = Some(format!(
+            "built-in catalog request timed out after {}s",
+            timeout.as_secs()
+        ));
+        return Ok(result);
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(&result.stdout);
+    if !captured.status.success() {
+        if let Ok(value) = &parsed {
+            result.report = Some(value.clone());
+        }
+        let status = match captured.status.code() {
+            Some(code) => format!("exit {code}"),
+            None => "terminated by signal".to_string(),
+        };
+        result.message = Some(format!(
+            "built-in catalog unavailable: backend does not support `saber builtins --json` ({status}){}",
+            builtins_stderr_snippet(&result.stderr)
+        ));
+        return Ok(result);
+    }
+    match parsed {
+        Ok(value) => {
+            result.report = Some(value.clone());
+            match saber_core::intrinsics::IntrinsicCatalog::from_value(&value) {
+                Ok(catalog) => {
+                    result.ok = true;
+                    result.catalog = Some(catalog);
+                }
+                Err(error) => {
+                    result.message = Some(format!(
+                        "built-in catalog unavailable: backend returned an invalid catalog for `saber builtins --json` (backend may not support it): {error}"
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            result.message = Some(format!(
+                "built-in catalog unavailable: could not parse `saber builtins --json` output (backend may not support it): {error}{}",
+                builtins_stderr_snippet(&result.stderr)
+            ));
+        }
+    }
+    Ok(result)
+}
+
+/// Fetch the built-in primitive catalog from the resolved compiler backend.
+///
+/// The compiler CLI listing is authoritative. If the backend is older and does
+/// not support `builtins --json`, the call still succeeds with `ok: false` and
+/// a message describing the unavailable catalog; only backend resolution or
+/// process spawn failures return `Err`.
+pub fn builtins_catalog() -> Result<BuiltinsCatalogResult, String> {
+    let backend = resolve_backend()?;
+    let program = backend.program();
+    let command = backend.command("builtins")?;
+    run_builtins_catalog_command(command, &program, run_timeout())
+}
+
 pub fn run_graph(root: &str, relative: &str) -> Result<RunGraphResult, String> {
     run_graph_with_trace(root, relative, None)
 }
@@ -1871,5 +1983,190 @@ mod tests {
             result.message, result.stderr
         );
         assert!(result.report.is_some());
+    }
+
+    #[cfg(unix)]
+    fn fake_backend(dir: &tempfile::TempDir, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join("fake-saber");
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&path, permissions).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builtins_catalog_command_parses_successful_listing() {
+        let dir = temp_project();
+        let backend = fake_backend(
+            &dir,
+            r#"cat <<'EOF'
+{"version":1,"semanticsVersion":1,"nodes":{"int.add":{"kind":"primitive","intrinsic":"int.add","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"int"},{"name":"y","type":"int"}],"outputs":[{"name":"sum","type":"int"}],"partial":true}}}
+EOF"#,
+        );
+        let program = backend.to_string_lossy().to_string();
+        let result =
+            run_builtins_catalog_command(Command::new(&backend), &program, Duration::from_secs(5))
+                .unwrap();
+        assert!(result.ok, "{:?}", result.message);
+        assert_eq!(result.exit_code, Some(0));
+        assert!(!result.timed_out);
+        assert!(result.message.is_none());
+        assert_eq!(result.interpreter.as_deref(), Some(program.as_str()));
+        assert!(result.report.is_some());
+        let catalog = result.catalog.expect("parsed catalog");
+        assert_eq!(catalog.len(), 1);
+        let add = catalog.get("int.add").expect("int.add");
+        assert_eq!(add.inputs.len(), 2);
+        assert_eq!(add.outputs[0].name, "sum");
+        assert!(add.partial);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builtins_catalog_command_reports_unsupported_backend_gracefully() {
+        let dir = temp_project();
+        let backend = fake_backend(
+            &dir,
+            r#"echo "error: unrecognized subcommand 'builtins'" >&2
+exit 2"#,
+        );
+        let program = backend.to_string_lossy().to_string();
+        let result =
+            run_builtins_catalog_command(Command::new(&backend), &program, Duration::from_secs(5))
+                .unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, Some(2));
+        assert!(!result.timed_out);
+        assert!(result.catalog.is_none());
+        assert!(result.report.is_none());
+        let message = result.message.expect("graceful message");
+        assert!(message.contains("does not support"), "{message}");
+        assert!(message.contains("unrecognized subcommand"), "{message}");
+        assert!(result.stderr.contains("unrecognized subcommand"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builtins_catalog_command_reports_invalid_json_and_invalid_catalog() {
+        let dir = temp_project();
+        let invalid_json = fake_backend(&dir, "echo 'not json'");
+        let program = invalid_json.to_string_lossy().to_string();
+        let result = run_builtins_catalog_command(
+            Command::new(&invalid_json),
+            &program,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(!result.ok);
+        assert_eq!(result.exit_code, Some(0));
+        assert!(result.report.is_none());
+        assert!(result.catalog.is_none());
+        let message = result.message.expect("parse failure message");
+        assert!(message.contains("could not parse"), "{message}");
+        assert!(message.contains("may not support"), "{message}");
+
+        let invalid_catalog = fake_backend(
+            &dir,
+            r#"echo '{"version":1,"semanticsVersion":1,"nodes":{"int.add":{"kind":"script"}}}'"#,
+        );
+        let program = invalid_catalog.to_string_lossy().to_string();
+        let result = run_builtins_catalog_command(
+            Command::new(&invalid_catalog),
+            &program,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(!result.ok);
+        assert!(result.report.is_some());
+        assert!(result.catalog.is_none());
+        let message = result.message.expect("invalid catalog message");
+        assert!(message.contains("invalid catalog"), "{message}");
+        assert!(message.contains("kind"), "{message}");
+    }
+
+    #[test]
+    fn builtins_catalog_reports_unavailable_or_reads_real_cli() {
+        match builtins_catalog() {
+            Ok(result) => {
+                if result.ok {
+                    let catalog = result.catalog.expect("catalog on ok result");
+                    assert_eq!(catalog.len(), 40);
+                } else {
+                    assert!(result.catalog.is_none());
+                    assert!(result.message.is_some());
+                }
+            }
+            Err(error) => {
+                assert!(error.contains("compiler") || error.contains("not found"));
+            }
+        }
+    }
+
+    #[test]
+    fn builtins_catalog_consumes_real_saber_cli_when_discoverable() {
+        let candidate = env::var("SABER_CLI")
+            .ok()
+            .map(|value| PathBuf::from(value.trim().to_string()))
+            .filter(|path| path.is_file())
+            .or_else(|| find_on_path("saber"))
+            .or_else(|| {
+                sibling_rust_cli_candidates()
+                    .into_iter()
+                    .find(|path| path.is_file())
+            });
+        let Some(path) = candidate else {
+            return;
+        };
+        let program = path.to_string_lossy().to_string();
+        let result = match run_builtins_catalog_command(
+            Command::new(&path),
+            &program,
+            Duration::from_secs(15),
+        ) {
+            Ok(result) => result,
+            Err(_) => return,
+        };
+        if !result.ok
+            && result
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("does not support")
+        {
+            return;
+        }
+        assert!(
+            result.ok,
+            "message: {:?}, stderr: {}",
+            result.message, result.stderr
+        );
+        let catalog = result.catalog.expect("catalog");
+        assert_eq!(catalog.len(), 40);
+        let add = catalog.get("int.add").expect("int.add");
+        let inputs: Vec<(&str, &str)> = add
+            .inputs
+            .iter()
+            .map(|pin| (pin.name.as_str(), pin.data_type.as_str()))
+            .collect();
+        assert_eq!(inputs, vec![("x", "int"), ("y", "int")]);
+        assert_eq!(
+            add.outputs
+                .iter()
+                .map(|pin| (pin.name.as_str(), pin.data_type.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("sum", "int")]
+        );
+        let list_get = catalog.get("list.get").expect("list.get");
+        assert_eq!(list_get.type_params, vec!["T"]);
+        let less = catalog.get("less").expect("less");
+        assert_eq!(
+            less.type_constraints
+                .get("T")
+                .map(|values| values.join(",")),
+            Some("int,float,string,bytes".to_string())
+        );
     }
 }

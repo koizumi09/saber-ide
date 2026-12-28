@@ -15,6 +15,7 @@ pub mod graph_node;
 pub mod graph_signals;
 pub mod graph_vars;
 pub mod history;
+pub mod intrinsics;
 pub mod keybindings;
 pub mod literals;
 pub mod model;
