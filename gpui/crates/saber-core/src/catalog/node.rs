@@ -1,0 +1,611 @@
+//! Per-node `.saber` definition parsing.
+//!
+//! Validates one catalog/fragment node entry (kind, fields, metadata, pins,
+//! files, and primitive intrinsic contracts) into a `NodeDefinition`. The IDE
+//! mirrors the schema-v1 structural rules; full type and runtime validation
+//! stays with the Saber compiler.
+
+use crate::model::{
+    ExecSpec, IssueSeverity, NodeDefinition, NodeInvocation, NodeIssue, NodeKind, NominalTypeDecl,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+
+use super::metadata::{
+    parse_effects_value, parse_invocation_value, parse_type_constraints_value,
+    parse_type_params_value,
+};
+use super::nominal::{CatalogTypeRegistry, parse_script_pin_types};
+use super::pins::{parse_error_spec, parse_exec, parse_pins};
+use super::primitive::validate_primitive_contract;
+use super::{
+    add_issue, as_string, check_keys, escapes_root, is_absolute_path, is_intrinsic_identifier,
+    parent_directory, resolve_relative,
+};
+const SCRIPT_REQUIRED: &[&str] = &[
+    "language",
+    "languageVersion",
+    "script",
+    "exec",
+    "inputs",
+    "outputs",
+];
+const SCRIPT_ALLOWED: &[&str] = &[
+    "language",
+    "languageVersion",
+    "script",
+    "exec",
+    "inputs",
+    "outputs",
+    "error",
+    "kind",
+    "files",
+    "abstract",
+    "comment",
+    "typeParams",
+    "effects",
+    "invocation",
+    "typeConstraints",
+];
+const GRAPH_REQUIRED: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
+const GRAPH_ALLOWED: &[&str] = &[
+    "kind",
+    "graph",
+    "exec",
+    "inputs",
+    "outputs",
+    "error",
+    "abstract",
+    "comment",
+    "typeParams",
+    "effects",
+    "invocation",
+    "typeConstraints",
+];
+const PRIMITIVE_REQUIRED: &[&str] = &["kind", "intrinsic", "exec", "inputs", "outputs"];
+const PRIMITIVE_ALLOWED: &[&str] = &[
+    "kind",
+    "intrinsic",
+    "exec",
+    "inputs",
+    "outputs",
+    "error",
+    "comment",
+    "typeParams",
+    "effects",
+    "invocation",
+    "typeConstraints",
+];
+const PRIMITIVE_FORBIDDEN: &[&str] =
+    &["language", "languageVersion", "script", "files", "abstract"];
+const RESERVED_NAMES: &[&str] = &[
+    "start",
+    "branch",
+    "return",
+    "literal",
+    "fork",
+    "join",
+    "sequence",
+    "emit",
+    "listen",
+    "var",
+    "var_set",
+    "queue_add",
+    "queue_pop",
+    "queue_close",
+    "queue_wait",
+    "activation",
+    "callable_runner",
+    "await",
+    "break_tuple",
+];
+fn resolve_project_file(
+    raw: Option<&Value>,
+    field: &str,
+    directory: &str,
+    file_set: &HashSet<String>,
+    issues: &mut Vec<NodeIssue>,
+) -> Option<String> {
+    let Some(value) = as_string(raw) else {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "invalid-path",
+            format!("{field} must be a non-empty string"),
+        );
+        return None;
+    };
+    if is_absolute_path(&value) {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "absolute-path",
+            format!("{field} must be a relative path"),
+        );
+        return None;
+    }
+    let resolved = resolve_relative(directory, &value);
+    if escapes_root(&resolved) {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "path-escape",
+            format!("{field} must stay inside the project root"),
+        );
+        return None;
+    }
+    if !file_set.contains(&resolved) {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "missing-file",
+            format!("{field}: file not found: {resolved}"),
+        );
+    }
+    Some(resolved)
+}
+
+fn parse_node_files(
+    raw: Option<&Value>,
+    directory: &str,
+    existing_paths: &HashSet<String>,
+    issues: &mut Vec<NodeIssue>,
+) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let Some(items) = raw.as_array() else {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "invalid-files",
+            "files must be an array of relative paths".into(),
+        );
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for (index, value) in items.iter().enumerate() {
+        let context = format!("files[{index}]");
+        let Some(value) = value.as_str().filter(|text| !text.trim().is_empty()) else {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "invalid-files",
+                format!("{context} must be a non-empty string"),
+            );
+            continue;
+        };
+        if is_absolute_path(value) {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "absolute-path",
+                format!("{context} must be a relative path"),
+            );
+            continue;
+        }
+        let resolved = resolve_relative(directory, value);
+        let stays_inside = if directory.is_empty() {
+            resolved != ".." && !resolved.starts_with("../")
+        } else {
+            resolved == directory || resolved.starts_with(&format!("{directory}/"))
+        };
+        if !stays_inside {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "path-escape",
+                format!("{context}: helper path must stay inside the catalog directory"),
+            );
+            continue;
+        }
+        if !existing_paths.contains(&resolved) {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "missing-file",
+                format!("{context}: path not found: {resolved}"),
+            );
+            continue;
+        }
+        files.push(resolved);
+    }
+    files
+}
+
+pub(super) fn parse_node_definition(
+    name: &str,
+    raw_entry: &Value,
+    catalog_path: &str,
+    file_set: &HashSet<String>,
+    existing_paths: &HashSet<String>,
+    registry: &CatalogTypeRegistry,
+    document_types: &[NominalTypeDecl],
+) -> NodeDefinition {
+    let issues = Vec::new();
+    let directory = parent_directory(catalog_path);
+    let mut definition = NodeDefinition {
+        name: name.into(),
+        kind: NodeKind::Script,
+        abstract_node: false,
+        comment: None,
+        language: None,
+        language_version: None,
+        script: None,
+        files: Vec::new(),
+        graph: None,
+        exec: ExecSpec::default(),
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        error: None,
+        intrinsic: None,
+        type_params: Vec::new(),
+        effects: Vec::new(),
+        invocation: NodeInvocation::Stateless,
+        type_constraints: BTreeMap::new(),
+        types: document_types.to_vec(),
+        catalog_path: Some(catalog_path.into()),
+        fragment_path: None,
+        directory,
+        issues,
+    };
+    if name.trim().is_empty() {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-node-name",
+            "node name must be non-empty".into(),
+        );
+    }
+    if RESERVED_NAMES.contains(&name) {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "reserved-node-name",
+            format!("node name '{name}' is reserved for a built-in node"),
+        );
+    }
+    let Some(entry) = raw_entry.as_object() else {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-node",
+            "node metadata must be an object".into(),
+        );
+        return definition;
+    };
+    if let Some(raw_kind) = entry.get("kind") {
+        if raw_kind.is_null() {
+            definition.kind = NodeKind::Script;
+        } else {
+            match raw_kind.as_str() {
+                Some("script") => definition.kind = NodeKind::Script,
+                Some("graph") => definition.kind = NodeKind::Graph,
+                Some("primitive") => definition.kind = NodeKind::Primitive,
+                _ => {
+                    definition.kind = NodeKind::Script;
+                    add_issue(
+                        &mut definition.issues,
+                        IssueSeverity::Error,
+                        "invalid-kind",
+                        "kind must be 'script', 'graph', or 'primitive'".into(),
+                    );
+                }
+            }
+        }
+    }
+    if definition.kind == NodeKind::Primitive {
+        for forbidden in PRIMITIVE_FORBIDDEN {
+            if entry.contains_key(*forbidden) {
+                add_issue(
+                    &mut definition.issues,
+                    IssueSeverity::Error,
+                    "forbidden-field",
+                    format!("nodes.{name}: field '{forbidden}' is not allowed on primitive nodes"),
+                );
+            }
+        }
+        let mut allowed: Vec<&str> = PRIMITIVE_ALLOWED.to_vec();
+        allowed.extend_from_slice(PRIMITIVE_FORBIDDEN);
+        check_keys(entry, PRIMITIVE_REQUIRED, &allowed, &mut definition.issues);
+    } else {
+        let (required, allowed) = match definition.kind {
+            NodeKind::Graph => (GRAPH_REQUIRED, GRAPH_ALLOWED),
+            _ => (SCRIPT_REQUIRED, SCRIPT_ALLOWED),
+        };
+        check_keys(entry, required, allowed, &mut definition.issues);
+    }
+    match entry.get("abstract") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(value)) if definition.kind != NodeKind::Primitive => {
+            definition.abstract_node = *value;
+        }
+        Some(Value::Bool(_)) => {}
+        Some(_) => add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-abstract",
+            "abstract must be a boolean".into(),
+        ),
+    }
+    match entry.get("comment") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                definition.comment = Some(trimmed.to_string());
+            }
+        }
+        Some(_) => add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-comment",
+            "comment must be a string".into(),
+        ),
+    }
+    let node_context = format!("nodes.{name}");
+    let type_params = match parse_type_params_value(entry.get("typeParams"), &node_context) {
+        Ok(params) => {
+            for param in &params {
+                if registry.contains(param) {
+                    add_issue(
+                        &mut definition.issues,
+                        IssueSeverity::Error,
+                        "invalid-type-params",
+                        format!(
+                            "{node_context}.typeParams: type parameter '{param}' conflicts with declared nominal type '{param}'"
+                        ),
+                    );
+                }
+            }
+            params
+        }
+        Err(message) => {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-type-params",
+                message,
+            );
+            Vec::new()
+        }
+    };
+    definition.type_params = type_params.clone();
+    definition.exec = parse_exec(entry.get("exec"), &mut definition.issues);
+    definition.type_constraints = match parse_type_constraints_value(
+        entry.get("typeConstraints"),
+        &node_context,
+        &type_params,
+        registry,
+    ) {
+        Ok(constraints) => constraints,
+        Err(message) => {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-type-constraints",
+                message,
+            );
+            BTreeMap::new()
+        }
+    };
+    definition.effects = match parse_effects_value(entry.get("effects"), &node_context) {
+        Ok(effects) => effects,
+        Err(message) => {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-effects",
+                message,
+            );
+            Vec::new()
+        }
+    };
+    if definition.exec.exec_in == 0
+        && definition.exec.exec_out == 0
+        && !definition.effects.is_empty()
+    {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-effects",
+            format!("{node_context}.effects: pure nodes (exec 0/0) must not declare effects"),
+        );
+    }
+    definition.invocation =
+        match parse_invocation_value(entry.get("invocation"), &node_context, definition.exec) {
+            Ok(invocation) => invocation,
+            Err(message) => {
+                add_issue(
+                    &mut definition.issues,
+                    IssueSeverity::Error,
+                    "invalid-invocation",
+                    message,
+                );
+                NodeInvocation::Stateless
+            }
+        };
+    definition.inputs = parse_pins(
+        entry.get("inputs"),
+        "inputs",
+        &mut definition.issues,
+        true,
+        false,
+        registry,
+        &type_params,
+    );
+    definition.outputs = parse_pins(
+        entry.get("outputs"),
+        "outputs",
+        &mut definition.issues,
+        false,
+        definition.abstract_node,
+        registry,
+        &type_params,
+    );
+    if definition.kind == NodeKind::Primitive {
+        if entry.get("error").is_some_and(|value| !value.is_null()) {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "primitive-error",
+                format!(
+                    "{node_context}: primitive nodes cannot declare an error pin; intrinsic contracts have no error interface"
+                ),
+            );
+        }
+        if definition
+            .inputs
+            .iter()
+            .any(|pin| pin.has_default == Some(true))
+            || definition.outputs.iter().any(|pin| pin.mock.is_some())
+        {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-primitive-pins",
+                format!(
+                    "{node_context}: primitive pins cannot declare defaults or mocks; built-in intrinsic contracts are authoritative"
+                ),
+            );
+        }
+    } else {
+        definition.error = parse_error_spec(
+            entry.get("error"),
+            &mut definition.issues,
+            &definition.exec,
+            &definition.outputs,
+            registry,
+            &type_params,
+        );
+    }
+
+    if definition.kind == NodeKind::Script {
+        definition.language = as_string(entry.get("language"));
+        definition.language_version = as_string(entry.get("languageVersion"));
+        match definition.language.as_deref() {
+            None => add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-language",
+                "language must be a non-empty string".into(),
+            ),
+            Some(language) if language != "python" && language != "rust" => add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-language",
+                format!("language '{language}' is not supported (expected 'python' or 'rust')"),
+            ),
+            _ => {}
+        }
+        if definition.language_version.is_none() {
+            add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-language-version",
+                "languageVersion must be a non-empty string".into(),
+            );
+        }
+        definition.script = resolve_project_file(
+            entry.get("script"),
+            "script",
+            &definition.directory,
+            file_set,
+            &mut definition.issues,
+        );
+        definition.files = parse_node_files(
+            entry.get("files"),
+            &definition.directory,
+            existing_paths,
+            &mut definition.issues,
+        );
+        parse_script_pin_types(
+            &definition.inputs,
+            &definition.outputs,
+            &definition.type_params,
+            registry,
+            &mut definition.issues,
+        );
+        return definition;
+    }
+
+    if definition.kind == NodeKind::Primitive {
+        if let Some(raw_intrinsic) = entry.get("intrinsic") {
+            match as_string(Some(raw_intrinsic)) {
+                Some(intrinsic) => {
+                    if !is_intrinsic_identifier(&intrinsic) {
+                        add_issue(
+                            &mut definition.issues,
+                            IssueSeverity::Error,
+                            "invalid-intrinsic",
+                            format!(
+                                "{node_context}.intrinsic: '{intrinsic}' must be a dot-namespaced intrinsic identifier (e.g. 'int.add')"
+                            ),
+                        );
+                    } else {
+                        validate_primitive_contract(
+                            name,
+                            &intrinsic,
+                            &definition.exec,
+                            &definition.inputs,
+                            &definition.outputs,
+                            &type_params,
+                            &definition.type_constraints,
+                            &definition.effects,
+                            registry,
+                            &mut definition.issues,
+                        );
+                    }
+                    definition.intrinsic = Some(intrinsic);
+                }
+                None => add_issue(
+                    &mut definition.issues,
+                    IssueSeverity::Error,
+                    "invalid-intrinsic",
+                    format!("{node_context}.intrinsic must be a non-empty string"),
+                ),
+            }
+        }
+        return definition;
+    }
+
+    definition.graph = resolve_project_file(
+        entry.get("graph"),
+        "graph",
+        &definition.directory,
+        file_set,
+        &mut definition.issues,
+    );
+    if let Some(graph) = &definition.graph
+        && !graph.ends_with(".excalidraw")
+    {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-graph-path",
+            "graph must point to an .excalidraw file".into(),
+        );
+    }
+    let exec_ok = (definition.exec.exec_in == 0 && definition.exec.exec_out == 0)
+        || (definition.exec.exec_in == 1 && definition.exec.exec_out == 1);
+    if !exec_ok {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-graph-exec",
+            "graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control)".into(),
+        );
+    }
+    if definition.exec.exec_in == 0
+        && definition.exec.exec_out == 0
+        && definition.outputs.is_empty()
+    {
+        add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "pure-graph-requires-output",
+            "pure graph nodes require at least one output".into(),
+        );
+    }
+    definition
+}

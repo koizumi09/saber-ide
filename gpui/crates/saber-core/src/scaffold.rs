@@ -1470,7 +1470,10 @@ mod tests {
 
     #[test]
     fn supports_value_pin_type_across_stubs_and_mocks() {
-        assert_eq!(rust_type_for_pin_type("Value").as_deref(), Some("SaberValue"));
+        assert_eq!(
+            rust_type_for_pin_type("Value").as_deref(),
+            Some("SaberValue")
+        );
         assert_eq!(
             rust_type_for_pin_type("list<Value>").as_deref(),
             Some("Vec<SaberValue>")
@@ -1515,7 +1518,13 @@ mod tests {
                 .contains("pub fn echo(value: SaberValue) -> SaberValue")
         );
 
-        assert_eq!(rust_literal("Value", &json!({"k": 1})), "SaberValue::Map(HashMap::from([(\"k\".to_string(), SaberValue::Int(1))]))");
-        assert_eq!(rust_literal("list<Value>", &json!([null])), "vec![SaberValue::Null]");
+        assert_eq!(
+            rust_literal("Value", &json!({"k": 1})),
+            "SaberValue::Map(HashMap::from([(\"k\".to_string(), SaberValue::Int(1))]))"
+        );
+        assert_eq!(
+            rust_literal("list<Value>", &json!([null])),
+            "vec![SaberValue::Null]"
+        );
     }
 }

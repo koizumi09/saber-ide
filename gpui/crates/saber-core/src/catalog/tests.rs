@@ -1,0 +1,881 @@
+//! Unit tests for `.saber` catalog/fragment parsing and schema-v1 features.
+
+use super::*;
+use crate::model::{FileEntry, FileKind, NodeInvocation, NodeKind, TypeDeclKind};
+use serde_json::json;
+use std::path::PathBuf;
+
+fn fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/fixtures/project")
+}
+
+#[test]
+fn loads_fixture_catalog_nodes() {
+    let project = load_project_from_dir(&fixture_root());
+    assert!(
+        project.catalog_issues.is_empty(),
+        "{:?}",
+        project.catalog_issues
+    );
+    let names: Vec<&str> = project.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["increment", "is_negative", "is_positive", "print", "source"]
+    );
+    let increment = project
+        .nodes
+        .iter()
+        .find(|node| node.name == "increment")
+        .unwrap();
+    assert!(increment.issues.is_empty(), "{:?}", increment.issues);
+    assert_eq!(increment.exec.exec_in, 1);
+    assert_eq!(increment.exec.exec_out, 1);
+    assert_eq!(increment.inputs[0].name, "x");
+    assert_eq!(increment.inputs[0].data_type, "int");
+    assert_eq!(increment.script.as_deref(), Some("scripts/math.py"));
+    assert_eq!(project.builtins.len(), 19);
+}
+
+#[test]
+fn loads_sibling_tests_and_reports_unknown_nodes() {
+    let files = WorkspaceFiles {
+        root: "/project".into(),
+        entries: vec![
+            FileEntry {
+                relative_path: ".saber".into(),
+                name: ".saber".into(),
+                kind: FileKind::File,
+            },
+            FileEntry {
+                relative_path: "scripts/math.py".into(),
+                name: "math.py".into(),
+                kind: FileKind::File,
+            },
+            FileEntry {
+                relative_path: ".tests".into(),
+                name: ".tests".into(),
+                kind: FileKind::File,
+            },
+            FileEntry {
+                relative_path: "scripts/extra.py".into(),
+                name: "extra.py".into(),
+                kind: FileKind::File,
+            },
+        ],
+    };
+    let project = load_project_model(&files, |path| {
+        match path {
+            ".saber" => Ok(r#"{"nodes":{"increment":{"language":"python","languageVersion":"3.14","script":"scripts/math.py","exec":{"in":1,"out":1},"inputs":[{"name":"x","type":"int"}],"outputs":[{"name":"result","type":"int"}]}}}"#.into()),
+            ".tests" => Ok(r#"{"nodes":{"increment":[{"name":"adds","inputs":{"x":1},"outputs":{"result":2}}],"ghost":[]}}"#.into()),
+            _ => Ok(String::new()),
+        }
+    });
+    assert_eq!(project.test_suites.len(), 2);
+    let increment = project
+        .test_suites
+        .iter()
+        .find(|suite| suite.node_name == "increment")
+        .unwrap();
+    assert!(increment.issues.is_empty());
+    assert_eq!(increment.cases.len(), 1);
+    assert_eq!(increment.catalog_path, ".saber");
+    assert!(
+        project
+            .catalog_issues
+            .iter()
+            .any(|issue| issue.message.contains("unknown node 'ghost'"))
+    );
+}
+
+#[test]
+fn parses_single_catalog_preserving_document_order() {
+    let entries = vec![
+        FileEntry {
+            relative_path: "scripts/math.py".into(),
+            name: "math.py".into(),
+            kind: FileKind::File,
+        },
+        FileEntry {
+            relative_path: ".saber".into(),
+            name: ".saber".into(),
+            kind: FileKind::File,
+        },
+    ];
+    let raw = r#"{
+  "nodes": {
+    "zeta": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [],
+      "outputs": []
+    },
+    "alpha": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "scripts/math.py",
+      "exec": { "in": 0, "out": 0 },
+      "inputs": [],
+      "outputs": []
+    }
+  }
+}"#;
+    let parsed = parse_catalog_document(".saber", raw, &entries);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let names: Vec<&str> = parsed.nodes.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, vec!["zeta", "alpha"]);
+}
+
+fn file_entries(paths: &[&str]) -> Vec<FileEntry> {
+    paths
+        .iter()
+        .map(|path| FileEntry {
+            relative_path: (*path).to_string(),
+            name: basename(path),
+            kind: FileKind::File,
+        })
+        .collect()
+}
+
+fn script_entries() -> Vec<FileEntry> {
+    let mut entries = file_entries(&[".saber", "lib.py"]);
+    entries.push(FileEntry {
+        relative_path: "scripts".into(),
+        name: "scripts".into(),
+        kind: FileKind::Dir,
+    });
+    entries
+}
+
+fn parse(text: &str) -> CatalogDocumentParse {
+    parse_catalog_document(".saber", text, &script_entries())
+}
+
+fn issue_messages(parsed: &CatalogDocumentParse) -> String {
+    let mut messages: Vec<String> = parsed.issues.iter().map(|i| i.message.clone()).collect();
+    for node in &parsed.nodes {
+        messages.extend(node.issues.iter().map(|i| i.message.clone()));
+    }
+    messages.join("\n")
+}
+
+#[test]
+fn top_level_version_extensions_interfaces_and_strict_fields() {
+    let absent = parse(r#"{"nodes":{}}"#);
+    assert!(absent.issues.is_empty(), "{:?}", absent.issues);
+    assert_eq!(absent.version, 1);
+
+    let v1 = parse(r#"{"version":1,"nodes":{}}"#);
+    assert!(v1.issues.is_empty(), "{:?}", v1.issues);
+    assert_eq!(v1.version, 1);
+
+    let v2 = parse(r#"{"version":2,"nodes":{}}"#);
+    assert!(
+        issue_messages(&v2).contains("catalog-version"),
+        "{:?}",
+        v2.issues
+    );
+    assert!(issue_messages(&v2).contains('2'));
+    assert_eq!(v2.version, 2);
+
+    let string_version = parse(r#"{"version":"1","nodes":{}}"#);
+    assert!(issue_messages(&string_version).contains("catalog-version"));
+
+    let typo = parse(r#"{"nodes":{},"typo":true}"#);
+    assert!(issue_messages(&typo).contains("unknown field"));
+    assert!(issue_messages(&typo).contains("typo"));
+
+    let extensions = parse(r#"{"nodes":{},"extensions":{"x-experimental":{"anything":[1,2,3]}}}"#);
+    assert!(extensions.issues.is_empty(), "{:?}", extensions.issues);
+    assert_eq!(extensions.nodes.len(), 0);
+
+    let bad_extensions = parse(r#"{"nodes":{},"extensions":[1,2]}"#);
+    assert!(issue_messages(&bad_extensions).contains("extensions"));
+
+    let interfaces = parse(r#"{"nodes":{},"interfaces":{}}"#);
+    let interfaces_text = issue_messages(&interfaces);
+    assert!(interfaces_text.contains("reserved"), "{interfaces_text}");
+    assert!(interfaces_text.contains("interfaces"), "{interfaces_text}");
+
+    let duplicate = parse(
+        r#"{"nodes":{},"types":{"Point":{"kind":"record","fields":[]},"Point":{"kind":"record","fields":[]}}}"#,
+    );
+    let duplicate_text = issue_messages(&duplicate);
+    assert!(duplicate_text.contains("duplicate"), "{duplicate_text}");
+    assert!(duplicate_text.contains("Point"), "{duplicate_text}");
+}
+
+#[test]
+fn parses_and_validates_nominal_types_recursively() {
+    let text = r#"{
+  "version": 1,
+  "types": {
+    "Point": {
+      "kind": "record",
+      "fields": [
+        {"name": "x", "type": "int"},
+        {"name": "y", "type": "float"}
+      ]
+    },
+    "Pair": {
+      "kind": "record",
+      "typeParams": ["A", "B"],
+      "fields": [
+        {"name": "left", "type": "A"},
+        {"name": "right", "type": "B"}
+      ]
+    },
+    "Shape": {
+      "kind": "enum",
+      "variants": [
+        {"name": "Empty"},
+        {"name": "Circle", "fields": [{"name": "radius", "type": "float"}]}
+      ]
+    },
+    "Score": {"kind": "alias", "type": "int"},
+    "Tree": {
+      "kind": "record",
+      "fields": [
+        {"name": "value", "type": "int"},
+        {"name": "children", "type": "list<Tree>"}
+      ]
+    }
+  },
+  "nodes": {
+    "use": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 0, "out": 0},
+      "inputs": [
+        {"name": "x", "type": "Point"},
+        {"name": "r", "type": "Result<Point>"},
+        {"name": "tree", "type": "Tree"}
+      ],
+      "outputs": [
+        {"name": "pair", "type": "Pair<int, string>"},
+        {"name": "shape", "type": "Shape"},
+        {"name": "score", "type": "Score"}
+      ]
+    }
+  }
+}"#;
+    let parsed = parse(text);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let names: Vec<&str> = parsed.types.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["Point", "Pair", "Shape", "Score", "Tree"]);
+    assert_eq!(parsed.types[0].kind, TypeDeclKind::Record);
+    assert_eq!(parsed.types[1].type_params, vec!["A", "B"]);
+    assert_eq!(parsed.types[2].kind, TypeDeclKind::Enum);
+    assert_eq!(parsed.types[2].variants[1].fields[0].name, "radius");
+    assert_eq!(parsed.types[3].kind, TypeDeclKind::Alias);
+    assert_eq!(parsed.types[3].alias_type.as_deref(), Some("int"));
+    assert_eq!(parsed.nodes.len(), 1);
+    let node = &parsed.nodes[0];
+    assert!(node.issues.is_empty(), "{:?}", node.issues);
+    assert_eq!(node.types.len(), 5);
+    assert_eq!(node.inputs[0].data_type, "Point");
+    assert_eq!(node.outputs[0].data_type, "Pair<int, string>");
+
+    let cases: Vec<(&str, &[&str])> = vec![
+        (
+            r#"{"types":{"Bad":{"kind":"record","fields":[{"name":"x","type":"Missing"}]}},"nodes":{}}"#,
+            &["types.Bad", "Missing"],
+        ),
+        (
+            r#"{"types":{"Box":{"kind":"record","typeParams":["T"],"fields":[{"name":"v","type":"T"}]},"Bad":{"kind":"record","fields":[{"name":"b","type":"Box<int, string>"}]}},"nodes":{}}"#,
+            &["types.Bad", "type argument"],
+        ),
+        (
+            r#"{"types":{"Point":{"kind":"record","fields":[]},"Bad":{"kind":"record","fields":[{"name":"p","type":"Point<int>"}]}},"nodes":{}}"#,
+            &["Bad", "takes no type arguments"],
+        ),
+        (
+            r#"{"types":{"Bad":{"kind":"record","fields":[{"name":"q","type":"queue"}]}},"nodes":{}}"#,
+            &["types.Bad", "resource"],
+        ),
+        (
+            r#"{"types":{"Bad":{"kind":"alias","type":"queue"}},"nodes":{}}"#,
+            &["types.Bad", "resource"],
+        ),
+        (
+            r#"{"types":{"Bad":{"kind":"record","fields":[{"name":"x","type":"int"},{"name":"x","type":"int"}]}},"nodes":{}}"#,
+            &["types.Bad", "x"],
+        ),
+        (
+            r#"{"types":{"Bad":{"kind":"enum","variants":[{"name":"A"},{"name":"A"}]}},"nodes":{}}"#,
+            &["types.Bad", "A"],
+        ),
+        (
+            r#"{"types":{"Value":{"kind":"alias","type":"int"}},"nodes":{}}"#,
+            &["Value", "cannot be redefined"],
+        ),
+        (
+            r#"{"types":{"int":{"kind":"alias","type":"int"}},"nodes":{}}"#,
+            &["int", "PascalCase"],
+        ),
+        (
+            r#"{"types":{"bad-name":{"kind":"record","fields":[]}},"nodes":{}}"#,
+            &["bad-name", "PascalCase"],
+        ),
+        (
+            r#"{"types":{"Point":{"kind":"record","fields":[],"typo":true}},"nodes":{}}"#,
+            &["Point", "unknown field"],
+        ),
+        (
+            r#"{"types":{"Point":{"kind":"record","fields":[{"name":"x","type":"int","typo":true}]}},"nodes":{}}"#,
+            &["Point", "unknown field"],
+        ),
+        (
+            r#"{"types":{"Point":{"kind":"enum","variants":[{"name":"A","typo":1}]}},"nodes":{}}"#,
+            &["Point", "unknown field"],
+        ),
+        (
+            r#"{"types":{"Point":{"kind":"record","typeParams":["T","T"],"fields":[]}},"nodes":{}}"#,
+            &["Point", "repeats"],
+        ),
+    ];
+    for (document, needles) in cases {
+        let parsed = parse(document);
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn primitive_nodes_validate_against_embedded_intrinsic_catalog() {
+    let text = r#"{
+  "version": 1,
+  "nodes": {
+    "add_local_alias": {
+      "kind": "primitive",
+      "intrinsic": "int.add",
+      "exec": {"in": 0, "out": 0},
+      "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
+      "outputs": [{"name": "sum", "type": "int"}]
+    },
+    "length": {
+      "kind": "primitive",
+      "intrinsic": "list.length",
+      "exec": {"in": 0, "out": 0},
+      "typeParams": ["T"],
+      "inputs": [{"name": "list", "type": "list<T>"}],
+      "outputs": [{"name": "length", "type": "int"}]
+    },
+    "less": {
+      "kind": "primitive",
+      "intrinsic": "less",
+      "exec": {"in": 0, "out": 0},
+      "typeParams": ["T"],
+      "typeConstraints": {"T": ["int", "float", "string", "bytes"]},
+      "inputs": [{"name": "left", "type": "T"}, {"name": "right", "type": "T"}],
+      "outputs": [{"name": "less", "type": "bool"}]
+    }
+  }
+}"#;
+    let parsed = parse(text);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let add = parsed
+        .nodes
+        .iter()
+        .find(|node| node.name == "add_local_alias")
+        .unwrap();
+    assert_eq!(add.kind, NodeKind::Primitive);
+    assert!(add.issues.is_empty(), "{:?}", add.issues);
+    assert_eq!(add.intrinsic.as_deref(), Some("int.add"));
+    assert_eq!(add.script, None);
+    assert_eq!(add.language, None);
+    assert!(!add.abstract_node);
+    let less = parsed
+        .nodes
+        .iter()
+        .find(|node| node.name == "less")
+        .unwrap();
+    assert_eq!(less.type_params, vec!["T"]);
+    assert_eq!(
+        less.type_constraints
+            .get("T")
+            .map(|values| values.iter().map(String::as_str).collect::<Vec<_>>()),
+        Some(vec!["int", "float", "string", "bytes"])
+    );
+
+    let valid_add = json!({
+        "kind": "primitive",
+        "intrinsic": "int.add",
+        "exec": {"in": 0, "out": 0},
+        "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
+        "outputs": [{"name": "sum", "type": "int"}]
+    });
+    let mut wrong_exec = valid_add.clone();
+    wrong_exec["exec"] = json!({"in": 1, "out": 1});
+    let mut wrong_name = valid_add.clone();
+    wrong_name["inputs"][0]["name"] = json!("left");
+    let mut wrong_type = valid_add.clone();
+    wrong_type["inputs"][0]["type"] = json!("float");
+    let mut wrong_order = valid_add.clone();
+    wrong_order["inputs"] = json!([
+        {"name": "y", "type": "int"},
+        {"name": "x", "type": "int"}
+    ]);
+    let mut extra_output = valid_add.clone();
+    extra_output["outputs"] = json!([
+        {"name": "sum", "type": "int"},
+        {"name": "extra", "type": "int"}
+    ]);
+    let mut with_error = valid_add.clone();
+    with_error["error"] = json!({"name": "error", "type": "Error"});
+    let mut missing_intrinsic = valid_add.clone();
+    missing_intrinsic
+        .as_object_mut()
+        .unwrap()
+        .remove("intrinsic");
+    let mut bad_format = valid_add.clone();
+    bad_format["intrinsic"] = json!("Int.Add");
+    let mut unknown_intrinsic = valid_add.clone();
+    unknown_intrinsic["intrinsic"] = json!("int.fly");
+    let mut generic_without_params = json!({
+        "kind": "primitive",
+        "intrinsic": "list.length",
+        "exec": {"in": 0, "out": 0},
+        "typeParams": [],
+        "inputs": [{"name": "list", "type": "list<int>"}],
+        "outputs": [{"name": "length", "type": "int"}]
+    });
+    let _ = &mut generic_without_params;
+    let mut constraints_mismatch = json!({
+        "kind": "primitive",
+        "intrinsic": "less",
+        "exec": {"in": 0, "out": 0},
+        "typeParams": ["T"],
+        "typeConstraints": {"T": ["int", "float"]},
+        "inputs": [
+            {"name": "left", "type": "T"},
+            {"name": "right", "type": "T"}
+        ],
+        "outputs": [{"name": "less", "type": "bool"}]
+    });
+    let _ = &mut constraints_mismatch;
+    let mut with_language = valid_add.clone();
+    with_language["language"] = json!("python");
+    let mut with_script = valid_add.clone();
+    with_script["script"] = json!("lib.py");
+    let mut with_abstract = valid_add.clone();
+    with_abstract["abstract"] = json!(true);
+    let mut with_default = valid_add.clone();
+    with_default["inputs"][0]["default"] = json!(1);
+    let mut with_mock = valid_add.clone();
+    with_mock["outputs"][0]["mock"] = json!(1);
+    let mut with_partial = valid_add.clone();
+    with_partial["partial"] = json!(true);
+    let mut with_effects = valid_add.clone();
+    with_effects["effects"] = json!(["fs.read"]);
+
+    let failure_cases: Vec<(Value, &[&str])> = vec![
+        (wrong_exec, &["contract mismatch", "exec expected"]),
+        (wrong_name, &["contract mismatch", "inputs[0].name"]),
+        (wrong_type, &["contract mismatch", "inputs[0].type"]),
+        (wrong_order, &["contract mismatch", "inputs[0].name"]),
+        (extra_output, &["contract mismatch", "outputs"]),
+        (with_error, &["error pin"]),
+        (missing_intrinsic, &["missing required field", "intrinsic"]),
+        (bad_format, &["intrinsic", "dot-namespaced"]),
+        (unknown_intrinsic, &["unknown intrinsic", "int.fly"]),
+        (generic_without_params, &["contract mismatch", "typeParams"]),
+        (
+            constraints_mismatch,
+            &["contract mismatch", "typeConstraints"],
+        ),
+        (with_language, &["not allowed on primitive", "language"]),
+        (with_script, &["not allowed on primitive", "script"]),
+        (with_abstract, &["not allowed on primitive", "abstract"]),
+        (with_default, &["defaults or mocks"]),
+        (with_mock, &["mocks are only allowed on abstract nodes"]),
+        (with_partial, &["unknown field", "partial"]),
+        (with_effects, &["effects", "pure nodes"]),
+    ];
+    for (entry, needles) in failure_cases {
+        let document = json!({"nodes": {"bad_primitive": entry}}).to_string();
+        let parsed = parse(&document);
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn node_metadata_effects_invocation_type_params_and_value_classes() {
+    let text = r#"{
+  "version": 1,
+  "types": {
+    "Point": {"kind": "record", "fields": [{"name": "x", "type": "int"}]},
+    "Score": {"kind": "alias", "type": "int"}
+  },
+  "nodes": {
+    "work": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 1, "out": 1},
+      "typeParams": ["T"],
+      "effects": ["fs.read", "time"],
+      "invocation": "persistent",
+      "inputs": [
+        {"name": "x", "type": "T", "valueClass": "immutable"},
+        {"name": "point", "type": "Point", "valueClass": "immutable"},
+        {"name": "score", "type": "Score", "valueClass": "copy"},
+        {"name": "flag", "type": "bool", "valueClass": "copy"},
+        {"name": "text", "type": "string", "valueClass": "immutable"}
+      ],
+      "outputs": [
+        {"name": "result", "type": "list<T>", "valueClass": "immutable"}
+      ],
+      "error": {"name": "error", "type": "Error"}
+    },
+    "legacy_error": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 1, "out": 1},
+      "inputs": [],
+      "outputs": [],
+      "error": {"name": "error", "type": "string"}
+    }
+  }
+}"#;
+    let parsed = parse(text);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let work = parsed.nodes.iter().find(|n| n.name == "work").unwrap();
+    assert!(work.issues.is_empty(), "{:?}", work.issues);
+    assert_eq!(work.type_params, vec!["T"]);
+    assert_eq!(work.effects, vec!["fs.read", "time"]);
+    assert_eq!(work.invocation, NodeInvocation::Persistent);
+    assert_eq!(work.inputs[0].value_class.as_deref(), Some("immutable"));
+    assert_eq!(work.inputs[2].value_class.as_deref(), Some("copy"));
+    assert_eq!(work.outputs[0].value_class.as_deref(), Some("immutable"));
+    assert_eq!(work.error.as_ref().unwrap().data_type, "Error");
+    let legacy = parsed
+        .nodes
+        .iter()
+        .find(|n| n.name == "legacy_error")
+        .unwrap();
+    assert_eq!(legacy.error.as_ref().unwrap().data_type, "string");
+
+    let failures: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"effects":["time"],"inputs":[],"outputs":[]}}}),
+            &["pure nodes", "effects"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"effects":["fs..read"],"inputs":[],"outputs":[]}}}),
+            &["effects", "fs..read"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"effects":["FS.Read"],"inputs":[],"outputs":[]}}}),
+            &["effects", "FS.Read"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"effects":["time","time"],"inputs":[],"outputs":[]}}}),
+            &["effects", "repeats"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"invocation":"sometimes","inputs":[],"outputs":[]}}}),
+            &["invocation", "sometimes"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"invocation":"persistent","inputs":[],"outputs":[]}}}),
+            &["persistent", "exec interface"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"bool","valueClass":"linear"}],"outputs":[]}}}),
+            &["valueClass", "bool", "copy"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"string","valueClass":"copy"}],"outputs":[]}}}),
+            &["valueClass", "string", "immutable"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"bool","valueClass":"cheap"}],"outputs":[]}}}),
+            &["valueClass", "cheap"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"typeParams":["T"],"inputs":[{"name":"x","type":"T","valueClass":"linear"}],"outputs":[]}}}),
+            &["valueClass", "linear"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"int","valueClass":"copy"},{"name":"x","type":"int"}],"outputs":[]}}}),
+            &["duplicate pin name"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[],"outputs":[],"error":{"name":"error","type":"int"}}}}),
+            &["error", "Error"],
+        ),
+        (
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"typeParams":["T","T"],"inputs":[],"outputs":[]}}}),
+            &["typeParams", "T"],
+        ),
+        (
+            json!({"types":{"Point":{"kind":"record","fields":[]}},"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"typeParams":["Point"],"inputs":[],"outputs":[]}}}),
+            &["typeParams", "Point", "conflicts"],
+        ),
+    ];
+    for (document, needles) in failures {
+        let parsed = parse(&document.to_string());
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+
+    let bad_nominal = json!({
+        "types": {"Point": {"kind": "record", "fields": [{"name": "x", "type": "int"}]}},
+        "nodes": {"use": {"language": "python", "languageVersion": "3.14", "script": "lib.py",
+            "exec": {"in": 0, "out": 0},
+            "inputs": [{"name": "p", "type": "Point", "valueClass": "copy"}], "outputs": []}}
+    });
+    let parsed = parse(&bad_nominal.to_string());
+    let text = issue_messages(&parsed);
+    assert!(text.contains("Point"), "{text}");
+    assert!(text.contains("immutable"), "{text}");
+
+    let bad_resource = parse(
+        r#"{"nodes":{"wrapper":{"kind":"graph","graph":"inner.excalidraw","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue","valueClass":"linear"}],"outputs":[]}}}"#,
+    );
+    let text = issue_messages(&bad_resource);
+    assert!(text.contains("queue"), "{text}");
+    assert!(text.contains("shared"), "{text}");
+}
+
+#[test]
+fn fragments_reject_top_level_types() {
+    let entries = file_entries(&["frag.saber", "lib.py"]);
+    let text = r#"{
+  "version": 1,
+  "types": {"Point": {"kind": "record", "fields": []}},
+  "nodes": {
+    "frag": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 0, "out": 0},
+      "inputs": [],
+      "outputs": []
+    }
+  }
+}"#;
+    let parsed = parse_catalog_document("frag.saber", text, &entries);
+    let messages = parsed
+        .issues
+        .iter()
+        .map(|issue| issue.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        messages.contains("fragment cannot declare top-level types"),
+        "{messages}"
+    );
+    assert_eq!(parsed.nodes.len(), 1);
+}
+
+#[test]
+fn catalog_writers_preserve_schema_v1_fields() {
+    use crate::scaffold::update_catalog_json;
+    let existing = r#"{
+  "version": 1,
+  "extensions": {"x-keep": {"nested": [1, 2, 3]}},
+  "types": {
+    "Point": {"kind": "record", "fields": [{"name": "x", "type": "int"}]}
+  },
+  "nodes": {
+    "primitive_alias": {
+      "kind": "primitive",
+      "intrinsic": "int.add",
+      "exec": {"in": 0, "out": 0},
+      "inputs": [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}],
+      "outputs": [{"name": "sum", "type": "int"}]
+    },
+    "work": {
+      "kind": "script",
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 1, "out": 1},
+      "typeParams": ["T"],
+      "effects": ["fs.read"],
+      "invocation": "persistent",
+      "inputs": [{"name": "x", "type": "Point", "valueClass": "immutable"}],
+      "outputs": [{"name": "result", "type": "T", "valueClass": "immutable"}],
+      "error": {"name": "error", "type": "Error", "valueClass": "immutable"}
+    }
+  }
+}"#;
+    let new_metadata = json!({
+        "kind": "script",
+        "language": "python",
+        "languageVersion": "3.14",
+        "script": "lib.py",
+        "exec": {"in": 0, "out": 0},
+        "inputs": [],
+        "outputs": []
+    });
+    let updated = update_catalog_json(Some(existing), "added", &new_metadata).unwrap();
+    let parsed: Value = serde_json::from_str(&updated).unwrap();
+    assert_eq!(parsed["version"], 1);
+    assert_eq!(parsed["extensions"]["x-keep"]["nested"][2], 3);
+    assert_eq!(parsed["types"]["Point"]["kind"], "record");
+    assert_eq!(parsed["nodes"]["primitive_alias"]["intrinsic"], "int.add");
+    assert_eq!(parsed["nodes"]["work"]["typeParams"][0], "T");
+    assert_eq!(parsed["nodes"]["work"]["effects"][0], "fs.read");
+    assert_eq!(parsed["nodes"]["work"]["invocation"], "persistent");
+    assert_eq!(
+        parsed["nodes"]["work"]["inputs"][0]["valueClass"],
+        "immutable"
+    );
+    assert_eq!(parsed["nodes"]["work"]["error"]["type"], "Error");
+    assert!(parsed["nodes"]["added"].is_object());
+
+    let fresh = update_catalog_json(None, "fresh", &new_metadata).unwrap();
+    let fresh: Value = serde_json::from_str(&fresh).unwrap();
+    assert_eq!(fresh["version"], 1);
+
+    let renamed =
+        crate::abstract_node::rename_catalog_node_entry(existing, "work", "work2").unwrap();
+    let renamed: Value = serde_json::from_str(&renamed).unwrap();
+    assert_eq!(renamed["version"], 1);
+    assert!(renamed["types"]["Point"].is_object());
+    assert_eq!(renamed["extensions"]["x-keep"]["nested"][0], 1);
+    assert_eq!(
+        renamed["nodes"]["work2"]["inputs"][0]["valueClass"],
+        "immutable"
+    );
+    assert_eq!(renamed["nodes"]["work2"]["effects"][0], "fs.read");
+
+    let removed =
+        crate::abstract_node::remove_catalog_node_entry(existing, "primitive_alias").unwrap();
+    let removed: Value = serde_json::from_str(&removed).unwrap();
+    assert_eq!(removed["version"], 1);
+    assert!(removed["types"]["Point"].is_object());
+    assert_eq!(removed["extensions"]["x-keep"]["nested"][0], 1);
+    assert!(removed["nodes"].get("primitive_alias").is_none());
+}
+
+#[test]
+fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
+    use crate::model::ProjectModel;
+    use crate::node_contract::{
+        NodeContractEditInput, update_existing_node_contract, validate_node_contract_edit,
+    };
+    use crate::scaffold::PinInput;
+
+    let project = ProjectModel {
+        root: "/project".into(),
+        entries: vec![
+            FileEntry {
+                relative_path: "scripts".into(),
+                name: "scripts".into(),
+                kind: FileKind::Dir,
+            },
+            FileEntry {
+                relative_path: "lib.py".into(),
+                name: "lib.py".into(),
+                kind: FileKind::File,
+            },
+        ],
+        ..ProjectModel::default()
+    };
+    let catalog = r#"{
+  "version": 1,
+  "extensions": {"x-keep": true},
+  "types": {"Point": {"kind": "record", "fields": [{"name": "x", "type": "int"}]}},
+  "nodes": {
+    "work": {
+      "kind": "script",
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 1, "out": 1},
+      "typeParams": ["T"],
+      "effects": ["fs.read"],
+      "invocation": "persistent",
+      "inputs": [{"name": "point", "type": "Point", "default": {"x": 1}, "valueClass": "immutable"}],
+      "outputs": [{"name": "result", "type": "T", "valueClass": "immutable"}],
+      "error": {"name": "error", "type": "Error", "valueClass": "immutable"}
+    }
+  }
+}"#;
+    let parsed = parse(catalog);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let definition = parsed.nodes[0].clone();
+    let input = NodeContractEditInput {
+        language: "python".into(),
+        language_version: "3.14".into(),
+        script_file: "lib.py".into(),
+        comment: "edited".into(),
+        exec_in: 1,
+        exec_out: 1,
+        inputs: vec![PinInput {
+            name: "point".into(),
+            data_type: "Point".into(),
+            mock: None,
+        }],
+        outputs: vec![PinInput {
+            name: "result".into(),
+            data_type: "T".into(),
+            mock: None,
+        }],
+        error_enabled: true,
+        error_name: "error".into(),
+        error_type: "Error".into(),
+    };
+    assert!(validate_node_contract_edit(&project, &definition, &input).is_empty());
+    let updated = update_existing_node_contract(catalog, &definition, &input).unwrap();
+    let value: Value = serde_json::from_str(&updated).unwrap();
+    assert_eq!(value["version"], 1);
+    assert!(value["types"]["Point"].is_object());
+    assert_eq!(value["extensions"]["x-keep"], true);
+    let work = &value["nodes"]["work"];
+    assert_eq!(work["typeParams"][0], "T");
+    assert_eq!(work["effects"][0], "fs.read");
+    assert_eq!(work["invocation"], "persistent");
+    assert_eq!(work["inputs"][0]["valueClass"], "immutable");
+    assert_eq!(work["inputs"][0]["default"]["x"], 1);
+    assert_eq!(work["outputs"][0]["valueClass"], "immutable");
+    assert_eq!(work["error"]["type"], "Error");
+    assert_eq!(work["error"]["valueClass"], "immutable");
+
+    let existing_entry = &value["nodes"]["work"];
+    let contract = crate::abstract_node::contract_from_definition(&definition);
+    let metadata =
+        crate::abstract_node::apply_contract_to_metadata(existing_entry, &definition, &contract)
+            .unwrap();
+    let metadata_value = serde_json::to_value(&metadata).unwrap();
+    assert_eq!(metadata_value["inputs"][0]["valueClass"], "immutable");
+    assert_eq!(metadata_value["outputs"][0]["valueClass"], "immutable");
+    assert_eq!(metadata_value["error"]["valueClass"], "immutable");
+    assert_eq!(metadata_value["effects"][0], "fs.read");
+    assert_eq!(metadata_value["invocation"], "persistent");
+}
+
+#[test]
+fn embedded_intrinsics_match_compiler_catalog() {
+    let schema = crate::schema::intrinsics();
+    let ids: Vec<&str> = schema.all().iter().map(|s| s.intrinsic.as_str()).collect();
+    assert_eq!(ids.len(), 40);
+    assert_eq!(ids.first(), Some(&"bool.not"));
+    assert_eq!(ids.last(), Some(&"less"));
+    let add = schema.get("int.add").unwrap();
+    assert!(add.partial);
+    assert_eq!(add.exec.inputs, 0);
+    assert_eq!(add.inputs.len(), 2);
+    assert_eq!(add.outputs[0].name, "sum");
+    let less = schema.get("less").unwrap();
+    assert_eq!(less.type_params, vec!["T"]);
+    assert_eq!(
+        less.type_constraints["T"],
+        ["int", "float", "string", "bytes"]
+    );
+    assert!(schema.get("list.concat").is_none());
+}
