@@ -998,7 +998,7 @@ impl SaberApp {
                         .text_size(px(15.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
-                        .child(definition.name.clone()),
+                        .child(definition.display_label().to_string()),
                 )
                 .child(
                     div()
@@ -1016,7 +1016,8 @@ impl SaberApp {
                 .text_size(px(10.5))
                 .text_color(rgb(0x9aa5bb))
                 .child(format!(
-                    "{} · {}",
+                    "{} · {} · {}",
+                    definition.name,
                     match definition.kind {
                         NodeKind::Script => definition
                             .language
@@ -1408,13 +1409,20 @@ impl SaberApp {
                                     .text_size(px(15.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT))
-                                    .child(node.title.clone()),
+                                    .child(
+                                        node.definition
+                                            .as_ref()
+                                            .map(|definition| {
+                                                definition.display_label().to_string()
+                                            })
+                                            .unwrap_or_else(|| node.title.clone()),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(MUTED))
-                                    .child(format!("{} · {}", node.id, kind)),
+                                    .child(format!("{} · {} · {}", node.title, node.id, kind)),
                             ),
                     );
                     if let Some(is_abstract) = toggleable {
@@ -1422,6 +1430,26 @@ impl SaberApp {
                             header.child(self.abstract_toggle_switch(&node_id, is_abstract, cx));
                     }
                     rows.push(header.into_any_element());
+                    if node.definition.as_ref().is_some_and(|definition| {
+                        !matches!(definition.kind, NodeKind::Builtin | NodeKind::Primitive)
+                    }) {
+                        rows.push(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .gap_1()
+                                .child(self.small_button(
+                                    format!("inspector-regenerate-node-{node_id}"),
+                                    "Regenerate Node".into(),
+                                    false,
+                                    cx,
+                                    move |app, _window, cx| {
+                                        app.regenerate_selected_node(cx);
+                                    },
+                                ))
+                                .into_any_element(),
+                        );
+                    }
                     if let Some(definition) = im_node_definition(node)
                         && let Some(graph_path) = definition.1.clone()
                     {

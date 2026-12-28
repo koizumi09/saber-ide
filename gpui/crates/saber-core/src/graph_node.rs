@@ -1000,6 +1000,8 @@ mod tests {
         let mut project = project();
         project.nodes.push(NodeDefinition {
             name: "flow".into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Graph,
             abstract_node: false,
             comment: None,

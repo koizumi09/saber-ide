@@ -151,7 +151,14 @@ pub struct CatalogIssue {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeDefinition {
+    /// Catalog node key; the stable identity used by graphs, tests, and traces.
     pub name: String,
+    /// Optional human-facing label (may contain spaces); falls back to `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Optional script entry-point function name; falls back to `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
     pub kind: NodeKind,
     #[serde(default, rename = "abstract")]
     pub abstract_node: bool,
@@ -193,9 +200,31 @@ pub struct NodeDefinition {
 }
 
 impl NodeDefinition {
+    /// Label for UI surfaces: `displayName` when set and non-empty, else the
+    /// canonical node name.
+    pub fn display_label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(&self.name)
+    }
+
+    /// Top-level script function for this node: the `function` alias when set
+    /// and non-empty, else the canonical node name.
+    pub fn script_function_name(&self) -> &str {
+        self.function
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.name)
+    }
+
     pub fn builtin(name: &str, exec_in: usize, exec_out: usize) -> Self {
         Self {
             name: name.into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Builtin,
             abstract_node: false,
             comment: None,

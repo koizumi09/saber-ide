@@ -109,7 +109,7 @@ impl SaberApp {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(definition.name.clone()),
+                            .child(definition.display_label().to_string()),
                     )
                     .when(has_issues, |row| {
                         row.child(
@@ -480,6 +480,59 @@ impl SaberApp {
             })
             .unwrap_or_default();
         let mut body = div().flex().flex_col().gap_2();
+        let name_input = self.edit_contract_text_field(
+            "edit-contract-name".into(),
+            &state.name,
+            active == EditContractFocus::NodeName,
+            "node_name",
+            EditContractFocus::NodeName,
+            context,
+            cx,
+        );
+        let display_name_input = self.edit_contract_text_field(
+            "edit-contract-display-name".into(),
+            &state.display_name,
+            active == EditContractFocus::DisplayName,
+            "Defaults to node name",
+            EditContractFocus::DisplayName,
+            context,
+            cx,
+        );
+        body = body.child(
+            div()
+                .flex()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Node name"),
+                        )
+                        .child(name_input),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(MUTED))
+                                .child("Display name"),
+                        )
+                        .child(display_name_input),
+                ),
+        );
 
         if is_graph {
             body = body.child(
@@ -543,13 +596,22 @@ impl SaberApp {
                 context,
                 cx,
             );
+            let function_input = self.edit_contract_text_field(
+                "edit-contract-function".into(),
+                &state.function,
+                active == EditContractFocus::Function,
+                "function_name",
+                EditContractFocus::Function,
+                context,
+                cx,
+            );
             body = body.child(
                 div()
                     .flex()
                     .gap_3()
                     .child(
                         div()
-                            .w(px(170.0))
+                            .w(px(150.0))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -591,7 +653,7 @@ impl SaberApp {
                     )
                     .child(
                         div()
-                            .w(px(130.0))
+                            .w(px(100.0))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -606,6 +668,7 @@ impl SaberApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -616,6 +679,20 @@ impl SaberApp {
                                     .child("Script file"),
                             )
                             .child(script_input),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Function"),
+                            )
+                            .child(function_input),
                     ),
             );
             body = body.child(
@@ -1073,7 +1150,10 @@ impl SaberApp {
                     .text_size(px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
-                    .child(format!("Edit Node · {}", definition.name)),
+                    .child(format!(
+                        "Edit node details · {}",
+                        definition.display_label()
+                    )),
             )
             .child(self.render_modal_filter_row(cx))
             .child(
@@ -3169,7 +3249,7 @@ impl SaberApp {
                 format!("Edit Abstract Contract · {}", state.definition.name)
             }
             Modal::EditContract(state) => {
-                format!("Edit Node Contract · {}", state.definition.name)
+                format!("Edit node details · {}", state.definition.display_label())
             }
             Modal::ConfirmAbstractRegenerate(_) => "Regenerate abstract stub".to_string(),
             Modal::ConfirmLanguageSwitch(_) => "Switch node language".to_string(),
@@ -4578,7 +4658,7 @@ impl SaberApp {
                                             .whitespace_nowrap()
                                             .overflow_hidden()
                                             .text_ellipsis()
-                                            .child(definition.name.clone()),
+                                            .child(definition.display_label().to_string()),
                                     )
                                     .when(has_issues, |row| {
                                         row.child(

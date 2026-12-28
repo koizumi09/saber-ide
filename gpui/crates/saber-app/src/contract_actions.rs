@@ -52,6 +52,7 @@ impl SaberApp {
                 .collect()
         });
         let mut any_changed = false;
+        let mut changed_definitions: Vec<(String, String)> = Vec::new();
         let mut messages = Vec::new();
         for definition in project_model
             .nodes
@@ -83,6 +84,8 @@ impl SaberApp {
                 Ok((changed, warnings)) => {
                     any_changed |= changed;
                     if changed {
+                        changed_definitions
+                            .push((definition.name.clone(), definition.directory.clone()));
                         messages.push(format!("Synced contract for '{}'", definition.name));
                     }
                     messages.extend(warnings);
@@ -97,6 +100,27 @@ impl SaberApp {
                 messages.push(format!("Contract synced, but rescan failed: {error}"));
             } else {
                 self.refresh_open_graph_definitions();
+                let updated_definitions: Vec<NodeDefinition> = self
+                    .project
+                    .as_ref()
+                    .map(|project| {
+                        project
+                            .model
+                            .nodes
+                            .iter()
+                            .filter(|node| {
+                                changed_definitions.iter().any(|(name, directory)| {
+                                    node.name == *name && node.directory == *directory
+                                })
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for updated in updated_definitions {
+                    self.sync_definition_instances_in_open_graphs(&updated);
+                }
+                self.reload_all_graph_diagnostics(true);
                 self.refresh_inspected_node();
             }
         }
@@ -164,8 +188,9 @@ impl SaberApp {
     }
 
     /// Apply an edited node contract to its catalog entry and (for script
-    /// nodes) rewrite the script function signature. Both files are written
-    /// together with rollback of the script if the catalog write fails.
+    /// nodes) rewrite the script function signature. Renaming the node also
+    /// updates tests keys, graph instance titles, and fragment file names.
+    /// All writes are transactional with rollback on failure.
     pub(crate) fn apply_contract_edit_to_files(
         &mut self,
         definition: &NodeDefinition,
@@ -189,9 +214,25 @@ impl SaberApp {
         } else {
             None
         };
+        let old_name = definition.name.clone();
+        let new_name = input.name.trim().to_string();
+        let renamed = new_name != old_name;
+        let references = if renamed {
+            Some(self.scan_node_rename_references(&catalog_path, &old_name))
+        } else {
+            None
+        };
         let mut related_tabs = vec![catalog_path.as_str()];
         if let Some(script) = script_path.as_deref() {
             related_tabs.push(script);
+        }
+        if let Some(references) = references.as_ref() {
+            if let Some(tests_path) = references.tests_path.as_deref() {
+                related_tabs.push(tests_path);
+            }
+            for graph_ref in &references.graph_refs {
+                related_tabs.push(graph_ref.path.as_str());
+            }
         }
         if let Some(dirty) = self.dirty_tab(&related_tabs) {
             return Err(format!(
@@ -199,6 +240,23 @@ impl SaberApp {
                 dirty
             ));
         }
+        let final_catalog_path = if renamed
+            && (definition.fragment_path.is_some()
+                || saber_core::catalog::basename(&catalog_path) != saber_core::catalog::SABER_FILE)
+        {
+            let directory = saber_core::catalog::parent_directory(&catalog_path);
+            let target =
+                saber_core::catalog::resolve_relative(&directory, &format!("{new_name}.saber"));
+            Self::ensure_rename_target_available(
+                &root,
+                &project_model.entries,
+                &target,
+                &catalog_path,
+            )?;
+            target
+        } else {
+            catalog_path.clone()
+        };
         let existing_catalog = read_text_file(&root, &catalog_path)?;
         let existing_script = match script_path.as_deref() {
             Some(path) => Some(read_text_file(&root, path)?),
@@ -211,34 +269,253 @@ impl SaberApp {
             existing_script.as_deref(),
             input,
         )?;
-        if let (Some(path), Some(old_script)) = (script_path.as_deref(), existing_script.as_deref())
-            && result.script_text != old_script
-        {
-            write_text_file(&root, path, &result.script_text)?;
-            if let Err(error) = write_text_file(&root, &catalog_path, &result.catalog_text) {
-                let _ = write_text_file(&root, path, old_script);
-                return Err(error);
-            }
-            self.replace_open_script_tab(path, &result.script_text);
-        } else {
-            write_text_file(&root, &catalog_path, &result.catalog_text)?;
-        }
-        let mut messages = vec![format!("Updated contract for '{}'", definition.name)];
-        if definition.kind == NodeKind::Script
+        let mut writes: Vec<(String, Option<String>, String)> = Vec::new();
+        let script_changed = definition.kind == NodeKind::Script
             && existing_script
                 .as_deref()
-                .is_some_and(|old| old != result.script_text)
+                .is_some_and(|old| old != result.script_text);
+        if let Some(path) = script_path.as_deref()
+            && script_changed
         {
+            writes.push((
+                path.to_string(),
+                existing_script.clone(),
+                result.script_text.clone(),
+            ));
+        }
+        writes.push((
+            final_catalog_path.clone(),
+            (final_catalog_path == catalog_path).then(|| existing_catalog.clone()),
+            result.catalog_text.clone(),
+        ));
+        let mut updated_references = 0usize;
+        if let Some(references) = references.as_ref() {
+            if let Some(tests_path) = references.tests_path.as_deref()
+                && let Ok(raw) = read_text_file(&root, tests_path)
+                && let Some(updated) =
+                    saber_core::node_rename::rename_tests_node_key(&raw, &old_name, &new_name)?
+                && updated != raw
+            {
+                writes.push((tests_path.to_string(), Some(raw), updated));
+                updated_references += 1;
+            }
+            for graph_ref in &references.graph_refs {
+                if let Ok(raw) = read_text_file(&root, &graph_ref.path)
+                    && let Some((updated, count)) =
+                        saber_core::node_rename::rename_excalidraw_node_title(
+                            &raw, &old_name, &new_name,
+                        )?
+                    && count > 0
+                    && updated != raw
+                {
+                    writes.push((graph_ref.path.clone(), Some(raw), updated));
+                    updated_references += 1;
+                }
+            }
+        }
+        let mut written: Vec<(String, Option<String>)> = Vec::new();
+        for (path, old, content) in &writes {
+            if let Err(error) = write_text_file(&root, path, content) {
+                for (written_path, written_old) in written.iter().rev() {
+                    match written_old {
+                        Some(old) => {
+                            let _ = write_text_file(&root, written_path, old);
+                        }
+                        None => {
+                            let _ = delete_file(&root, written_path);
+                        }
+                    }
+                }
+                return Err(error);
+            }
+            written.push((path.clone(), old.clone()));
+        }
+        if final_catalog_path != catalog_path
+            && let Err(error) = delete_file(&root, &catalog_path)
+        {
+            for (written_path, written_old) in written.iter().rev() {
+                match written_old {
+                    Some(old) => {
+                        let _ = write_text_file(&root, written_path, old);
+                    }
+                    None => {
+                        let _ = delete_file(&root, written_path);
+                    }
+                }
+            }
+            return Err(error);
+        }
+        if let Some(path) = script_path.as_deref()
+            && script_changed
+        {
+            self.replace_open_script_tab(path, &result.script_text);
+        }
+        if renamed {
+            for (path, _, content) in &writes {
+                if path.ends_with(".tests") {
+                    self.update_clean_text_tab(path, content);
+                }
+            }
+        }
+        for tab in &mut self.tabs {
+            if tab.path == catalog_path && final_catalog_path != catalog_path {
+                tab.path = final_catalog_path.clone();
+            }
+            if renamed && let TabBody::Graph(graph) = &mut tab.body {
+                crate::catalog_rename::rename_graph_titles(graph, &old_name, &new_name);
+            }
+        }
+        let mut messages = vec![if renamed {
+            format!(
+                "Renamed node '{old_name}' to '{new_name}' and updated contract for '{new_name}'"
+            )
+        } else {
+            format!("Updated contract for '{}'", definition.name)
+        }];
+        if updated_references > 0 {
+            messages.push(format!("updated {updated_references} reference(s)"));
+        }
+        if script_changed {
             messages.push("updated script signature".into());
+        }
+        if renamed
+            && let Some(current) = self.inspected_node.as_mut()
+            && current.name == old_name
+            && current.directory == definition.directory
+        {
+            current.name = new_name.clone();
         }
         match self.reload_project_model_only() {
             Ok(()) => {
+                self.reload_clean_catalog_tab(&final_catalog_path);
                 self.refresh_open_graph_definitions();
+                let updated_definition = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| {
+                        project.model.nodes.iter().find(|node| {
+                            node.name == new_name
+                                && node.directory == definition.directory
+                                && node.kind == definition.kind
+                        })
+                    })
+                    .cloned();
+                if let Some(updated_definition) = updated_definition {
+                    self.sync_definition_instances_in_open_graphs(&updated_definition);
+                }
+                self.reload_all_graph_diagnostics(true);
                 self.refresh_inspected_node();
             }
-            Err(error) => messages.push(format!("contract saved, but rescan failed: {error}")),
+            Err(error) => {
+                self.reload_clean_catalog_tab(&final_catalog_path);
+                messages.push(format!("contract saved, but rescan failed: {error}"));
+            }
         }
         Ok(messages)
+    }
+
+    /// Re-render the selected canvas node from its latest catalog contract,
+    /// preserving pin ids for matching pins and dropping wires to removed pins.
+    pub(crate) fn regenerate_selected_node(&mut self, cx: &mut Context<Self>) {
+        let Some(graph) = self.active_graph() else {
+            self.status = "No active graph".into();
+            cx.notify();
+            return;
+        };
+        let Some(node_id) = graph.selected_node.clone() else {
+            self.status = "Select a node to regenerate".into();
+            cx.notify();
+            return;
+        };
+        let Some(node) = graph.graph.node(&node_id) else {
+            self.status = "Selected node no longer exists".into();
+            cx.notify();
+            return;
+        };
+        let definition = self
+            .project
+            .as_ref()
+            .and_then(|project| {
+                project.model.nodes.iter().find(|candidate| {
+                    candidate.name == node.title
+                        && node.definition.as_ref().is_none_or(|current| {
+                            candidate.directory == current.directory
+                                && candidate.catalog_path == current.catalog_path
+                        })
+                })
+            })
+            .cloned()
+            .or_else(|| node.definition.clone());
+        let Some(definition) = definition else {
+            self.status = format!(
+                "Node '{}' has no catalog contract to regenerate from",
+                node.title
+            );
+            cx.notify();
+            return;
+        };
+        let Some(graph) = self.active_graph_mut() else {
+            return;
+        };
+        let before = graph.graph.clone();
+        let Some(node) = graph.graph.node_mut(&node_id) else {
+            return;
+        };
+        let (changed, removed_pins) =
+            saber_core::node_edit::sync_node_from_definition(node, &definition, |prefix| {
+                new_entity_id(&before, prefix)
+            });
+        if !removed_pins.is_empty() {
+            graph.graph.wires.retain(|wire| {
+                !removed_pins.contains(&wire.source_pin_id)
+                    && !removed_pins.contains(&wire.target_pin_id)
+            });
+        }
+        if changed {
+            let pins: HashMap<String, (PinKind, bool, Option<String>)> = graph
+                .graph
+                .nodes
+                .iter()
+                .flat_map(|node| {
+                    node.pins.iter().map(|pin| {
+                        (
+                            pin.id.clone(),
+                            (pin.kind, pin.is_error, pin.data_type.clone()),
+                        )
+                    })
+                })
+                .collect();
+            for wire in &mut graph.graph.wires {
+                if let Some((kind, is_error, data_type)) = pins.get(&wire.source_pin_id) {
+                    wire.kind = *kind;
+                    wire.is_error = *is_error;
+                    wire.data_type = data_type.clone();
+                }
+                if let Some((kind, is_error, data_type)) = pins.get(&wire.target_pin_id) {
+                    wire.kind = *kind;
+                    wire.is_error = *is_error;
+                    wire.data_type = data_type.clone();
+                }
+            }
+            let snapshot = graph.graph.clone();
+            graph.history.checkpoint(snapshot, None);
+            graph.dirty = graph.history.is_dirty();
+        }
+        self.reload_all_graph_diagnostics(true);
+        self.status = if changed {
+            let dropped = if removed_pins.is_empty() {
+                String::new()
+            } else {
+                format!(", removed {} pin(s)", removed_pins.len())
+            };
+            format!(
+                "Regenerated node '{}' from its contract{dropped}",
+                definition.name
+            )
+        } else {
+            format!("Node '{}' is already up to date", definition.name)
+        };
+        cx.notify();
     }
 
     /// Migration helper: add Python annotations matching the current catalog

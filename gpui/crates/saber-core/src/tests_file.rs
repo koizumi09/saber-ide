@@ -664,6 +664,8 @@ mod tests {
     fn definition() -> NodeDefinition {
         NodeDefinition {
             name: "increment".into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Script,
             abstract_node: false,
             comment: None,

@@ -66,6 +66,13 @@ fn pin_input_with_type(name: String, data_type: String, existing: Option<&PinSpe
 /// Snapshot a node definition as editable contract input.
 pub fn contract_input_from_definition(definition: &NodeDefinition) -> NodeContractEditInput {
     NodeContractEditInput {
+        name: definition.name.clone(),
+        display_name: definition.display_name.clone().unwrap_or_default(),
+        function: if definition.kind == NodeKind::Script {
+            definition.script_function_name().to_string()
+        } else {
+            String::new()
+        },
         language: definition.language.clone().unwrap_or_default(),
         language_version: definition.language_version.clone().unwrap_or_default(),
         script_file: script_relative_name(definition),
@@ -128,10 +135,42 @@ pub fn apply_contract_to_script(
         return Err("Only script nodes update a script signature.".into());
     }
     let language = input.language.trim().to_string();
+    let old_function = definition.script_function_name().to_string();
+    let new_function = {
+        let requested = input.function.trim();
+        if requested.is_empty() {
+            old_function.as_str()
+        } else {
+            requested
+        }
+    };
+    let source = if new_function != old_function {
+        let old_language = definition.language.as_deref().unwrap_or("python");
+        if crate::node_rename::script_function_reference(script_source, old_language, new_function)
+            .is_some()
+        {
+            return Err(format!(
+                "Script already has a top-level function named '{new_function}'."
+            ));
+        }
+        crate::node_rename::rename_script_function(
+            script_source,
+            old_language,
+            &old_function,
+            new_function,
+        )?
+        .map(|(updated, _)| updated)
+        .ok_or_else(|| {
+            format!(
+                "Script has no top-level function named '{old_function}' to rename to '{new_function}'."
+            )
+        })?
+    } else {
+        script_source.to_string()
+    };
     let mut target = signature_from_contract(input);
-    target.name = definition.name.clone();
-    apply_signature(&language, script_source, &definition.name, &target)
-        .map_err(|error| error.to_string())
+    target.name = new_function.to_string();
+    apply_signature(&language, &source, new_function, &target).map_err(|error| error.to_string())
 }
 
 fn output_names_for_count(existing: &[PinSpec], count: usize) -> Vec<String> {
@@ -267,7 +306,7 @@ pub fn update_catalog_from_script(
         return Err("Only script nodes derive contracts from a script.".into());
     }
     let language = definition.language.as_deref().unwrap_or("python");
-    let signature = parse_signature(language, script_source, &definition.name)
+    let signature = parse_signature(language, script_source, definition.script_function_name())
         .map_err(|error| error.to_string())?;
     let derived = contract_from_script_signature(definition, &signature);
     let errors = validate_node_contract_edit(project, definition, &derived.input);
@@ -342,14 +381,14 @@ pub fn annotate_script_from_contract(
         1 => ScriptOutput::Single(concrete(&definition.outputs[0])),
         _ => ScriptOutput::Tuple(definition.outputs.iter().map(concrete).collect()),
     };
+    let function = definition.script_function_name();
     let target = ScriptSignature {
-        name: definition.name.clone(),
+        name: function.to_string(),
         params,
         output,
         persistent: definition.invocation == NodeInvocation::Persistent,
     };
-    apply_signature(language, script_source, &definition.name, &target)
-        .map_err(|error| error.to_string())
+    apply_signature(language, script_source, function, &target).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -483,5 +522,35 @@ mod tests {
         let script = "def increment(x):\n    return x\n";
         let updated = annotate_script_from_contract(&definition, script).unwrap();
         assert_eq!(updated, "def increment(x: int) -> int:\n    return x\n");
+    }
+    #[test]
+    fn alias_function_drives_sync_and_explicit_function_rename() {
+        let mut definition = python_definition();
+        definition.name = "increment_v2".into();
+        definition.function = Some("increment".into());
+        definition.display_name = Some("Increment by 1".into());
+        let catalog = catalog_for(&definition);
+        let project = project_with_script();
+        let script = "def increment(x: int) -> int:\n    return x + 1\n";
+        let result = update_catalog_from_script(&project, &definition, &catalog, script).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result.catalog_text).unwrap();
+        assert_eq!(parsed["nodes"]["increment_v2"]["outputs"][0]["type"], "int");
+        assert_eq!(parsed["nodes"]["increment_v2"]["function"], "increment");
+        assert_eq!(
+            parsed["nodes"]["increment_v2"]["displayName"],
+            "Increment by 1"
+        );
+
+        let mut input = contract_input_from_definition(&definition);
+        input.name = "bump".into();
+        input.function = "bump".into();
+        input.display_name = "Bump".into();
+        let result =
+            apply_contract_edit_texts(&project, &definition, &catalog, Some(script), &input)
+                .unwrap();
+        assert!(result.script_text.starts_with("def bump(x: int) -> int:"));
+        let parsed: serde_json::Value = serde_json::from_str(&result.catalog_text).unwrap();
+        assert!(parsed["nodes"]["bump"].get("function").is_none());
+        assert_eq!(parsed["nodes"]["bump"]["displayName"], "Bump");
     }
 }

@@ -1628,7 +1628,7 @@ pub(crate) fn dispatch_modal_hint(
                     .fields()
                     .first()
                     .copied()
-                    .unwrap_or(EditContractFocus::Comment);
+                    .unwrap_or(EditContractFocus::NodeName);
             }
             state.error = None;
         }
@@ -2108,41 +2108,44 @@ fn edit_contract_focus_from_token(token: &str) -> EditContractFocus {
     if let Some(rest) = token.strip_prefix("input-name:") {
         return parse_index(rest)
             .map(EditContractFocus::InputName)
-            .unwrap_or(EditContractFocus::Comment);
+            .unwrap_or(EditContractFocus::NodeName);
     }
     if let Some(rest) = token.strip_prefix("input-type:") {
         return parse_index(rest)
             .map(EditContractFocus::InputType)
-            .unwrap_or(EditContractFocus::Comment);
+            .unwrap_or(EditContractFocus::NodeName);
     }
     if let Some(rest) = token.strip_prefix("input-value-class:") {
         return parse_index(rest)
             .map(EditContractFocus::InputValueClass)
-            .unwrap_or(EditContractFocus::Comment);
+            .unwrap_or(EditContractFocus::NodeName);
     }
     if let Some(rest) = token.strip_prefix("output-name:") {
         return parse_index(rest)
             .map(EditContractFocus::OutputName)
-            .unwrap_or(EditContractFocus::Comment);
+            .unwrap_or(EditContractFocus::NodeName);
     }
     if let Some(rest) = token.strip_prefix("output-type:") {
         return parse_index(rest)
             .map(EditContractFocus::OutputType)
-            .unwrap_or(EditContractFocus::Comment);
+            .unwrap_or(EditContractFocus::NodeName);
     }
     if let Some(rest) = token.strip_prefix("output-value-class:") {
         return parse_index(rest)
             .map(EditContractFocus::OutputValueClass)
-            .unwrap_or(EditContractFocus::Comment);
+            .unwrap_or(EditContractFocus::NodeName);
     }
     match token {
         "prompt" => EditContractFocus::Prompt,
+        "node-name" => EditContractFocus::NodeName,
+        "display-name" => EditContractFocus::DisplayName,
         "language-version" => EditContractFocus::LanguageVersion,
         "script-file" => EditContractFocus::ScriptFile,
+        "function" => EditContractFocus::Function,
         "effects" => EditContractFocus::Effects,
         "type-params" => EditContractFocus::TypeParams,
         "error-name" => EditContractFocus::ErrorName,
-        _ => EditContractFocus::Comment,
+        _ => EditContractFocus::NodeName,
     }
 }
 

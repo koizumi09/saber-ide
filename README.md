@@ -67,6 +67,7 @@ App config is stored at `$SABER_IDE_CONFIG_DIR/config.json` if set, else `$XDG_C
 - Nested graph overlays with breadcrumb/back/close, mounted levels, cycle/duplicate-editor guards
 - Comments (`C` free note, `Shift+C` area note): inline edit, drag/resize, sticky nodes, color/background styling
 - Node contract editing: literal values, event names/signals/mode, `.vars` bindings, start/return/break_tuple pins, dynamic exec pins, callable reference/frozen, abstract-node contracts and output mocks
+- Node identity editing: rename nodes (alias-preserving script function via `function`), optional `displayName` labels, and automatic best-effort canvas pin/wire refresh after contract changes plus a selected-node Regenerate Node action
 - Visual `.saber` catalog editor: canvas-style node cards with editable contract/source/pin fields, drag reorder, collapse/all, search filter, inline validation, Visual/JSON toggle, and node rename with previewed reference updates across `.tests`, graphs, scripts, and fragment/script files
 - Visual `.signals` and `.tests` sidecar editors with card-based editing, add/remove flows, inline validation, and Visual/JSON toggles
 - Signal definitions, graph variables, and raw `.vars`/`.signals` sidecar editing with save/reload diagnostics

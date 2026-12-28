@@ -368,7 +368,12 @@ impl SaberApp {
                 .text_size(px(title_size))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
-                .child(node.title.clone())
+                .child(
+                    node.definition
+                        .as_ref()
+                        .map(|definition| definition.display_label().to_string())
+                        .unwrap_or_else(|| node.title.clone()),
+                )
         };
 
         div()
@@ -952,7 +957,7 @@ impl SaberApp {
             }) {
                 menu_items.push(self.context_menu_item(
                     "ctx-edit-node",
-                    "Edit Node…",
+                    "Edit node details…",
                     cx,
                     |app, window, cx| app.context_menu_edit_contract(window, cx),
                 ));

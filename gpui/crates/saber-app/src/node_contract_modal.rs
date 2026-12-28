@@ -28,8 +28,11 @@ impl ContractPinField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditContractFocus {
     Prompt,
+    NodeName,
+    DisplayName,
     LanguageVersion,
     ScriptFile,
+    Function,
     Comment,
     Effects,
     TypeParams,
@@ -45,9 +48,12 @@ pub(crate) enum EditContractFocus {
 #[derive(Clone, Debug)]
 pub(crate) struct EditNodeContractState {
     pub(crate) definition: NodeDefinition,
+    pub(crate) name: TextField,
+    pub(crate) display_name: TextField,
     pub(crate) language: NewNodeLanguage,
     pub(crate) language_version: TextField,
     pub(crate) script_file: TextField,
+    pub(crate) function: TextField,
     pub(crate) comment: TextField,
     pub(crate) exec_in: bool,
     pub(crate) exec_out: bool,
@@ -81,6 +87,8 @@ impl EditNodeContractState {
         };
         Self {
             definition: definition.clone(),
+            name: TextField::new(definition.name.clone()),
+            display_name: TextField::new(definition.display_name.clone().unwrap_or_default()),
             language,
             language_version: TextField::new(
                 definition
@@ -89,6 +97,11 @@ impl EditNodeContractState {
                     .unwrap_or_else(|| default_language_version(language.as_str()).to_string()),
             ),
             script_file: TextField::new(script_relative_name(definition)),
+            function: TextField::new(if definition.kind == NodeKind::Script {
+                definition.script_function_name().to_string()
+            } else {
+                String::new()
+            }),
             comment: TextField::new(definition.comment.clone().unwrap_or_default()),
             exec_in: definition.exec.exec_in > 0,
             exec_out: definition.exec.exec_out > 0,
@@ -130,11 +143,7 @@ impl EditNodeContractState {
             agent_enabled: false,
             prompt: TextField::new(""),
             autonomous: false,
-            focus: if graph {
-                EditContractFocus::Comment
-            } else {
-                EditContractFocus::LanguageVersion
-            },
+            focus: EditContractFocus::NodeName,
             error: None,
         }
     }
@@ -162,7 +171,15 @@ impl EditNodeContractState {
         let contract = self.contract();
         let language = self.language.label();
         let mut lines = vec![
-            format!("Node: {}", self.definition.name),
+            format!("Node: {}", contract.name.trim()),
+            format!(
+                "Display name: {}",
+                if contract.display_name.trim().is_empty() {
+                    "(defaults to node name)"
+                } else {
+                    contract.display_name.trim()
+                }
+            ),
             format!(
                 "Language: {} {}",
                 language,
@@ -174,6 +191,14 @@ impl EditNodeContractState {
                     "(current script)".to_string()
                 } else {
                     contract.script_file.clone()
+                }
+            ),
+            format!(
+                "Function: {}",
+                if contract.function.trim().is_empty() {
+                    contract.name.trim().to_string()
+                } else {
+                    contract.function.trim().to_string()
                 }
             ),
             format!("Exec: in {}, out {}", contract.exec_in, contract.exec_out),
@@ -239,6 +264,13 @@ impl EditNodeContractState {
             (u8::from(self.exec_in), u8::from(self.exec_out))
         };
         NodeContractEditInput {
+            name: self.name.value.clone(),
+            display_name: self.display_name.value.clone(),
+            function: if self.is_graph() {
+                String::new()
+            } else {
+                self.function.value.clone()
+            },
             language: self.language.as_str().to_string(),
             language_version: self.language_version.value.clone(),
             script_file: self.script_file.value.clone(),
@@ -338,12 +370,15 @@ impl EditNodeContractState {
 
     pub(crate) fn fields(&self) -> Vec<EditContractFocus> {
         let mut fields = Vec::new();
+        fields.push(EditContractFocus::NodeName);
+        fields.push(EditContractFocus::DisplayName);
         if self.agent_enabled && self.can_use_agent() {
             fields.push(EditContractFocus::Prompt);
         }
         if !self.is_graph() {
             fields.push(EditContractFocus::LanguageVersion);
             fields.push(EditContractFocus::ScriptFile);
+            fields.push(EditContractFocus::Function);
         }
         fields.push(EditContractFocus::Comment);
         if !self.is_pure() {
@@ -467,6 +502,15 @@ impl EditNodeContractState {
             }
             EditContractFocus::Prompt => {
                 apply_text_field_key(&mut self.prompt, key, key_char, ctrl, alt)
+            }
+            EditContractFocus::NodeName => {
+                apply_text_field_key(&mut self.name, key, key_char, ctrl, alt)
+            }
+            EditContractFocus::DisplayName => {
+                apply_text_field_key(&mut self.display_name, key, key_char, ctrl, alt)
+            }
+            EditContractFocus::Function => {
+                apply_text_field_key(&mut self.function, key, key_char, ctrl, alt)
             }
             EditContractFocus::LanguageVersion => {
                 apply_text_field_key(&mut self.language_version, key, key_char, ctrl, alt)

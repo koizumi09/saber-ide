@@ -931,6 +931,10 @@ impl SaberApp {
                     return true;
                 }
                 definition.name.to_lowercase().contains(&needle)
+                    || definition
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|label| label.to_lowercase().contains(&needle))
                     || format!("{:?}", definition.kind)
                         .to_lowercase()
                         .contains(&needle)

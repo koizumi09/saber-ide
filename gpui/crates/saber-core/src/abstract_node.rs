@@ -507,7 +507,7 @@ pub fn regenerate_abstract_stub_files(
         .clone()
         .unwrap_or_else(|| "python".into());
     let input = CreateBaseNodeInput {
-        name: definition.name.clone(),
+        name: definition.script_function_name().to_string(),
         language: language.clone(),
         script_file: script_path.clone(),
         language_version: definition.language_version.clone().unwrap_or_else(|| {
@@ -567,6 +567,7 @@ pub fn target_definition(
     match language {
         "graph" => {
             target.kind = NodeKind::Graph;
+            target.function = None;
             target.language = None;
             target.language_version = None;
             target.script = None;
@@ -989,6 +990,8 @@ mod tests {
         let metadata = &parsed["nodes"]["placeholder"];
         let definition = NodeDefinition {
             name: "placeholder".into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Script,
             abstract_node: true,
             comment: Some("TODO implement".into()),
@@ -1064,6 +1067,8 @@ mod tests {
         ]);
         let graph_definition = NodeDefinition {
             name: "node_1".into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Graph,
             abstract_node: true,
             comment: Some("TODO".into()),
@@ -1215,6 +1220,8 @@ mod tests {
         let catalog: Value = serde_json::from_str(&prepared.catalog_content.unwrap()).unwrap();
         let definition = NodeDefinition {
             name: "placeholder".into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Script,
             abstract_node: true,
             comment: Some("TODO implement".into()),

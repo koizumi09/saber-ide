@@ -18,6 +18,12 @@ use serde_json::{Map, Value, json};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeContractEditInput {
+    /// Canonical catalog node key; may be renamed from the definition's name.
+    pub name: String,
+    /// Optional human-facing label; empty removes `displayName`.
+    pub display_name: String,
+    /// Script entry-point function; empty or equal to `name` removes `function`.
+    pub function: String,
     pub language: String,
     pub language_version: String,
     /// Script path relative to the node's catalog directory.
@@ -313,15 +319,64 @@ fn validate_script_contract(
     errors
 }
 
+fn validate_node_identity(
+    project: &ProjectModel,
+    definition: &NodeDefinition,
+    input: &NodeContractEditInput,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let new_name = input.name.trim();
+    if new_name.is_empty() {
+        errors.push("Node name is required.".into());
+    } else if !is_node_identifier(new_name) {
+        errors.push("Node name must be a valid identifier.".into());
+    } else if crate::catalog::builtin_nodes()
+        .iter()
+        .any(|builtin| builtin.name == new_name)
+    {
+        errors.push(format!("'{new_name}' is reserved for a built-in node."));
+    } else if project.nodes.iter().any(|node| {
+        node.name == new_name
+            && !(node.name == definition.name && node.directory == definition.directory)
+    }) {
+        errors.push(format!(
+            "Another node named '{new_name}' already exists in the project."
+        ));
+    }
+    if definition.kind == NodeKind::Script {
+        let function = input.function.trim();
+        let language = if input.language.trim() == "rust" {
+            "rust"
+        } else {
+            "python"
+        };
+        let label = if language == "rust" { "Rust" } else { "Python" };
+        if function.is_empty() {
+            errors.push("Script function is required.".into());
+        } else if !is_node_identifier(function) {
+            errors.push(format!(
+                "Script function '{function}' must be a valid {label} identifier."
+            ));
+        } else if is_language_keyword(language, function) {
+            errors.push(format!(
+                "Script function '{function}' is a {label} keyword."
+            ));
+        }
+    }
+    errors
+}
+
 pub fn validate_node_contract_edit(
     project: &ProjectModel,
     definition: &NodeDefinition,
     input: &NodeContractEditInput,
 ) -> Vec<String> {
+    let mut errors = validate_node_identity(project, definition, input);
     match definition.kind {
         NodeKind::Graph => {
             if input.invocation == NodeInvocation::Persistent {
-                return vec!["Persistent invocation is supported only for script nodes.".into()];
+                errors.push("Persistent invocation is supported only for script nodes.".into());
+                return errors;
             }
             let mode = if input.exec_in == 0 && input.exec_out == 0 {
                 GraphNodeMode::Pure
@@ -339,7 +394,11 @@ pub fn validate_node_contract_edit(
                 is_abstract: false,
                 comment: input.comment.clone(),
             };
-            let mut errors = validate_graph_node_edit_input(project, definition, &graph_input);
+            errors.extend(validate_graph_node_edit_input(
+                project,
+                definition,
+                &graph_input,
+            ));
             if (input.exec_in, input.exec_out) != (0, 0)
                 && (input.exec_in, input.exec_out) != (1, 1)
             {
@@ -378,9 +437,18 @@ pub fn validate_node_contract_edit(
             ));
             errors
         }
-        NodeKind::Script => validate_script_contract(project, definition, input),
-        NodeKind::Primitive => vec!["Primitive nodes have fixed intrinsic contracts.".into()],
-        NodeKind::Builtin => vec!["Built-in nodes do not have editable contracts.".into()],
+        NodeKind::Script => {
+            errors.extend(validate_script_contract(project, definition, input));
+            errors
+        }
+        NodeKind::Primitive => {
+            errors.push("Primitive nodes have fixed intrinsic contracts.".into());
+            errors
+        }
+        NodeKind::Builtin => {
+            errors.push("Built-in nodes do not have editable contracts.".into());
+            errors
+        }
     }
 }
 
@@ -460,6 +528,7 @@ pub fn update_existing_node_contract(
         return Err("Primitive and built-in nodes do not have editable contracts.".into());
     }
     let existing = existing_entry(existing_text, &definition.name)?;
+    let new_name = input.name.trim().to_string();
     let type_params = normalize_contract_type_params(&input.type_params, definition)
         .map_err(|errors| errors.join("\n"))?;
     let mut metadata = existing.clone();
@@ -497,6 +566,7 @@ pub fn update_existing_node_contract(
         return Err(value_class_errors.join("\n"));
     }
     if definition.kind == NodeKind::Graph {
+        metadata.remove("function");
         let graph_file = definition
             .graph
             .as_deref()
@@ -541,6 +611,12 @@ pub fn update_existing_node_contract(
             json!(input.language_version.trim()),
         );
         metadata.insert("script".into(), json!(input.script_file.trim()));
+        let function_name = input.function.trim();
+        if function_name.is_empty() || function_name == new_name {
+            metadata.remove("function");
+        } else {
+            metadata.insert("function".into(), json!(function_name));
+        }
         metadata.insert(
             "exec".into(),
             json!({ "in": input.exec_in, "out": input.exec_out }),
@@ -600,6 +676,12 @@ pub fn update_existing_node_contract(
     } else {
         metadata.insert("comment".into(), json!(input.comment.trim()));
     }
+    let display_name = input.display_name.trim();
+    if display_name.is_empty() {
+        metadata.remove("displayName");
+    } else {
+        metadata.insert("displayName".into(), json!(display_name));
+    }
     let mut catalog = parsed
         .as_object()
         .cloned()
@@ -609,7 +691,19 @@ pub fn update_existing_node_contract(
         .and_then(Value::as_object)
         .cloned()
         .ok_or_else(|| "Existing catalog.nodes must be an object.".to_string())?;
-    nodes.insert(definition.name.clone(), Value::Object(metadata));
+    if new_name != definition.name {
+        let mut renamed_nodes = Map::new();
+        for (key, value) in &nodes {
+            if key == &definition.name {
+                renamed_nodes.insert(new_name.clone(), Value::Object(metadata.clone()));
+            } else {
+                renamed_nodes.insert(key.clone(), value.clone());
+            }
+        }
+        nodes = renamed_nodes;
+    } else {
+        nodes.insert(new_name.clone(), Value::Object(metadata));
+    }
     catalog.insert("nodes".into(), Value::Object(nodes));
     Ok(format!(
         "{}\n",
@@ -666,6 +760,8 @@ mod tests {
     fn definition() -> NodeDefinition {
         NodeDefinition {
             name: "increment".into(),
+            display_name: None,
+            function: None,
             kind: NodeKind::Script,
             abstract_node: false,
             comment: None,
@@ -696,6 +792,9 @@ mod tests {
 
     fn input() -> NodeContractEditInput {
         NodeContractEditInput {
+            name: "increment".into(),
+            display_name: String::new(),
+            function: "increment".into(),
             language: "python".into(),
             language_version: "3.14".into(),
             script_file: "scripts/math.py".into(),
@@ -1037,5 +1136,50 @@ mod tests {
         let errors = validate_node_contract_edit(&project, &builtin, &input()).join("\n");
         assert!(errors.contains("Built-in nodes do not have editable contracts"));
         assert!(update_existing_node_contract("{}", &builtin, &input()).is_err());
+    }
+    #[test]
+    fn updates_identity_fields_and_renames_catalog_key_in_order() {
+        let catalog = r#"{
+  "nodes": {
+    "first": {"language": "python", "languageVersion": "3.14", "script": "scripts/math.py", "exec": {"in": 0, "out": 0}, "inputs": [], "outputs": []},
+    "increment": {"language": "python", "languageVersion": "3.14", "script": "scripts/math.py", "exec": {"in": 1, "out": 1}, "inputs": [{"name": "x", "type": "int"}], "outputs": [{"name": "result", "type": "int"}]},
+    "last": {"language": "python", "languageVersion": "3.14", "script": "scripts/math.py", "exec": {"in": 0, "out": 0}, "inputs": [], "outputs": []}
+  }
+}"#;
+        let project = crate::model::ProjectModel {
+            entries: vec![crate::model::FileEntry {
+                relative_path: "scripts/math.py".into(),
+                name: "math.py".into(),
+                kind: crate::model::FileKind::File,
+            }],
+            ..crate::model::ProjectModel::default()
+        };
+        let base_definition = definition();
+        let mut edit = input();
+        edit.name = "bump".into();
+        edit.display_name = "Bump by one".into();
+        edit.function = "increment".into();
+        assert!(validate_node_contract_edit(&project, &base_definition, &edit).is_empty());
+        let updated = update_existing_node_contract(catalog, &base_definition, &edit).unwrap();
+        let parsed: Value = serde_json::from_str(&updated).unwrap();
+        let keys: Vec<&str> = parsed["nodes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, vec!["first", "bump", "last"]);
+        assert_eq!(parsed["nodes"]["bump"]["displayName"], "Bump by one");
+        assert_eq!(parsed["nodes"]["bump"]["function"], "increment");
+
+        let mut renamed_definition = base_definition.clone();
+        renamed_definition.name = "bump".into();
+        edit.name = "increment".into();
+        edit.function = "increment".into();
+        edit.display_name = String::new();
+        let updated = update_existing_node_contract(&updated, &renamed_definition, &edit).unwrap();
+        let parsed: Value = serde_json::from_str(&updated).unwrap();
+        assert!(parsed["nodes"]["increment"].get("displayName").is_none());
+        assert!(parsed["nodes"]["increment"].get("function").is_none());
     }
 }

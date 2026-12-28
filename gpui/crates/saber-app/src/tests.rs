@@ -1235,6 +1235,8 @@ fn edit_contract_state_builds_metadata_inputs_and_validates() {
     };
     let definition = NodeDefinition {
         name: "work".into(),
+        display_name: None,
+        function: None,
         kind: NodeKind::Script,
         abstract_node: false,
         comment: Some("old".into()),
@@ -7180,6 +7182,171 @@ async fn edit_contract_modal_rewrites_script_signature_and_catalog(cx: &mut Test
     let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
     assert_eq!(parsed["nodes"]["increment"]["outputs"][0]["type"], "string");
     assert_eq!(parsed["nodes"]["increment"]["comment"], "returns text");
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn edit_contract_modal_renames_with_alias_updates_references_and_canvas(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("edit-contract-rename-alias");
+    let root = temp_root.to_string_lossy().to_string();
+    std::fs::write(
+        temp_root.join(".tests"),
+        "{\n  \"nodes\": {\n    \"source\": [],\n    \"increment\": []\n  }\n}\n",
+    )
+    .unwrap();
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+        app.open_file("branch.excalidraw", cx);
+        app.open_file(".saber", cx);
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    let definition = app.read_with(cx, |app, _| {
+        app.project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment")
+            .cloned()
+            .unwrap()
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_contract_for_definition(&definition, window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::EditContract(state)) = app.modal.as_mut() else {
+            panic!("expected edit contract modal");
+        };
+        state.name = TextField::new("increment_v2");
+        state.display_name = TextField::new("Increment by 1");
+        state.inputs[0].data_type = TextField::new("float");
+        state.outputs[0].data_type = TextField::new("string");
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_edit_contract_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        assert!(
+            app.status
+                .contains("Renamed node 'increment' to 'increment_v2'"),
+            "{}",
+            app.status
+        );
+        let definition = app
+            .project
+            .as_ref()
+            .unwrap()
+            .model
+            .nodes
+            .iter()
+            .find(|node| node.name == "increment_v2")
+            .expect("renamed node");
+        assert_eq!(definition.display_label(), "Increment by 1");
+        assert_eq!(definition.script_function_name(), "increment");
+        assert_eq!(definition.outputs[0].data_type, "string");
+        let reference = app
+            .tabs
+            .iter()
+            .find(|tab| tab.path == "reference.excalidraw")
+            .unwrap();
+        let TabBody::Graph(graph) = &reference.body else {
+            panic!("graph tab");
+        };
+        let node = graph
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.title == "increment_v2")
+            .expect("canvas instance updated");
+        let input_pin = node
+            .pins
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("x"))
+            .expect("input pin");
+        assert_eq!(input_pin.data_type.as_deref(), Some("float"));
+        let output_pin = node
+            .pins
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("result"))
+            .expect("output pin");
+        assert_eq!(output_pin.data_type.as_deref(), Some("string"));
+    });
+    let catalog = std::fs::read_to_string(std::path::Path::new(&root).join(".saber")).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&catalog).unwrap();
+    assert!(parsed["nodes"].get("increment").is_none());
+    assert_eq!(parsed["nodes"]["increment_v2"]["function"], "increment");
+    assert_eq!(
+        parsed["nodes"]["increment_v2"]["displayName"],
+        "Increment by 1"
+    );
+    assert_eq!(
+        parsed["nodes"]["increment_v2"]["outputs"][0]["type"],
+        "string"
+    );
+    let script = std::fs::read_to_string(temp_root.join("scripts/math.py")).unwrap();
+    assert!(
+        script.contains("def increment(x: float) -> str:"),
+        "{script}"
+    );
+    assert!(script.contains("def is_positive"), "{script}");
+    let tests = std::fs::read_to_string(temp_root.join(".tests")).unwrap();
+    assert!(tests.contains("\"increment_v2\""));
+    assert!(!tests.contains("\"increment\""));
+    for graph_name in ["reference.excalidraw", "branch.excalidraw"] {
+        let raw = std::fs::read_to_string(temp_root.join(graph_name)).unwrap();
+        let titles = saber_core::node_rename::excalidraw_node_titles(&raw).unwrap();
+        assert!(titles.iter().any(|title| title == "increment_v2"));
+        assert!(!titles.iter().any(|title| title == "increment"));
+    }
+
+    // The inspector action re-renders a selected instance from its latest contract.
+    app.update(cx, |app, cx| {
+        let graph = app.active_graph_mut().unwrap();
+        let node = graph
+            .graph
+            .nodes
+            .iter_mut()
+            .find(|node| node.title == "increment_v2")
+            .expect("instance");
+        let input_pin = node
+            .pins
+            .iter_mut()
+            .find(|pin| pin.label.as_deref() == Some("x"))
+            .unwrap();
+        input_pin.data_type = Some("int".into());
+        let node_id = node.id.clone();
+        graph.selected_node = Some(node_id);
+        app.regenerate_selected_node(cx);
+        let graph = app.active_graph().unwrap();
+        let node = graph
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.title == "increment_v2")
+            .unwrap();
+        let input_pin = node
+            .pins
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("x"))
+            .unwrap();
+        assert_eq!(input_pin.data_type.as_deref(), Some("float"));
+        assert!(
+            app.status.contains("Regenerated node 'increment_v2'"),
+            "{}",
+            app.status
+        );
+    });
     let _ = std::fs::remove_dir_all(&temp_root);
 }
 

@@ -15,6 +15,7 @@ pub(crate) struct GraphRenameRef {
 pub(crate) struct ScriptRenameRef {
     pub path: String,
     pub language: String,
+    pub function_name: String,
     pub line: usize,
     pub line_text: String,
 }
@@ -31,6 +32,7 @@ pub(crate) struct GraphFileRename {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeRenameReferences {
+    pub is_graph: bool,
     pub tests_path: Option<String>,
     pub graph_refs: Vec<GraphRenameRef>,
     pub script_function: Option<ScriptRenameRef>,
@@ -54,7 +56,7 @@ pub(crate) struct RenameCatalogNodeState {
     pub error: Option<String>,
 }
 
-fn count_graph_refs(state: &GraphState, old_name: &str) -> usize {
+pub(crate) fn count_graph_refs(state: &GraphState, old_name: &str) -> usize {
     let own = state
         .graph
         .nodes
@@ -68,7 +70,7 @@ fn count_graph_refs(state: &GraphState, old_name: &str) -> usize {
         .sum::<usize>()
 }
 
-fn rename_graph_titles(state: &mut GraphState, old_name: &str, new_name: &str) -> usize {
+pub(crate) fn rename_graph_titles(state: &mut GraphState, old_name: &str, new_name: &str) -> usize {
     let before_dirty = state.history.is_dirty();
     let mut count = 0usize;
     for node in &mut state.graph.nodes {
@@ -93,7 +95,7 @@ fn rename_graph_titles(state: &mut GraphState, old_name: &str, new_name: &str) -
 }
 
 impl SaberApp {
-    fn scan_node_rename_references(
+    pub(crate) fn scan_node_rename_references(
         &self,
         catalog_path: &str,
         old_name: &str,
@@ -208,13 +210,28 @@ impl SaberApp {
                 && (node.catalog_path.as_deref() == Some(catalog_path)
                     || node.fragment_path.as_deref() == Some(catalog_path))
         };
+        refs.is_graph = is_graph;
         if !is_graph && let Some(resolved) = script_path.as_deref() {
+            let function_name = active_meta
+                .as_ref()
+                .and_then(|meta| meta.get("function"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    model_definition
+                        .as_ref()
+                        .map(|definition| definition.script_function_name().to_string())
+                })
+                .unwrap_or_else(|| old_name.to_string());
             if let Ok(content) = read_text_file(&root, resolved)
-                && let Some(found) = script_function_reference(&content, &language, old_name)
+                && let Some(found) = script_function_reference(&content, &language, &function_name)
             {
                 refs.script_function = Some(ScriptRenameRef {
                     path: resolved.to_string(),
                     language: language.clone(),
+                    function_name,
                     line: found.line,
                     line_text: found.text,
                 });
@@ -439,7 +456,7 @@ impl SaberApp {
         }
     }
 
-    fn ensure_rename_target_available(
+    pub(crate) fn ensure_rename_target_available(
         root: &str,
         entries: &[FileEntry],
         target: &str,
@@ -604,6 +621,33 @@ impl SaberApp {
             }
             let _ = old_path;
         }
+        if !state.references.is_graph {
+            let old_function = state
+                .references
+                .script_function
+                .as_ref()
+                .map(|reference| reference.function_name.clone())
+                .unwrap_or_else(|| old_name.clone());
+            let renamed_function =
+                state.include_script_function && state.references.script_function.is_some();
+            let final_function = if renamed_function {
+                new_name.clone()
+            } else {
+                old_function
+            };
+            if let Some(entry) = doc
+                .get_mut("nodes")
+                .and_then(Value::as_object_mut)
+                .and_then(|nodes| nodes.get_mut(&new_name))
+                .and_then(Value::as_object_mut)
+            {
+                if final_function == new_name {
+                    entry.remove("function");
+                } else {
+                    entry.insert("function".into(), Value::String(final_function));
+                }
+            }
+        }
         let catalog_content = serde_json::to_string_pretty(&doc)
             .map_err(|error| format!("Could not serialize catalog: {error}"))?
             + "\n";
@@ -652,9 +696,12 @@ impl SaberApp {
             && let Some(script_ref) = state.references.script_function.as_ref()
         {
             let raw = read_text_file(&root, &script_ref.path)?;
-            if let Some((updated, _)) =
-                rename_script_function(&raw, &script_ref.language, &old_name, &new_name)?
-            {
+            if let Some((updated, _)) = rename_script_function(
+                &raw,
+                &script_ref.language,
+                &script_ref.function_name,
+                &new_name,
+            )? {
                 write_text_file(&root, &script_ref.path, &updated)?;
                 self.update_clean_text_tab(&script_ref.path, &updated);
                 updated_count += 1;

@@ -19,8 +19,8 @@ use super::nominal::{CatalogTypeRegistry, parse_script_pin_types, validate_dynam
 use super::pins::{parse_error_spec, parse_exec, parse_pins};
 use super::primitive::{PrimitiveContractCheck, validate_primitive_contract};
 use super::{
-    add_issue, as_string, check_keys, escapes_root, is_absolute_path, is_intrinsic_identifier,
-    parent_directory, resolve_relative,
+    add_issue, as_string, check_keys, escapes_root, is_absolute_path, is_identifier,
+    is_intrinsic_identifier, parent_directory, resolve_relative,
 };
 const SCRIPT_REQUIRED: &[&str] = &[
     "language",
@@ -34,6 +34,8 @@ const SCRIPT_ALLOWED: &[&str] = &[
     "language",
     "languageVersion",
     "script",
+    "function",
+    "displayName",
     "exec",
     "inputs",
     "outputs",
@@ -51,6 +53,7 @@ const GRAPH_REQUIRED: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
 const GRAPH_ALLOWED: &[&str] = &[
     "kind",
     "graph",
+    "displayName",
     "exec",
     "inputs",
     "outputs",
@@ -66,6 +69,7 @@ const PRIMITIVE_REQUIRED: &[&str] = &["kind", "intrinsic", "exec", "inputs", "ou
 const PRIMITIVE_ALLOWED: &[&str] = &[
     "kind",
     "intrinsic",
+    "displayName",
     "exec",
     "inputs",
     "outputs",
@@ -226,6 +230,8 @@ pub(super) fn parse_node_definition(
     let directory = parent_directory(catalog_path);
     let mut definition = NodeDefinition {
         name: name.into(),
+        display_name: None,
+        function: None,
         kind: NodeKind::Script,
         abstract_node: false,
         comment: None,
@@ -326,6 +332,21 @@ pub(super) fn parse_node_definition(
             IssueSeverity::Error,
             "invalid-abstract",
             "abstract must be a boolean".into(),
+        ),
+    }
+    match entry.get("displayName") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                definition.display_name = Some(trimmed.to_string());
+            }
+        }
+        Some(_) => add_issue(
+            &mut definition.issues,
+            IssueSeverity::Error,
+            "invalid-display-name",
+            "displayName must be a string".into(),
         ),
     }
     match entry.get("comment") {
@@ -510,6 +531,45 @@ pub(super) fn parse_node_definition(
                 "invalid-language-version",
                 "languageVersion must be a non-empty string".into(),
             );
+        }
+        match entry.get("function") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    add_issue(
+                        &mut definition.issues,
+                        IssueSeverity::Error,
+                        "invalid-function",
+                        "function must be a non-empty string".into(),
+                    );
+                } else if !is_identifier(trimmed) {
+                    add_issue(
+                        &mut definition.issues,
+                        IssueSeverity::Error,
+                        "invalid-function",
+                        format!("function '{trimmed}' must be a valid identifier"),
+                    );
+                } else if crate::scaffold::is_language_keyword(
+                    definition.language.as_deref().unwrap_or("python"),
+                    trimmed,
+                ) {
+                    add_issue(
+                        &mut definition.issues,
+                        IssueSeverity::Error,
+                        "invalid-function",
+                        format!("function '{trimmed}' is a language keyword"),
+                    );
+                } else {
+                    definition.function = Some(trimmed.to_string());
+                }
+            }
+            Some(_) => add_issue(
+                &mut definition.issues,
+                IssueSeverity::Error,
+                "invalid-function",
+                "function must be a string".into(),
+            ),
         }
         definition.script = resolve_project_file(
             entry.get("script"),

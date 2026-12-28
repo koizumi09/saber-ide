@@ -1067,7 +1067,7 @@ impl SaberApp {
         }
     }
 
-    fn sync_definition_instances_in_open_graphs(&mut self, definition: &NodeDefinition) {
+    pub(crate) fn sync_definition_instances_in_open_graphs(&mut self, definition: &NodeDefinition) {
         fn sync_state(state: &mut GraphState, definition: &NodeDefinition) {
             let indices: Vec<usize> = state
                 .graph

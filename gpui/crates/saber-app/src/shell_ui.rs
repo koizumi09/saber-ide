@@ -76,6 +76,10 @@ pub(crate) fn custom_nodes_for_panel(nodes: &[NodeDefinition], query: &str) -> V
                 return true;
             }
             definition.name.to_lowercase().contains(&needle)
+                || definition
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|label| label.to_lowercase().contains(&needle))
                 || format!("{:?}", definition.kind)
                     .to_lowercase()
                     .contains(&needle)
@@ -129,7 +133,7 @@ impl Render for SidebarNodeDragPreview {
                 13.0,
                 rgb(if is_graph { ACCENT } else { OK }),
             ))
-            .child(self.definition.name.clone())
+            .child(self.definition.display_label().to_string())
     }
 }
 
@@ -916,7 +920,7 @@ impl SaberApp {
         if editable {
             items.push(self.context_menu_item(
                 "nodes-ctx-edit",
-                "Edit Node…",
+                "Edit node details…",
                 cx,
                 |app, window, cx| app.nodes_context_menu_edit_contract(window, cx),
             ));
@@ -1569,7 +1573,7 @@ impl SaberApp {
                             .text_ellipsis()
                             .text_size(px(11.5))
                             .text_color(rgb(if is_abstract { 0x6b7487 } else { 0xc9d2e3 }))
-                            .child(definition.name.clone()),
+                            .child(definition.display_label().to_string()),
                     )
                     .when(has_issues, |row| {
                         row.child(

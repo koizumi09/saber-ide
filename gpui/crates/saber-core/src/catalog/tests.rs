@@ -37,6 +37,67 @@ fn loads_fixture_catalog_nodes() {
 }
 
 #[test]
+fn parses_display_name_and_script_function_alias() {
+    let parsed = parse(
+        r#"{
+  "nodes": {
+    "increment_v2": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "function": "increment",
+      "displayName": "Increment by 1",
+      "exec": {"in": 1, "out": 1},
+      "inputs": [{"name": "x", "type": "int"}],
+      "outputs": [{"name": "result", "type": "int"}]
+    }
+  }
+}"#,
+    );
+    assert!(
+        parsed
+            .issues
+            .iter()
+            .all(|issue| issue.severity != Severity::Error)
+    );
+    let node = parsed
+        .nodes
+        .iter()
+        .find(|node| node.name == "increment_v2")
+        .expect("aliased node");
+    assert!(node.issues.is_empty(), "{:?}", node.issues);
+    assert_eq!(node.display_label(), "Increment by 1");
+    assert_eq!(node.script_function_name(), "increment");
+    assert_eq!(node.display_name.as_deref(), Some("Increment by 1"));
+    assert_eq!(node.function.as_deref(), Some("increment"));
+
+    let parsed = parse(
+        r#"{
+  "nodes": {
+    "bad": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "function": "not a function",
+      "displayName": 42,
+      "exec": {"in": 0, "out": 0},
+      "inputs": [],
+      "outputs": []
+    }
+  }
+}"#,
+    );
+    let node = parsed.nodes.iter().find(|node| node.name == "bad").unwrap();
+    let codes: Vec<&str> = node
+        .issues
+        .iter()
+        .map(|issue| issue.code.as_str())
+        .collect();
+    assert!(codes.contains(&"invalid-function"), "{codes:?}");
+    assert!(codes.contains(&"invalid-display-name"), "{codes:?}");
+}
+
+#[test]
 fn loads_sibling_tests_and_reports_unknown_nodes() {
     let files = WorkspaceFiles {
         root: "/project".into(),
@@ -828,6 +889,9 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
     assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
     let definition = parsed.nodes[0].clone();
     let input = NodeContractEditInput {
+        name: "work".into(),
+        display_name: String::new(),
+        function: "work".into(),
         language: "python".into(),
         language_version: "3.14".into(),
         script_file: "lib.py".into(),
