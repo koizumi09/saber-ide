@@ -174,6 +174,7 @@ impl AbstractEditState {
                 name: pin.name.value.trim().to_string(),
                 data_type: pin.data_type.value.trim().to_string(),
                 mock,
+                value_class: None,
             });
         }
         let inputs = self
@@ -183,6 +184,7 @@ impl AbstractEditState {
                 name: pin.name.value.trim().to_string(),
                 data_type: pin.data_type.value.trim().to_string(),
                 mock: None,
+                value_class: None,
             })
             .collect();
         let (exec_in, exec_out) = if self.language == NewNodeLanguage::Graph {

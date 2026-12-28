@@ -101,6 +101,7 @@ fn normalize_pins(pins: &[PinInput]) -> Vec<PinInput> {
             name: pin.name.trim().to_string(),
             data_type: pin.data_type.trim().to_string(),
             mock: pin.mock.clone(),
+            value_class: pin.value_class.clone(),
         })
         .collect()
 }
@@ -146,6 +147,7 @@ pub fn extract_graph_node_interface(graph: &CanvasGraph) -> GraphNodeInterface {
                     name: pin.label.as_deref().unwrap_or("").trim().to_string(),
                     data_type: pin.data_type.as_deref().unwrap_or("").trim().to_string(),
                     mock: None,
+                    value_class: None,
                 })
                 .collect()
         })
@@ -167,6 +169,7 @@ pub fn extract_graph_node_interface(graph: &CanvasGraph) -> GraphNodeInterface {
                     name: pin.label.as_deref().unwrap_or("").trim().to_string(),
                     data_type: pin.data_type.as_deref().unwrap_or("").trim().to_string(),
                     mock: None,
+                    value_class: None,
                 })
                 .collect()
         })
@@ -384,6 +387,14 @@ fn graph_pin_metadata(pin: &PinInput) -> Value {
     object.insert("type".into(), json!(pin.data_type));
     if let Some(mock) = &pin.mock {
         object.insert("mock".into(), mock.clone());
+    }
+    if let Some(value_class) = pin
+        .value_class
+        .as_deref()
+        .map(str::trim)
+        .filter(|class| !class.is_empty())
+    {
+        object.insert("valueClass".into(), json!(value_class));
     }
     Value::Object(object)
 }
@@ -794,11 +805,13 @@ mod tests {
                 name: "x".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
@@ -874,7 +887,8 @@ mod tests {
             vec![PinInput {
                 name: "x".into(),
                 data_type: "int".into(),
-                mock: None
+                mock: None,
+                value_class: None,
             }]
         );
         assert_eq!(
@@ -882,7 +896,8 @@ mod tests {
             vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
-                mock: None
+                mock: None,
+                value_class: None,
             }]
         );
         assert!(interface.warnings.is_empty());
@@ -919,6 +934,7 @@ mod tests {
             name: "x".into(),
             data_type: "int".into(),
             mock: None,
+            value_class: None,
         });
         broken.error_enabled = true;
         broken.error_name = "result".into();

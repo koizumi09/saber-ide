@@ -1119,6 +1119,224 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
 }
 
 #[test]
+fn new_node_persistent_invocation_and_fixed_error_type_contract() {
+    let mut state = NewNodeState::new(String::new(), None);
+    state.agent_enabled = false;
+    state.name = TextField::new("add_one");
+    state.sync_script_from_name();
+    let contract = state.contract();
+    assert_eq!(
+        contract.invocation,
+        saber_core::model::NodeInvocation::Stateless
+    );
+    assert_eq!(contract.error_type, "Error");
+
+    state.error_enabled = true;
+    state.error_name = TextField::new("failure");
+    assert_eq!(state.contract().error_type, "Error");
+    assert_eq!(state.graph_node_input().error_type, "Error");
+
+    state.set_invocation(saber_core::model::NodeInvocation::Persistent);
+    assert!(state.exec_in);
+    assert!(state.exec_out);
+    let contract = state.contract();
+    assert_eq!(
+        contract.invocation,
+        saber_core::model::NodeInvocation::Persistent
+    );
+    assert_eq!((contract.exec_in, contract.exec_out), (1, 1));
+
+    let project = ProjectModel::default();
+    assert!(
+        state.validation_errors(&project).is_empty(),
+        "{:?}",
+        state.validation_errors(&project)
+    );
+    let prepared = prepare_base_node(&project, "", &contract, None, None).unwrap();
+    assert_eq!(prepared.metadata["invocation"], "persistent");
+    assert_eq!(prepared.metadata["error"]["type"], "Error");
+    assert_eq!(prepared.metadata["error"]["name"], "failure");
+    assert!(
+        prepared
+            .script_content
+            .contains("def add_one(inbox, x: int) -> int:"),
+        "{}",
+        prepared.script_content
+    );
+    assert!(
+        prepared.script_content.contains("inbox.recv()"),
+        "{}",
+        prepared.script_content
+    );
+
+    // Persistent requires 1/1; unchecking exec surfaces the validation error.
+    state.set_exec_in(false);
+    let errors = state.validation_errors(&project).join("\n");
+    assert!(
+        errors.contains("Invocation") && errors.contains("exec"),
+        "{errors}"
+    );
+    state.set_exec_in(true);
+
+    // Abstract and graph nodes never persist; switching language resets it.
+    state.is_abstract = true;
+    assert_eq!(
+        state.contract().invocation,
+        saber_core::model::NodeInvocation::Stateless
+    );
+    state.is_abstract = false;
+    state.set_language(NewNodeLanguage::Graph);
+    assert_eq!(
+        state.contract().invocation,
+        saber_core::model::NodeInvocation::Stateless
+    );
+    state.set_invocation(saber_core::model::NodeInvocation::Persistent);
+    assert_eq!(
+        state.contract().invocation,
+        saber_core::model::NodeInvocation::Stateless
+    );
+
+    // Rust persistent scaffold uses the inbox ABI and structured Error pin.
+    let mut rust = NewNodeState::new(String::new(), None);
+    rust.agent_enabled = false;
+    rust.name = TextField::new("server");
+    rust.set_language(NewNodeLanguage::Rust);
+    rust.sync_script_from_name();
+    rust.inputs[0].data_type = TextField::new("Value");
+    rust.outputs[0].data_type = TextField::new("Result<Value>");
+    rust.set_invocation(saber_core::model::NodeInvocation::Persistent);
+    let rust_contract = rust.contract();
+    assert!(rust.validation_errors(&project).is_empty());
+    let prepared = prepare_base_node(&project, "", &rust_contract, None, None).unwrap();
+    assert_eq!(prepared.metadata["invocation"], "persistent");
+    assert!(
+        prepared
+            .script_content
+            .contains("pub fn server(inbox: &mut Inbox, x: SaberValue) -> SaberValue"),
+        "{}",
+        prepared.script_content
+    );
+}
+
+#[test]
+fn edit_contract_state_builds_metadata_inputs_and_validates() {
+    use saber_core::model::{
+        ExecSpec, NodeInvocation, NominalTypeDecl, PinSpec, TypeDeclKind, TypeField,
+    };
+    let definition = NodeDefinition {
+        name: "work".into(),
+        kind: NodeKind::Script,
+        abstract_node: false,
+        comment: Some("old".into()),
+        language: Some("rust".into()),
+        language_version: Some("1.85".into()),
+        script: Some("work.rs".into()),
+        files: Vec::new(),
+        graph: None,
+        exec: ExecSpec {
+            exec_in: 1,
+            exec_out: 1,
+        },
+        inputs: vec![PinSpec {
+            name: "point".into(),
+            data_type: "Point".into(),
+            has_default: None,
+            default: None,
+            mock: None,
+            value_class: Some("immutable".into()),
+        }],
+        outputs: vec![PinSpec::new("result", "T")],
+        error: Some(PinSpec::new("failure", "string")),
+        intrinsic: None,
+        type_params: vec!["T".into()],
+        effects: vec!["fs.read".into()],
+        invocation: NodeInvocation::Stateless,
+        type_constraints: std::collections::BTreeMap::new(),
+        types: vec![NominalTypeDecl {
+            name: "Point".into(),
+            kind: TypeDeclKind::Record,
+            type_params: Vec::new(),
+            fields: vec![TypeField {
+                name: "x".into(),
+                data_type: "int".into(),
+            }],
+            variants: Vec::new(),
+            alias_type: None,
+        }],
+        catalog_path: Some("lib.saber".into()),
+        fragment_path: None,
+        directory: String::new(),
+        issues: Vec::new(),
+    };
+    let mut state = EditNodeContractState::from_definition(&definition);
+    let input = state.contract();
+    assert_eq!(input.error_type, "Error");
+    assert_eq!(input.effects, vec!["fs.read"]);
+    assert_eq!(input.type_params, vec!["T"]);
+    assert_eq!(input.inputs[0].value_class.as_deref(), Some("immutable"));
+    assert_eq!(input.outputs[0].value_class, None);
+    assert_eq!(input.invocation, NodeInvocation::Stateless);
+
+    // Edit text fields as comma/space separated lists and cycle value classes.
+    state.effects = TextField::new("fs.read, net time");
+    state.type_params = TextField::new("T U");
+    state.cycle_value_class(false, 0, false);
+    state.cycle_value_class(true, 0, false);
+    let input = state.contract();
+    assert_eq!(input.effects, vec!["fs.read", "net", "time"]);
+    assert_eq!(input.type_params, vec!["T", "U"]);
+    assert_eq!(input.inputs[0].value_class.as_deref(), Some("shared"));
+    assert_eq!(input.outputs[0].value_class.as_deref(), Some("copy"));
+    let deferred_project = ProjectModel::default();
+    let errors = validate_node_contract_edit(&deferred_project, &definition, &input);
+    assert!(
+        errors.iter().any(|error| error.contains("valueClass")),
+        "{errors:?}"
+    );
+    state.inputs[0].value_class = Some("immutable".into());
+
+    // Toggling persistent forces exec 1/1.
+    state.toggle_exec_in();
+    state.toggle_exec_out();
+    assert!(state.is_pure());
+    assert_eq!(state.contract().effects, Vec::<String>::new());
+    state.set_invocation(NodeInvocation::Persistent);
+    assert!(state.exec_in && state.exec_out);
+    assert!(!state.is_pure());
+    assert_eq!(state.contract().invocation, NodeInvocation::Persistent);
+
+    let project = ProjectModel {
+        root: "/project".into(),
+        entries: vec![
+            saber_core::model::FileEntry {
+                relative_path: "lib.saber".into(),
+                name: "lib.saber".into(),
+                kind: FileKind::File,
+            },
+            saber_core::model::FileEntry {
+                relative_path: "work.rs".into(),
+                name: "work.rs".into(),
+                kind: FileKind::File,
+            },
+        ],
+        ..ProjectModel::default()
+    };
+    let errors = validate_node_contract_edit(&project, &definition, &state.contract());
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // Changing a pin type revalidates its value class through the current context.
+    state.inputs[0].data_type = TextField::new("int");
+    let errors = validate_node_contract_edit(&project, &definition, &state.contract());
+    assert!(
+        errors.iter().any(|error| error.contains("valueClass")),
+        "{errors:?}"
+    );
+    state.inputs[0].value_class = Some("copy".into());
+    state.cycle_value_class(true, 0, true);
+    assert_eq!(state.outputs[0].value_class, None);
+}
+
+#[test]
 fn material_icon_glyphs_cover_sidebar_icons() {
     for name in [
         "folder",

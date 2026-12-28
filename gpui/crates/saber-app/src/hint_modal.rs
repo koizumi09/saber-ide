@@ -358,12 +358,6 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                     detail: None,
                     action: HintAction::Modal("focus:error-name".into()),
                 });
-                contract_fields.push(HintSubEntry {
-                    key: "new-node-error-type".into(),
-                    label: "Error type".into(),
-                    detail: None,
-                    action: HintAction::Modal("focus:error-type".into()),
-                });
             }
             contract_fields.push(HintSubEntry {
                 key: "new-node-add-input".into(),
@@ -383,7 +377,23 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 Some("Tab cycles · Enter edits".into()),
                 contract_fields,
             ));
-            let mut options = vec![
+            let mut options = Vec::new();
+            if state.language != NewNodeLanguage::Graph && !state.is_abstract {
+                options.push(HintSubEntry {
+                    key: "new-node-invocation".into(),
+                    label: format!(
+                        "Persistent invocation: {}",
+                        if state.invocation == saber_core::model::NodeInvocation::Persistent {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    ),
+                    detail: None,
+                    action: HintAction::Modal("new-node-toggle-invocation".into()),
+                });
+            }
+            options.extend([
                 HintSubEntry {
                     key: "new-node-abstract".into(),
                     label: format!(
@@ -402,7 +412,7 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                     detail: None,
                     action: HintAction::Modal("new-node-toggle-agent".into()),
                 },
-            ];
+            ]);
             if app.config.opencode.is_none() {
                 options.push(HintSubEntry {
                     key: "new-node-open-settings".into(),
@@ -563,7 +573,21 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 detail: None,
                 action: HintAction::Modal("focus:comment".into()),
             });
-            for index in 0..state.inputs.len() {
+            if !state.is_pure() {
+                fields.push(HintSubEntry {
+                    key: "edit-contract-effects".into(),
+                    label: "Effects".into(),
+                    detail: Some(state.effects.value.clone()),
+                    action: HintAction::Modal("focus:effects".into()),
+                });
+            }
+            fields.push(HintSubEntry {
+                key: "edit-contract-type-params".into(),
+                label: "Type parameters".into(),
+                detail: Some(state.type_params.value.clone()),
+                action: HintAction::Modal("focus:type-params".into()),
+            });
+            for (index, pin) in state.inputs.iter().enumerate() {
                 fields.push(HintSubEntry {
                     key: format!("edit-contract-input-name-{index}"),
                     label: format!("Input {} name", index + 1),
@@ -573,11 +597,19 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 fields.push(HintSubEntry {
                     key: format!("edit-contract-input-type-{index}"),
                     label: format!("Input {} type", index + 1),
-                    detail: None,
+                    detail: Some(pin.data_type.value.clone()),
                     action: HintAction::Modal(format!("focus:input-type:{index}")),
                 });
+                fields.push(HintSubEntry {
+                    key: format!("edit-contract-input-value-class-{index}"),
+                    label: format!("Input {} value class", index + 1),
+                    detail: Some(pin.value_class_label().to_string()),
+                    action: HintAction::Modal(format!(
+                        "edit-contract-cycle-value-class:input:{index}"
+                    )),
+                });
             }
-            for index in 0..state.outputs.len() {
+            for (index, pin) in state.outputs.iter().enumerate() {
                 fields.push(HintSubEntry {
                     key: format!("edit-contract-output-name-{index}"),
                     label: format!("Output {} name", index + 1),
@@ -587,8 +619,16 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 fields.push(HintSubEntry {
                     key: format!("edit-contract-output-type-{index}"),
                     label: format!("Output {} type", index + 1),
-                    detail: None,
+                    detail: Some(pin.data_type.value.clone()),
                     action: HintAction::Modal(format!("focus:output-type:{index}")),
+                });
+                fields.push(HintSubEntry {
+                    key: format!("edit-contract-output-value-class-{index}"),
+                    label: format!("Output {} value class", index + 1),
+                    detail: Some(pin.value_class_label().to_string()),
+                    action: HintAction::Modal(format!(
+                        "edit-contract-cycle-value-class:output:{index}"
+                    )),
                 });
             }
             if state.error_enabled {
@@ -597,12 +637,6 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                     label: "Error name".into(),
                     detail: None,
                     action: HintAction::Modal("focus:error-name".into()),
-                });
-                fields.push(HintSubEntry {
-                    key: "edit-contract-error-type".into(),
-                    label: "Error type".into(),
-                    detail: None,
-                    action: HintAction::Modal("focus:error-type".into()),
                 });
             }
             entries.push(HintEntry::group(
@@ -662,6 +696,25 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                     format!("Exec output: {}", if state.exec_out { "on" } else { "off" }),
                     None,
                     "edit-contract-toggle-exec-out",
+                ));
+                entries.push(HintEntry::group(
+                    "group:invocation",
+                    "Invocation",
+                    Some(format!("current: {}", state.invocation.as_str())),
+                    vec![
+                        HintSubEntry {
+                            key: "edit-contract-invocation-stateless".into(),
+                            label: "Stateless".into(),
+                            detail: None,
+                            action: HintAction::Modal("edit-contract-invocation:stateless".into()),
+                        },
+                        HintSubEntry {
+                            key: "edit-contract-invocation-persistent".into(),
+                            label: "Persistent".into(),
+                            detail: None,
+                            action: HintAction::Modal("edit-contract-invocation:persistent".into()),
+                        },
+                    ],
                 ));
             }
             entries.push(action_entry(
@@ -1528,6 +1581,25 @@ pub(crate) fn dispatch_modal_hint(
         }
         return;
     }
+    if let Some(rest) = action.strip_prefix("edit-contract-invocation:") {
+        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+            state.set_invocation(if rest == "persistent" {
+                saber_core::model::NodeInvocation::Persistent
+            } else {
+                saber_core::model::NodeInvocation::Stateless
+            });
+        }
+        return;
+    }
+    if let Some(rest) = action.strip_prefix("edit-contract-cycle-value-class:") {
+        if let Some((side, index)) = rest.split_once(':')
+            && let Some(index) = parse_index(index)
+            && let Some(Modal::EditContract(state)) = app.modal.as_mut()
+        {
+            state.cycle_value_class(side == "output", index, false);
+        }
+        return;
+    }
     if let Some(rest) = action.strip_prefix("abstract-lang:") {
         let language = match rest {
             "graph" => NewNodeLanguage::Graph,
@@ -1609,8 +1681,14 @@ pub(crate) fn dispatch_modal_hint(
                 if state.is_abstract {
                     state.agent_enabled = false;
                     state.contract_expanded = false;
+                    state.invocation = saber_core::model::NodeInvocation::Stateless;
                 }
                 state.error = None;
+            }
+        }
+        "new-node-toggle-invocation" => {
+            if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
+                state.toggle_invocation();
             }
         }
         "new-node-toggle-agent" => {
@@ -1656,18 +1734,12 @@ pub(crate) fn dispatch_modal_hint(
         }
         "edit-contract-toggle-exec-in" => {
             if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-                state.exec_in = !state.exec_in;
-                if !state.exec_in && !state.exec_out {
-                    state.error_enabled = false;
-                }
+                state.toggle_exec_in();
             }
         }
         "edit-contract-toggle-exec-out" => {
             if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-                state.exec_out = !state.exec_out;
-                if !state.exec_in && !state.exec_out {
-                    state.error_enabled = false;
-                }
+                state.toggle_exec_out();
             }
         }
         "abstract-toggle-exec-in" => {
@@ -1897,7 +1969,6 @@ fn new_node_focus_from_token(token: &str) -> NewNodeFocus {
         "prompt" => NewNodeFocus::Prompt,
         "comment" => NewNodeFocus::Comment,
         "error-name" => NewNodeFocus::ErrorName,
-        "error-type" => NewNodeFocus::ErrorType,
         _ => NewNodeFocus::Name,
     }
 }
@@ -1941,6 +2012,11 @@ fn edit_contract_focus_from_token(token: &str) -> EditContractFocus {
             .map(EditContractFocus::InputType)
             .unwrap_or(EditContractFocus::Comment);
     }
+    if let Some(rest) = token.strip_prefix("input-value-class:") {
+        return parse_index(rest)
+            .map(EditContractFocus::InputValueClass)
+            .unwrap_or(EditContractFocus::Comment);
+    }
     if let Some(rest) = token.strip_prefix("output-name:") {
         return parse_index(rest)
             .map(EditContractFocus::OutputName)
@@ -1951,11 +2027,17 @@ fn edit_contract_focus_from_token(token: &str) -> EditContractFocus {
             .map(EditContractFocus::OutputType)
             .unwrap_or(EditContractFocus::Comment);
     }
+    if let Some(rest) = token.strip_prefix("output-value-class:") {
+        return parse_index(rest)
+            .map(EditContractFocus::OutputValueClass)
+            .unwrap_or(EditContractFocus::Comment);
+    }
     match token {
         "language-version" => EditContractFocus::LanguageVersion,
         "script-file" => EditContractFocus::ScriptFile,
+        "effects" => EditContractFocus::Effects,
+        "type-params" => EditContractFocus::TypeParams,
         "error-name" => EditContractFocus::ErrorName,
-        "error-type" => EditContractFocus::ErrorType,
         _ => EditContractFocus::Comment,
     }
 }

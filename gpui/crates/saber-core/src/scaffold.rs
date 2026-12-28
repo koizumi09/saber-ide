@@ -19,6 +19,8 @@ pub struct PinInput {
     pub name: String,
     pub data_type: String,
     pub mock: Option<Value>,
+    /// Explicit value class metadata (`valueClass`). `None` omits the field.
+    pub value_class: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1044,6 +1046,14 @@ fn build_pin_metadata(pins: &[PinInput]) -> Value {
                 if let Some(mock) = &pin.mock {
                     object.insert("mock".into(), mock.clone());
                 }
+                if let Some(value_class) = pin
+                    .value_class
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|class| !class.is_empty())
+                {
+                    object.insert("valueClass".into(), json!(value_class));
+                }
                 Value::Object(object)
             })
             .collect(),
@@ -1411,6 +1421,7 @@ pub fn prepare_base_node(
                 name: pin.name.trim().to_string(),
                 data_type: pin.data_type.trim().to_string(),
                 mock: pin.mock.clone(),
+                value_class: pin.value_class.clone(),
             })
             .collect(),
         outputs: input
@@ -1420,6 +1431,7 @@ pub fn prepare_base_node(
                 name: pin.name.trim().to_string(),
                 data_type: pin.data_type.trim().to_string(),
                 mock: pin.mock.clone(),
+                value_class: pin.value_class.clone(),
             })
             .collect(),
         error_enabled: input.error_enabled,
@@ -1596,11 +1608,13 @@ mod tests {
                 name: "x".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
@@ -1699,6 +1713,7 @@ mod tests {
             name: "items".into(),
             data_type: "map<string, int>".into(),
             mock: None,
+            value_class: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &input, None, None).unwrap();
         assert!(
@@ -1724,6 +1739,7 @@ mod tests {
             name: "error".into(),
             data_type: "string".into(),
             mock: None,
+            value_class: None,
         });
         let errors = validate_base_node_input(&model, "nodes", &input).join("\n");
         assert!(errors.contains("at least one normal exec pin"));
@@ -1734,11 +1750,13 @@ mod tests {
             name: "x".into(),
             data_type: "int".into(),
             mock: None,
+            value_class: None,
         });
         input.inputs.push(PinInput {
             name: "1bad".into(),
             data_type: "int".into(),
             mock: None,
+            value_class: None,
         });
         let errors = validate_base_node_input(&model, "nodes", &input).join("\n");
         assert!(errors.contains("duplicated"));
@@ -1779,11 +1797,13 @@ mod tests {
             name: "value".into(),
             data_type: "Value".into(),
             mock: None,
+            value_class: None,
         }];
         python.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "Value".into(),
             mock: None,
+            value_class: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &python, None, None).unwrap();
         assert!(
@@ -1797,11 +1817,13 @@ mod tests {
             name: "value".into(),
             data_type: "Value".into(),
             mock: None,
+            value_class: None,
         }];
         rust.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "Value".into(),
             mock: None,
+            value_class: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &rust, None, None).unwrap();
         assert!(
@@ -1848,17 +1870,20 @@ mod tests {
                 name: "op".into(),
                 data_type: "string".into(),
                 mock: None,
+                value_class: None,
             },
             PinInput {
                 name: "value".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             },
         ];
         persistent.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "int".into(),
             mock: None,
+            value_class: None,
         }];
         assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
         let prepared = prepare_base_node(&model, "nodes", &persistent, None, None).unwrap();
@@ -1902,11 +1927,13 @@ mod tests {
                 name: "a".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             },
             PinInput {
                 name: "b".into(),
                 data_type: "string".into(),
                 mock: None,
+                value_class: None,
             },
         ];
         assert!(
@@ -1946,17 +1973,20 @@ mod tests {
                 name: "op".into(),
                 data_type: "string".into(),
                 mock: None,
+                value_class: None,
             },
             PinInput {
                 name: "value".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             },
         ];
         persistent.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "int".into(),
             mock: None,
+            value_class: None,
         }];
         assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
         let prepared = prepare_base_node(&model, "nodes", &persistent, None, None).unwrap();
@@ -1991,11 +2021,13 @@ mod tests {
                 name: "a".into(),
                 data_type: "int".into(),
                 mock: None,
+                value_class: None,
             },
             PinInput {
                 name: "b".into(),
                 data_type: "string".into(),
                 mock: None,
+                value_class: None,
             },
         ];
         assert!(
@@ -2011,22 +2043,26 @@ mod tests {
                 name: "err".into(),
                 data_type: "Error".into(),
                 mock: None,
+                value_class: None,
             },
             PinInput {
                 name: "point".into(),
                 data_type: "Point".into(),
                 mock: None,
+                value_class: None,
             },
             PinInput {
                 name: "items".into(),
                 data_type: "list<Result<Point>>".into(),
                 mock: None,
+                value_class: None,
             },
         ];
         rust.outputs = vec![PinInput {
             name: "out".into(),
             data_type: "Result<Point>".into(),
             mock: None,
+            value_class: None,
         }];
         let rust_stub = generate_base_script_stub(&rust);
         assert!(

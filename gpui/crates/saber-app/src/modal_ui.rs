@@ -432,6 +432,28 @@ impl SaberApp {
             .into_any_element()
     }
 
+    fn readonly_value_field(&self, value: &str) -> AnyElement {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .px_2()
+            .py_1()
+            .relative()
+            .child(chamfer_surface(
+                Some(rgb(BG)),
+                Some((1.0, rgb(BORDER))),
+                4.0,
+            ))
+            .font_family(code_font_family())
+            .text_size(px(11.0))
+            .text_color(rgb(MUTED))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(value.to_string())
+            .into_any_element()
+    }
+
     fn render_edit_contract_modal(
         &self,
         state: &EditNodeContractState,
@@ -652,10 +674,7 @@ impl SaberApp {
                         cx,
                         |app, _cx| {
                             if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-                                state.exec_in = !state.exec_in;
-                                if !state.exec_in && !state.exec_out {
-                                    state.error_enabled = false;
-                                }
+                                state.toggle_exec_in();
                             }
                         },
                     ))
@@ -667,13 +686,65 @@ impl SaberApp {
                         cx,
                         |app, _cx| {
                             if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-                                state.exec_out = !state.exec_out;
-                                if !state.exec_in && !state.exec_out {
-                                    state.error_enabled = false;
-                                }
+                                state.toggle_exec_out();
                             }
                         },
                     )),
+            );
+        }
+
+        if !is_graph {
+            let persistent = state.invocation == saber_core::model::NodeInvocation::Persistent;
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Invocation"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.small_button(
+                                "edit-contract-invocation-stateless".into(),
+                                "Stateless".into(),
+                                !persistent,
+                                cx,
+                                |app, _window, cx| {
+                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                        state.set_invocation(
+                                            saber_core::model::NodeInvocation::Stateless,
+                                        );
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(self.small_button(
+                                "edit-contract-invocation-persistent".into(),
+                                "Persistent".into(),
+                                persistent,
+                                cx,
+                                |app, _window, cx| {
+                                    if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                                        state.set_invocation(
+                                            saber_core::model::NodeInvocation::Persistent,
+                                        );
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("Persistent invocation is script-only and requires exec 1/1; the scaffold adds a leading `inbox` parameter."),
+                    ),
             );
         }
 
@@ -698,6 +769,70 @@ impl SaberApp {
                 )
                 .child(comment_input),
         );
+        let pure = state.is_pure();
+        let effects_field = if pure {
+            self.readonly_value_field("Disabled for pure nodes")
+        } else {
+            self.edit_contract_text_field(
+                "edit-contract-effects".into(),
+                &state.effects,
+                active == EditContractFocus::Effects,
+                "e.g. fs.read, time",
+                EditContractFocus::Effects,
+                cx,
+            )
+        };
+        let type_params_field = self.edit_contract_text_field(
+            "edit-contract-type-params".into(),
+            &state.type_params,
+            active == EditContractFocus::TypeParams,
+            "e.g. T, U",
+            EditContractFocus::TypeParams,
+            cx,
+        );
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Effects"),
+                    )
+                    .child(effects_field)
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child(if pure {
+                                "Pure nodes (exec 0/0) must not declare effects."
+                            } else {
+                                "Comma or space separated labels (e.g. fs.read, time). Empty means opaque/effectful-undeclared."
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Type parameters"),
+                    )
+                    .child(type_params_field)
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("Comma or space separated identifiers (e.g. T, U); reference them in pin types as T, list<T>, Result<T>."),
+                    ),
+            );
 
         for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
             let pins = if outputs {
@@ -745,13 +880,34 @@ impl SaberApp {
                     type_target,
                     cx,
                 );
+                let value_class_target = if outputs {
+                    EditContractFocus::OutputValueClass(index)
+                } else {
+                    EditContractFocus::InputValueClass(index)
+                };
+                let value_class_button = self.small_button(
+                    format!(
+                        "edit-contract-{}-value-class-{index}",
+                        if outputs { "output" } else { "input" }
+                    ),
+                    format!("class: {}", pin.value_class_label()),
+                    active == value_class_target || pin.value_class.is_some(),
+                    cx,
+                    move |app, _window, cx| {
+                        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
+                            state.cycle_value_class(outputs, index, false);
+                            cx.notify();
+                        }
+                    },
+                );
                 section = section.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(div().flex_1().child(name_input))
-                        .child(div().w(px(190.0)).child(type_input))
+                        .child(div().w(px(160.0)).child(type_input))
+                        .child(div().w(px(112.0)).child(value_class_button))
                         .child(self.small_button(
                             format!(
                                 "edit-contract-remove-{}-{index}",
@@ -836,14 +992,7 @@ impl SaberApp {
                 EditContractFocus::ErrorName,
                 cx,
             );
-            let error_type = self.edit_contract_text_field(
-                "edit-contract-error-type".into(),
-                &state.error_type,
-                active == EditContractFocus::ErrorType,
-                "string",
-                EditContractFocus::ErrorType,
-                cx,
-            );
+            let error_type = self.readonly_value_field("Error");
             error_section = error_section.child(
                 div()
                     .flex()
@@ -872,7 +1021,7 @@ impl SaberApp {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(rgb(MUTED))
-                                    .child("Error type"),
+                                    .child("Error type (structured Error)"),
                             )
                             .child(error_type),
                     ),
@@ -3075,6 +3224,7 @@ impl SaberApp {
                             if state.is_abstract {
                                 state.agent_enabled = false;
                                 state.contract_expanded = false;
+                                state.invocation = saber_core::model::NodeInvocation::Stateless;
                             }
                             state.error = None;
                         }
@@ -3362,12 +3512,12 @@ impl SaberApp {
                                 ),
                         );
                     }
-                    if state.language == NewNodeLanguage::Rust {
+                    if state.language != NewNodeLanguage::Graph {
                         contract = contract.child(
                         div()
                             .text_size(px(10.0))
                             .text_color(rgb(MUTED))
-                            .child("Rust scripts are synchronous functions named after the node. Pin types use bool, int, float, string, bytes, Value, list<T>, and map<string, T>."),
+                            .child("Pin types accept bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, and catalog nominal/type-parameter names. Rust scripts are synchronous functions named after the node."),
                     );
                     }
                     if state.language == NewNodeLanguage::Graph {
@@ -3476,6 +3626,66 @@ impl SaberApp {
                                         )),
                                 ),
                         );
+                        if !state.is_abstract {
+                            let persistent =
+                                state.invocation == saber_core::model::NodeInvocation::Persistent;
+                            contract = contract.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(MUTED))
+                                            .child("Invocation"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_2()
+                                            .child(self.small_button(
+                                                "new-node-invocation-stateless".into(),
+                                                "Stateless".into(),
+                                                !persistent,
+                                                cx,
+                                                |app, _window, cx| {
+                                                    if let Some(Modal::NewNode(state)) =
+                                                        app.modal.as_mut()
+                                                    {
+                                                        state.set_invocation(
+                                                            saber_core::model::NodeInvocation::Stateless,
+                                                        );
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                            .child(self.small_button(
+                                                "new-node-invocation-persistent".into(),
+                                                "Persistent".into(),
+                                                persistent,
+                                                cx,
+                                                |app, _window, cx| {
+                                                    if let Some(Modal::NewNode(state)) =
+                                                        app.modal.as_mut()
+                                                    {
+                                                        state.set_invocation(
+                                                            saber_core::model::NodeInvocation::Persistent,
+                                                        );
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(rgb(MUTED))
+                                            .child("Persistent invocation is script-only, requires exec 1/1, and adds a leading `inbox` parameter to the generated function."),
+                                    ),
+                            );
+                        }
                     }
                     for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
                         let pins = if outputs {
@@ -3647,14 +3857,7 @@ impl SaberApp {
                             NewNodeFocus::ErrorName,
                             cx,
                         );
-                        let error_type = self.new_node_text_field(
-                            "new-node-error-type".into(),
-                            &state.error_type,
-                            active == NewNodeFocus::ErrorType,
-                            "string",
-                            NewNodeFocus::ErrorType,
-                            cx,
-                        );
+                        let error_type = self.readonly_value_field("Error");
                         error_section = error_section.child(
                             div()
                                 .flex()
@@ -3683,7 +3886,7 @@ impl SaberApp {
                                             div()
                                                 .text_size(px(10.5))
                                                 .text_color(rgb(MUTED))
-                                                .child("Error type"),
+                                                .child("Error type (structured Error)"),
                                         )
                                         .child(error_type),
                                 ),

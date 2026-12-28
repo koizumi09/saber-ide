@@ -838,16 +838,20 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
             name: "point".into(),
             data_type: "Point".into(),
             mock: None,
+            value_class: Some("immutable".into()),
         }],
         outputs: vec![PinInput {
             name: "result".into(),
             data_type: "T".into(),
             mock: None,
+            value_class: Some("immutable".into()),
         }],
         error_enabled: true,
         error_name: "error".into(),
         error_type: "Error".into(),
         invocation: NodeInvocation::Persistent,
+        effects: vec!["fs.read".into()],
+        type_params: vec!["T".into()],
     };
     assert!(validate_node_contract_edit(&project, &definition, &input).is_empty());
     let updated = update_existing_node_contract(catalog, &definition, &input).unwrap();
