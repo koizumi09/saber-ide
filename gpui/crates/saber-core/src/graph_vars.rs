@@ -100,7 +100,9 @@ fn parse_canonical_type_inner(text: &str) -> Result<CanonicalValueType, String> 
         )));
     }
     if text == "list" {
-        return Ok(CanonicalValueType::List(Box::new(CanonicalValueType::Value)));
+        return Ok(CanonicalValueType::List(Box::new(
+            CanonicalValueType::Value,
+        )));
     }
     if text == "map" {
         return Ok(CanonicalValueType::Map(Box::new(CanonicalValueType::Value)));
@@ -1363,7 +1365,10 @@ mod tests {
     #[test]
     fn canonical_value_type_replaces_any() {
         assert_eq!(parse_canonical_value_type("Value").unwrap(), "Value");
-        assert_eq!(parse_canonical_value_type("list<Value>").unwrap(), "list<Value>");
+        assert_eq!(
+            parse_canonical_value_type("list<Value>").unwrap(),
+            "list<Value>"
+        );
         assert_eq!(
             parse_canonical_value_type("map<string, Value>").unwrap(),
             "map<string, Value>"
@@ -1376,12 +1381,12 @@ mod tests {
         assert_eq!(parse_rust_variable_type("SaberValue").unwrap(), "Value");
         assert_eq!(parse_rust_variable_type("Value").unwrap(), "Value");
         assert_eq!(default_value_for_type("Value").unwrap(), Value::Null);
-        assert_eq!(coerce_value_for_type(&json!({"a": [1]}), "Value").unwrap(), json!({"a": [1]}));
-        assert_eq!(infer_python_value_type(&Value::Null), "Value");
         assert_eq!(
-            infer_python_value_type(&json!([1, "x"])),
-            "list<Value>"
+            coerce_value_for_type(&json!({"a": [1]}), "Value").unwrap(),
+            json!({"a": [1]})
         );
+        assert_eq!(infer_python_value_type(&Value::Null), "Value");
+        assert_eq!(infer_python_value_type(&json!([1, "x"])), "list<Value>");
         assert_eq!(
             infer_python_value_type(&json!({"a": 1, "b": "x"})),
             "map<string, Value>"
