@@ -143,6 +143,7 @@ fn add_diag(
         message,
         severity,
         element_id,
+        structured: None,
     });
 }
 
@@ -1960,6 +1961,7 @@ pub fn import_excalidraw_graph(
                     code: "scene-invalid".into(),
                     message: error,
                     element_id: None,
+                    structured: None,
                 }],
             };
         }

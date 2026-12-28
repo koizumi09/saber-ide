@@ -24,6 +24,7 @@ pub mod node_contract;
 pub mod node_edit;
 pub mod node_rename;
 pub mod order;
+pub mod report;
 pub mod scaffold;
 pub mod schema;
 pub mod tests_file;

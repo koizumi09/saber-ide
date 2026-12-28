@@ -1550,6 +1550,7 @@ impl SaberApp {
                         message,
                         severity: Severity::Error,
                         element_id: None,
+                        structured: None,
                     });
                 }
             }
