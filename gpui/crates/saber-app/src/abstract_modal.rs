@@ -587,11 +587,16 @@ impl SaberApp {
             }))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .text_color(rgb(if checked { ACCENT } else { MUTED }))
                     .child(if checked { "☑" } else { "☐" }),
             )
-            .child(div().text_size(px(11.0)).text_color(rgb(TEXT)).child(label))
+            .child(
+                div()
+                    .text_size(font_px(11.0))
+                    .text_color(rgb(TEXT))
+                    .child(label),
+            )
             .into_any_element()
     }
 
@@ -1114,7 +1119,7 @@ impl SaberApp {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(MUTED))
                         .child("LANGUAGE"),
@@ -1143,7 +1148,7 @@ impl SaberApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(font_px(10.5))
                             .text_color(rgb(MUTED))
                             .child("Graph file"),
                     )
@@ -1173,7 +1178,7 @@ impl SaberApp {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(font_px(10.5))
                                 .text_color(rgb(MUTED))
                                 .child("Language version"),
                         )
@@ -1187,7 +1192,7 @@ impl SaberApp {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .text_size(font_px(10.5))
                                 .text_color(rgb(MUTED))
                                 .child("Script file"),
                         )
@@ -1199,7 +1204,7 @@ impl SaberApp {
         // Exec pins / graph mode.
         let mut exec_section = div().flex().flex_col().gap_1().child(
             div()
-                .text_size(px(10.5))
+                .text_size(font_px(10.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
                 .child("EXEC"),
@@ -1292,7 +1297,7 @@ impl SaberApp {
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(MUTED))
                         .child("Comment"),
                 )
@@ -1302,7 +1307,7 @@ impl SaberApp {
         for (label, outputs) in [("INPUTS", false), ("OUTPUTS", true)] {
             let mut section = div().flex().flex_col().gap_1().child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child(label),
@@ -1393,7 +1398,7 @@ impl SaberApp {
                             .child(
                                 div()
                                     .w(px(30.0))
-                                    .text_size(px(9.5))
+                                    .text_size(font_px(9.5))
                                     .text_color(rgb(MUTED))
                                     .child("mock"),
                             )
@@ -1447,7 +1452,7 @@ impl SaberApp {
         if state.language == NewNodeLanguage::Graph && !(state.exec_in && state.exec_out) {
             body = body.child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child("Error pins are only available for control graph nodes."),
             );
@@ -1494,7 +1499,7 @@ impl SaberApp {
                     .gap_0p5()
                     .children(live_errors.into_iter().map(|error| {
                         div()
-                            .text_size(px(10.5))
+                            .text_size(font_px(10.5))
                             .text_color(rgb(ERROR))
                             .child(error)
                             .into_any_element()
@@ -1504,7 +1509,7 @@ impl SaberApp {
         if let Some(error) = state.error.clone() {
             body = body.child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .text_color(rgb(ERROR))
                     .child(error),
             );
@@ -1533,7 +1538,7 @@ impl SaberApp {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(font_px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(format!(
@@ -1544,7 +1549,7 @@ impl SaberApp {
             .child(self.render_modal_filter_row(cx))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .text_color(rgb(MUTED))
                     .child(format!(
                         "{} · {}",
@@ -1592,7 +1597,7 @@ impl SaberApp {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(font_px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("Regenerate abstract stub"),
@@ -1600,7 +1605,7 @@ impl SaberApp {
             .child(self.render_modal_filter_row(cx))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .text_color(rgb(0xc4ccda))
                     .child(format!(
                         "Saving this contract will overwrite the stub implementation for '{}' ({}). Any custom logic inside it will be replaced.",
@@ -1629,13 +1634,13 @@ impl SaberApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(font_px(13.0))
                             .text_color(rgb(if dont_ask { ACCENT } else { MUTED }))
                             .child(if dont_ask { "☑" } else { "☐" }),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(font_px(11.0))
                             .text_color(rgb(TEXT))
                             .child("Don't display again"),
                     ),
@@ -1700,7 +1705,7 @@ impl SaberApp {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(font_px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("Switch node language"),
@@ -1708,13 +1713,13 @@ impl SaberApp {
             .child(self.render_modal_filter_row(cx))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .text_color(rgb(0xc4ccda))
                     .child(summary),
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .font_family(code_font_family())
                     .text_color(rgb(MUTED))
                     .child(format!("{} → {target_file}", old_path)),
@@ -1722,7 +1727,7 @@ impl SaberApp {
             .when_some(error.clone(), |column, error| {
                 column.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(ERROR))
                         .child(error),
                 )
@@ -1742,13 +1747,13 @@ impl SaberApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(font_px(13.0))
                             .text_color(rgb(if dont_ask { ACCENT } else { MUTED }))
                             .child(if dont_ask { "☑" } else { "☐" }),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(font_px(11.0))
                             .text_color(rgb(TEXT))
                             .child("Don't display again"),
                     ),

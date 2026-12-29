@@ -400,8 +400,13 @@ impl SaberApp {
                 }
                 Modal::Settings => {
                     let opencode_section = self.settings_section == SettingsSection::OpenCode;
+                    let fonts_section = self.settings_section == SettingsSection::Fonts;
                     match key.as_str() {
                         "escape" => close_modal = true,
+                        "left" if fonts_section => self.adjust_font_scale_steps(-1, cx),
+                        "right" if fonts_section => self.adjust_font_scale_steps(1, cx),
+                        "home" if fonts_section => self.set_font_scale(MIN_FONT_SCALE, cx),
+                        "end" if fonts_section => self.set_font_scale(MAX_FONT_SCALE, cx),
                         "enter" if opencode_section => save_settings = true,
                         "tab" if opencode_section => {
                             self.settings_focus =

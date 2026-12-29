@@ -27,6 +27,23 @@ fn default_theme_mode() -> String {
     "dark".into()
 }
 
+pub const MIN_FONT_SCALE: f32 = 0.80;
+pub const MAX_FONT_SCALE: f32 = 1.50;
+pub const FONT_SCALE_STEP: f32 = 0.05;
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
+pub fn normalize_font_scale(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return default_font_scale();
+    }
+    let clamped = raw.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE);
+    let stepped = (clamped / FONT_SCALE_STEP).round() * FONT_SCALE_STEP;
+    ((stepped * 100.0).round() / 100.0).clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
+}
+
 pub const SUPPORTED_THEMES: &[&str] = &[
     "saber",
     "tokyo-night",
@@ -78,6 +95,10 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    /// App-wide text size multiplier (1.0 = 100%), normalized to 5% steps in
+    /// [MIN_FONT_SCALE, MAX_FONT_SCALE].
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
     /// Installed font family used for interface text; empty selects the
     /// platform system UI font.
     #[serde(default)]
@@ -104,6 +125,7 @@ impl Default for AppConfig {
             snap_to_grid: true,
             theme: default_theme(),
             theme_mode: default_theme_mode(),
+            font_scale: default_font_scale(),
             ui_font: String::new(),
             code_font: String::new(),
             keybindings: BTreeMap::new(),
@@ -146,6 +168,7 @@ impl AppConfig {
         self.recent_projects = normalize_recent_projects(&self.recent_projects);
         self.theme = normalize_theme_id(&self.theme);
         self.theme_mode = normalize_theme_mode(&self.theme_mode);
+        self.font_scale = normalize_font_scale(self.font_scale);
         self.ui_font = normalize_font_family(&self.ui_font);
         self.code_font = normalize_font_family(&self.code_font);
         if let Some(connection) = self.opencode.as_mut() {
@@ -376,6 +399,7 @@ mod tests {
         assert_eq!(json["snapToGrid"], true);
         assert_eq!(json["theme"], "saber");
         assert_eq!(json["themeMode"], "dark");
+        assert_eq!(json["fontScale"], 1.0);
         assert_eq!(json["uiFont"], "");
         assert_eq!(json["codeFont"], "");
         assert_eq!(EdgeStyle::Straight.next(), EdgeStyle::Curved);
@@ -403,6 +427,29 @@ mod tests {
         let loaded = load_config_from(&path);
         assert_eq!(loaded.ui_font, "Inter");
         assert_eq!(loaded.code_font, "JetBrains Mono");
+    }
+
+    #[test]
+    fn font_scale_normalizes_clamps_steps_and_roundtrips() {
+        assert_eq!(normalize_font_scale(f32::NAN), 1.0);
+        assert_eq!(normalize_font_scale(f32::INFINITY), 1.0);
+        assert_eq!(normalize_font_scale(0.0), MIN_FONT_SCALE);
+        assert_eq!(normalize_font_scale(9.0), MAX_FONT_SCALE);
+        assert!((normalize_font_scale(1.23) - 1.25).abs() < 1e-6);
+        assert!((normalize_font_scale(0.82) - 0.80).abs() < 1e-6);
+        assert!((normalize_font_scale(1.28) - 1.30).abs() < 1e-6);
+
+        let mut config = AppConfig {
+            font_scale: 1.999,
+            ..Default::default()
+        };
+        config.normalize();
+        assert_eq!(config.font_scale, MAX_FONT_SCALE);
+
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["fontScale"], MAX_FONT_SCALE);
+        let parsed: AppConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.font_scale, MAX_FONT_SCALE);
     }
 
     #[test]

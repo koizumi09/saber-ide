@@ -2,6 +2,7 @@
 //! and Run-in-terminal integration.
 
 use crate::SaberApp;
+use crate::fonts::{font_metric, font_px};
 use crate::hint_mode::HintSurface;
 use crate::widgets::{chamfer_surface, hover_listener};
 use gpui::prelude::*;
@@ -27,8 +28,8 @@ const TERMINAL_ACCENT: u32 = 0x7c9cff;
 const TERMINAL_ERROR: u32 = 0xe06c75;
 const TERMINAL_OK: u32 = 0x7ec699;
 
-pub const CELL_WIDTH: f32 = 8.0;
-pub const CELL_HEIGHT: f32 = 16.0;
+const CELL_WIDTH_BASE: f32 = 8.0;
+const CELL_HEIGHT_BASE: f32 = 16.0;
 const DRAG_HEIGHT: f32 = 4.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const DEFAULT_HEIGHT: f32 = 220.0;
@@ -38,6 +39,14 @@ const PADDING_X: f32 = 12.0;
 const PADDING_Y: f32 = 6.0;
 const SCROLLBACK_LEN: usize = 2000;
 const TERMINAL_FONT_SIZE: f32 = 12.5;
+
+fn cell_width() -> f32 {
+    font_metric(CELL_WIDTH_BASE)
+}
+
+fn cell_height() -> f32 {
+    font_metric(CELL_HEIGHT_BASE)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalExit {
@@ -799,6 +808,11 @@ impl SaberApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.font_scale_dragging {
+            self.update_font_scale_from_pointer(event.position.x.as_f32(), cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some((start_y, start_height)) = self.terminal.dragging {
             let current_y = event.position.y.as_f32();
             let height = (start_height + (start_y - current_y)).clamp(MIN_HEIGHT, MAX_HEIGHT);
@@ -818,6 +832,11 @@ impl SaberApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.font_scale_dragging {
+            self.finish_font_scale_drag(cx);
+            cx.notify();
+            return;
+        }
         if self.terminal.dragging.take().is_some() {
             cx.notify();
         }
@@ -829,8 +848,9 @@ impl SaberApp {
         let width = viewport.width.as_f32();
         let content_height =
             (self.terminal.height - DRAG_HEIGHT - HEADER_HEIGHT - PADDING_Y * 2.0).max(1.0);
-        let cols = (((width - PADDING_X * 2.0) / CELL_WIDTH).floor() as i64).clamp(20, 500) as u16;
-        let rows = ((content_height / CELL_HEIGHT).floor() as i64).clamp(4, 300) as u16;
+        let cols =
+            (((width - PADDING_X * 2.0) / cell_width()).floor() as i64).clamp(20, 500) as u16;
+        let rows = ((content_height / cell_height()).floor() as i64).clamp(4, 300) as u16;
         self.terminal.resize_all(cols, rows);
     }
 
@@ -880,7 +900,7 @@ impl SaberApp {
                     .border_color(rgb(TERMINAL_BORDER))
                     .when(is_active, |row| row.bg(rgb(TERMINAL_BG)))
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(if is_active {
                         rgb(TERMINAL_TEXT)
                     } else {
@@ -893,7 +913,7 @@ impl SaberApp {
                     .when_some(exit_label, |row, label| {
                         row.child(
                             div()
-                                .text_size(px(9.0))
+                                .text_size(font_px(9.0))
                                 .text_color(rgb(TERMINAL_ERROR))
                                 .child(label),
                         )
@@ -901,7 +921,7 @@ impl SaberApp {
                     .when_some(scroll_label, |row, label| {
                         row.child(
                             div()
-                                .text_size(px(9.0))
+                                .text_size(font_px(9.0))
                                 .text_color(rgb(TERMINAL_MUTED))
                                 .child(label),
                         )
@@ -919,7 +939,7 @@ impl SaberApp {
                                 3.0,
                             ))
                             .on_hover(hover_listener(cx, close_id))
-                            .text_size(px(11.0))
+                            .text_size(font_px(11.0))
                             .text_color(rgb(if close_hovered {
                                 TERMINAL_TEXT
                             } else {
@@ -955,7 +975,7 @@ impl SaberApp {
             };
             line_elements.push(
                 div()
-                    .h(px(CELL_HEIGHT))
+                    .h(px(cell_height()))
                     .flex()
                     .items_center()
                     .whitespace_nowrap()
@@ -976,7 +996,7 @@ impl SaberApp {
             .px(px(PADDING_X))
             .py(px(PADDING_Y))
             .font_family("monospace")
-            .text_size(px(TERMINAL_FONT_SIZE))
+            .text_size(font_px(TERMINAL_FONT_SIZE))
             .text_color(rgb(TERMINAL_TEXT))
             .on_mouse_down(
                 MouseButton::Left,
@@ -992,7 +1012,9 @@ impl SaberApp {
             )
             .on_scroll(cx.listener(|app, event: &ScrollEvent, _window, cx| {
                 let delta = match event.delta {
-                    ScrollDelta::Pixels(delta) => -(delta.y.as_f32() / CELL_HEIGHT).round() as i32,
+                    ScrollDelta::Pixels(delta) => {
+                        -(delta.y.as_f32() / cell_height()).round() as i32
+                    }
                     ScrollDelta::Lines(delta) => -delta.y.round() as i32,
                 };
                 if delta != 0 {
@@ -1009,7 +1031,7 @@ impl SaberApp {
                     .items_center()
                     .justify_center()
                     .text_color(rgb(TERMINAL_MUTED))
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .child("No terminal sessions — click + Shell to start one"),
             );
         } else {
@@ -1036,7 +1058,7 @@ impl SaberApp {
                     .bg(rgba(0x121722ee))
                     .border_t_1()
                     .border_color(rgb(TERMINAL_BORDER))
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(if exit.success {
                         TERMINAL_OK
                     } else {
@@ -1059,7 +1081,7 @@ impl SaberApp {
             .child(
                 div()
                     .px_2()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if focused {
                         TERMINAL_ACCENT
@@ -1089,7 +1111,7 @@ impl SaberApp {
                     .when_some(self.hint_button_badge("terminal-new-shell"), |el, badge| {
                         el.child(badge)
                     })
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(TERMINAL_TEXT))
                     .cursor_pointer()
                     .child("+ Shell")
@@ -1109,7 +1131,7 @@ impl SaberApp {
                     .when_some(self.hint_button_badge("terminal-hide"), |el, badge| {
                         el.child(badge)
                     })
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(if hovered {
                         TERMINAL_TEXT
                     } else {

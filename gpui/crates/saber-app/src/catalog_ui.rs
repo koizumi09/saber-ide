@@ -22,7 +22,7 @@ impl Render for CatalogNodeDragPreview {
                 4.0,
             ))
             .font_family(ui_font_family())
-            .text_size(px(11.0))
+            .text_size(font_px(11.0))
             .text_color(rgb(TEXT))
             .child(self.name.clone())
     }
@@ -34,7 +34,7 @@ fn catalog_badge(label: impl Into<gpui::SharedString>, color: u32) -> AnyElement
         .py_0p5()
         .rounded(px(3.0))
         .bg(rgb(0x232a3a))
-        .text_size(px(9.0))
+        .text_size(font_px(9.0))
         .text_color(rgb(color))
         .child(label.into())
         .into_any_element()
@@ -42,7 +42,7 @@ fn catalog_badge(label: impl Into<gpui::SharedString>, color: u32) -> AnyElement
 
 fn section_label(label: &'static str) -> AnyElement {
     div()
-        .text_size(px(9.5))
+        .text_size(font_px(9.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(MUTED))
         .child(label)
@@ -51,7 +51,7 @@ fn section_label(label: &'static str) -> AnyElement {
 
 fn muted_hint(text: impl Into<gpui::SharedString>) -> AnyElement {
     div()
-        .text_size(px(9.5))
+        .text_size(font_px(9.5))
         .text_color(rgb(MUTED))
         .child(text.into())
         .into_any_element()
@@ -159,11 +159,16 @@ impl SaberApp {
             }))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .text_color(rgb(if checked { ACCENT } else { MUTED }))
                     .child(if checked { "☑" } else { "☐" }),
             )
-            .child(div().text_size(px(11.0)).text_color(rgb(TEXT)).child(label))
+            .child(
+                div()
+                    .text_size(font_px(11.0))
+                    .text_color(rgb(TEXT))
+                    .child(label),
+            )
             .into_any_element()
     }
 
@@ -204,38 +209,36 @@ impl SaberApp {
             app.focus_catalog_field(CatalogFocus::Search, cx);
         }));
 
-        let toolbar = div()
-            .id("catalog-toolbar")
-            .h(px(36.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w(px(0.0))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(path.clone()),
-                    )
-                    .when(is_fragment, |bar| {
-                        bar.child(catalog_badge("pending fragment", WARNING))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
-                            .child(format!(
+        let toolbar =
+            div()
+                .id("catalog-toolbar")
+                .h(px(36.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .bg(rgb(PANEL))
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .text_size(font_px(11.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(path.clone()),
+                        )
+                        .when(is_fragment, |bar| {
+                            bar.child(catalog_badge("pending fragment", WARNING))
+                        })
+                        .child(div().text_size(font_px(10.0)).text_color(rgb(MUTED)).child(
+                            format!(
                                 "{} node{}{}",
                                 names.len(),
                                 if names.len() == 1 { "" } else { "s" },
@@ -248,74 +251,74 @@ impl SaberApp {
                                         if type_count == 1 { "" } else { "s" }
                                     )
                                 }
-                            )),
-                    ),
-            )
-            .child(div().flex_1())
-            .child(self.small_button(
-                "catalog-mode-visual".into(),
-                "Visual".into(),
-                mode == CatalogViewMode::Visual,
-                cx,
-                |app, _window, cx| {
-                    app.set_catalog_view_mode(CatalogViewMode::Visual, cx);
-                },
-            ))
-            .child(self.small_button(
-                "catalog-mode-json".into(),
-                "JSON".into(),
-                mode == CatalogViewMode::Raw,
-                cx,
-                |app, _window, cx| {
-                    app.set_catalog_view_mode(CatalogViewMode::Raw, cx);
-                },
-            ))
-            .when(mode == CatalogViewMode::Visual, |bar| {
-                bar.child(div().w(px(180.0)).child(search_box))
-                    .child(self.small_button(
-                        "catalog-collapse-all".into(),
-                        if state.all_collapsed() {
-                            "Expand all".into()
-                        } else {
-                            "Collapse all".into()
-                        },
-                        false,
-                        cx,
-                        |app, _window, cx| {
-                            if app.with_active_catalog(|state| state.toggle_collapse_all()) {
-                                cx.notify();
-                            }
-                        },
-                    ))
-                    .when(!is_fragment, |bar| {
-                        bar.child(self.small_button(
-                            "catalog-add-node".into(),
-                            "+ Add node".into(),
-                            false,
-                            cx,
-                            |app, _window, cx| app.catalog_add_node(cx),
-                        ))
-                        .child(self.small_button(
-                            "catalog-add-primitive".into(),
-                            "+ Add primitive".into(),
-                            false,
-                            cx,
-                            |app, _window, cx| app.open_intrinsic_picker(cx),
-                        ))
-                    })
-            })
-            .when(issue_count > 0, |bar| {
-                bar.child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(ERROR))
-                        .child(format!(
-                            "{} issue{}",
-                            issue_count,
-                            if issue_count == 1 { "" } else { "s" }
+                            ),
                         )),
                 )
-            });
+                .child(div().flex_1())
+                .child(self.small_button(
+                    "catalog-mode-visual".into(),
+                    "Visual".into(),
+                    mode == CatalogViewMode::Visual,
+                    cx,
+                    |app, _window, cx| {
+                        app.set_catalog_view_mode(CatalogViewMode::Visual, cx);
+                    },
+                ))
+                .child(self.small_button(
+                    "catalog-mode-json".into(),
+                    "JSON".into(),
+                    mode == CatalogViewMode::Raw,
+                    cx,
+                    |app, _window, cx| {
+                        app.set_catalog_view_mode(CatalogViewMode::Raw, cx);
+                    },
+                ))
+                .when(mode == CatalogViewMode::Visual, |bar| {
+                    bar.child(div().w(px(180.0)).child(search_box))
+                        .child(self.small_button(
+                            "catalog-collapse-all".into(),
+                            if state.all_collapsed() {
+                                "Expand all".into()
+                            } else {
+                                "Collapse all".into()
+                            },
+                            false,
+                            cx,
+                            |app, _window, cx| {
+                                if app.with_active_catalog(|state| state.toggle_collapse_all()) {
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .when(!is_fragment, |bar| {
+                            bar.child(self.small_button(
+                                "catalog-add-node".into(),
+                                "+ Add node".into(),
+                                false,
+                                cx,
+                                |app, _window, cx| app.catalog_add_node(cx),
+                            ))
+                            .child(self.small_button(
+                                "catalog-add-primitive".into(),
+                                "+ Add primitive".into(),
+                                false,
+                                cx,
+                                |app, _window, cx| app.open_intrinsic_picker(cx),
+                            ))
+                        })
+                })
+                .when(issue_count > 0, |bar| {
+                    bar.child(
+                        div()
+                            .text_size(font_px(10.0))
+                            .text_color(rgb(ERROR))
+                            .child(format!(
+                                "{} issue{}",
+                                issue_count,
+                                if issue_count == 1 { "" } else { "s" }
+                            )),
+                    )
+                });
 
         let mut container = div()
             .id("catalog-editor")
@@ -332,7 +335,7 @@ impl SaberApp {
                     .px_3()
                     .py_1()
                     .bg(rgba(0xe06c7522))
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(ERROR))
                     .child(error),
             );
@@ -355,7 +358,7 @@ impl SaberApp {
             for issue in &state.validation.file_issues {
                 banner = banner.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(ERROR))
                         .child(issue.clone()),
                 );
@@ -395,7 +398,7 @@ impl SaberApp {
                     .items_center()
                     .justify_center()
                     .py_6()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child("No nodes in this catalog. Use + Add node to create one."),
             );
@@ -406,7 +409,7 @@ impl SaberApp {
                     .items_center()
                     .justify_center()
                     .py_6()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child("No nodes match the filter."),
             );
@@ -455,7 +458,7 @@ impl SaberApp {
                     .id("catalog-types-toggle")
                     .px_1()
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child(if collapsed { "▸" } else { "▾" })
                     .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
@@ -468,7 +471,7 @@ impl SaberApp {
             .child(section_label("TYPES"))
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child(format!(
                         "{} type{}",
@@ -571,7 +574,7 @@ impl SaberApp {
         header = header
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child("typeParams"),
             )
@@ -623,7 +626,7 @@ impl SaberApp {
         if let Some(hint) = type_name_hint(name, names) {
             card = card.child(
                 div()
-                    .text_size(px(9.5))
+                    .text_size(font_px(9.5))
                     .text_color(rgb(WARNING))
                     .child(hint),
             );
@@ -749,7 +752,7 @@ impl SaberApp {
                             .child(
                                 div()
                                     .w(px(40.0))
-                                    .text_size(px(9.5))
+                                    .text_size(font_px(9.5))
                                     .text_color(rgb(MUTED))
                                     .child("variant"),
                             )
@@ -813,7 +816,7 @@ impl SaberApp {
                                 .child(
                                     div()
                                         .w(px(40.0))
-                                        .text_size(px(9.0))
+                                        .text_size(font_px(9.0))
                                         .text_color(rgb(MUTED))
                                         .child("field"),
                                 )
@@ -1040,7 +1043,7 @@ impl SaberApp {
                     .px_1()
                     .py_0p5()
                     .cursor(CursorStyle::OpenHand)
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .text_color(rgb(MUTED))
                     .child("⋮⋮")
                     .on_drag(
@@ -1059,7 +1062,7 @@ impl SaberApp {
                     .id(collapse_id)
                     .px_1()
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child(if collapsed { "▸" } else { "▾" })
                     .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {
@@ -1070,7 +1073,7 @@ impl SaberApp {
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(font_px(13.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(name.to_string()),
@@ -1171,7 +1174,7 @@ impl SaberApp {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child(format!(
                         "in: {}  ·  out: {}  ·  {}",
@@ -1205,20 +1208,17 @@ impl SaberApp {
                         .items_center()
                         .gap_2()
                         .child(catalog_badge(label, ACCENT))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(TEXT))
-                                .child(format!(
-                                    "{} · {}",
-                                    label,
-                                    if intrinsic.is_empty() {
-                                        "(no intrinsic)"
-                                    } else {
-                                        &intrinsic
-                                    }
-                                )),
-                        ),
+                        .child(div().text_size(font_px(11.0)).text_color(rgb(TEXT)).child(
+                            format!(
+                                "{} · {}",
+                                label,
+                                if intrinsic.is_empty() {
+                                    "(no intrinsic)"
+                                } else {
+                                    &intrinsic
+                                }
+                            ),
+                        )),
                 )
                 .child(muted_hint(format!(
                     "kind: {}   intrinsic: {}   exec: {}/{}",
@@ -1264,7 +1264,7 @@ impl SaberApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(font_px(10.0))
                             .text_color(rgb(MUTED))
                             .child("Comment"),
                     )
@@ -1286,7 +1286,7 @@ impl SaberApp {
                 .child(section_label("SOURCE"));
             let mut kind_row = div().flex().items_center().gap_1().child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child("Kind"),
             );
@@ -1323,7 +1323,7 @@ impl SaberApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(font_px(10.0))
                                         .text_color(rgb(MUTED))
                                         .child("Graph file"),
                                 )
@@ -1353,7 +1353,7 @@ impl SaberApp {
             } else {
                 let mut language_row = div().flex().items_center().gap_1().child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(font_px(10.0))
                         .text_color(rgb(MUTED))
                         .child("Language"),
                 );
@@ -1399,7 +1399,7 @@ impl SaberApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(font_px(10.0))
                                         .text_color(rgb(MUTED))
                                         .child("Script file"),
                                 )
@@ -1495,7 +1495,7 @@ impl SaberApp {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(font_px(10.0))
                                     .text_color(rgb(MUTED))
                                     .child("Exec in"),
                             )
@@ -1516,7 +1516,7 @@ impl SaberApp {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(font_px(10.0))
                                     .text_color(rgb(MUTED))
                                     .child("Exec out"),
                             )
@@ -1549,7 +1549,7 @@ impl SaberApp {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(font_px(10.0))
                                     .text_color(rgb(MUTED))
                                     .child("Comment"),
                             )
@@ -1577,7 +1577,7 @@ impl SaberApp {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(font_px(10.0))
                                 .text_color(rgb(MUTED))
                                 .child("Exec in names"),
                         )
@@ -1598,7 +1598,7 @@ impl SaberApp {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(font_px(10.0))
                                 .text_color(rgb(MUTED))
                                 .child("Exec out names"),
                         )
@@ -1639,7 +1639,7 @@ impl SaberApp {
             let mut effects_row = div().flex().items_center().gap_2().child(
                 div()
                     .w(px(74.0))
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child("Effects"),
             );
@@ -1677,7 +1677,7 @@ impl SaberApp {
                         .child(
                             div()
                                 .w(px(74.0))
-                                .text_size(px(10.0))
+                                .text_size(font_px(10.0))
                                 .text_color(rgb(MUTED))
                                 .child("Type params"),
                         )
@@ -1728,7 +1728,7 @@ impl SaberApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(font_px(10.0))
                                         .text_color(rgb(MUTED))
                                         .child("Error name"),
                                 )
@@ -1749,7 +1749,7 @@ impl SaberApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(font_px(10.0))
                                         .text_color(rgb(MUTED))
                                         .child("Error type (read-only)"),
                                 )
@@ -1863,7 +1863,7 @@ impl SaberApp {
                                 .child(
                                     div()
                                         .w(px(34.0))
-                                        .text_size(px(9.0))
+                                        .text_size(font_px(9.0))
                                         .text_color(rgb(MUTED))
                                         .child("mock"),
                                 )
@@ -1885,7 +1885,7 @@ impl SaberApp {
                                 .child(
                                     div()
                                         .w(px(34.0))
-                                        .text_size(px(9.0))
+                                        .text_size(font_px(9.0))
                                         .text_color(rgb(MUTED))
                                         .child("default"),
                                 )
@@ -1910,7 +1910,7 @@ impl SaberApp {
                                 .child(
                                     div()
                                         .w(px(52.0))
-                                        .text_size(px(9.0))
+                                        .text_size(font_px(9.0))
                                         .text_color(rgb(MUTED))
                                         .child("emitsOn"),
                                 )
@@ -1994,7 +1994,7 @@ impl SaberApp {
             for issue in &issues {
                 issue_rows = issue_rows.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(ERROR))
                         .child(issue.clone()),
                 );

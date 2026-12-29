@@ -17,7 +17,7 @@ impl Render for TooltipView {
                 4.0,
             ))
             .font_family(ui_font_family())
-            .text_size(px(10.0))
+            .text_size(font_px(10.0))
             .text_color(rgb(TEXT))
             .child(self.label.clone())
     }
@@ -47,7 +47,7 @@ pub(crate) fn render_modal_field(label: &str, field: &TextField, active: bool) -
         .gap_1()
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(font_px(11.0))
                 .text_color(rgb(MUTED))
                 .child(label.to_string()),
         )
@@ -63,7 +63,7 @@ pub(crate) fn render_modal_field(label: &str, field: &TextField, active: bool) -
                     4.0,
                 ))
                 .font_family(code_font_family())
-                .text_size(px(12.0))
+                .text_size(font_px(12.0))
                 .text_color(rgb(TEXT))
                 .child(format!("{before}▌{after}")),
         )
@@ -98,7 +98,7 @@ pub(crate) fn input_box(
             4.0,
         ))
         .font_family(code_font_family())
-        .text_size(px(11.0))
+        .text_size(font_px(11.0))
         .text_color(rgb(if value.is_empty() && !focused {
             MUTED
         } else {
@@ -116,7 +116,7 @@ pub(crate) fn setting_row(label: &'static str, value: String) -> AnyElement {
         .flex()
         .justify_between()
         .gap_3()
-        .text_size(px(11.0))
+        .text_size(font_px(11.0))
         .child(div().text_color(rgb(MUTED)).child(label))
         .child(div().min_w_0().text_color(rgb(TEXT)).child(value))
         .into_any_element()

@@ -66,11 +66,11 @@ mod tests;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations, DragMoveEvent,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, PathPromptOptions, PinchEvent, Pixels, Point, QuitMode, Render, Rgba, ScrollDelta,
-    ScrollEvent, ScrollHandle, TitlebarOptions, TouchPhase, Window, WindowBounds,
-    WindowDecorations, WindowOptions, canvas, div, point, px, size,
+    AccessibleAction, AnyElement, App, AppContext, Bounds, Context, CursorStyle, Decorations,
+    DragMoveEvent, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, PathPromptOptions, PinchEvent, Pixels, Point, QuitMode, Render,
+    Rgba, Role, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, TitlebarOptions, TouchPhase,
+    Window, WindowBounds, WindowDecorations, WindowOptions, canvas, div, point, px, relative, size,
 };
 use gpui_platform::application;
 use icons::material_icon;
@@ -138,7 +138,8 @@ use saber_core::wiring::{
     build_wire, find_best_effort_wire_pairs, normalize_connection, validate_connection_pins,
 };
 use saber_host::config::{
-    AppConfig, EdgeStyle, config_path, load_config, normalize_font_family, save_config,
+    AppConfig, EdgeStyle, FONT_SCALE_STEP, MAX_FONT_SCALE, MIN_FONT_SCALE, config_path,
+    load_config, normalize_font_family, normalize_font_scale, save_config,
 };
 use saber_host::opencode::OpenCodeConnection;
 use saber_host::workspace::{
@@ -162,8 +163,8 @@ use text_buffer::{
 
 use edit_actions::sync_event_node_pins;
 use fonts::{
-    FontChoice, FontTarget, code_font_family, font_choices, set_active as set_active_fonts,
-    ui_font_family,
+    FontChoice, FontTarget, code_font_family, font_choices, font_metric, font_px,
+    set_active as set_active_fonts, set_active_font_scale, ui_font_family,
 };
 pub(crate) use hint_mode::HintSurface;
 use theme::{
@@ -706,6 +707,9 @@ pub struct SaberApp {
     available_fonts: Vec<String>,
     font_picker: Option<FontPickerState>,
     font_picker_scroll: ScrollHandle,
+    font_scale_dragging: bool,
+    font_scale_track: Rc<Cell<(f32, f32)>>,
+    settings_scroll: ScrollHandle,
     recording_binding: Option<String>,
     binding_error: Option<String>,
     settings_testing: bool,
@@ -1553,6 +1557,7 @@ impl SaberApp {
             .to_string();
         set_active_theme(&config.theme, normalize_theme_mode(&config.theme_mode));
         set_active_fonts(&config.ui_font, &config.code_font);
+        set_active_font_scale(config.font_scale);
         config.keybindings = merge_default_keybindings(config.keybindings);
         let initial_connection = config.opencode_connection();
         let backend = backend_status();
@@ -1592,6 +1597,9 @@ impl SaberApp {
             available_fonts: cx.text_system().all_font_names(),
             font_picker: None,
             font_picker_scroll: ScrollHandle::new(),
+            font_scale_dragging: false,
+            font_scale_track: Rc::new(Cell::new((0.0, 1.0))),
+            settings_scroll: ScrollHandle::new(),
             recording_binding: None,
             binding_error: None,
             settings_testing: false,
@@ -2009,7 +2017,7 @@ impl Render for SaberApp {
                             .bg(rgb(PANEL))
                             .border_t_1()
                             .border_color(rgb(BORDER))
-                            .text_size(px(10.0))
+                            .text_size(font_px(10.0))
                             .text_color(rgb(MUTED))
                             .on_mouse_down(
                                 MouseButton::Left,

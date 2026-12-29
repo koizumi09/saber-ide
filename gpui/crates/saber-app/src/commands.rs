@@ -14,6 +14,8 @@ impl SaberApp {
         self.settings_section = SettingsSection::Appearance;
         self.font_picker = None;
         self.font_picker_scroll = ScrollHandle::new();
+        self.font_scale_dragging = false;
+        self.settings_scroll = ScrollHandle::new();
         self.recording_binding = None;
         self.binding_error = None;
         self.settings_testing = false;
@@ -118,12 +120,70 @@ impl SaberApp {
     pub(crate) fn reset_font_families(&mut self, cx: &mut Context<Self>) {
         self.config.ui_font.clear();
         self.config.code_font.clear();
+        self.config.font_scale = 1.0;
         set_active_fonts(&self.config.ui_font, &self.config.code_font);
+        set_active_font_scale(self.config.font_scale);
         self.font_picker = None;
         self.font_picker_scroll = ScrollHandle::new();
+        self.font_scale_dragging = false;
         self.save_config_best_effort();
-        self.status = "Fonts reset to defaults".into();
+        self.status = "Fonts and text size reset to defaults".into();
         cx.notify();
+    }
+
+    fn apply_font_scale(&mut self, scale: f32, save: bool, cx: &mut Context<Self>) {
+        let normalized = normalize_font_scale(scale);
+        let changed = (self.config.font_scale - normalized).abs() > 1e-6;
+        if changed {
+            self.config.font_scale = normalized;
+            set_active_font_scale(normalized);
+            self.status = format!("Text size: {:.0}%", normalized * 100.0);
+            if save {
+                self.save_config_best_effort();
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_font_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        self.apply_font_scale(scale, true, cx);
+    }
+
+    pub(crate) fn preview_font_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        self.apply_font_scale(scale, false, cx);
+    }
+
+    pub(crate) fn begin_font_scale_drag(&mut self, position_x: f32, cx: &mut Context<Self>) {
+        self.font_scale_dragging = true;
+        self.update_font_scale_from_pointer(position_x, cx);
+    }
+
+    pub(crate) fn update_font_scale_from_pointer(
+        &mut self,
+        position_x: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let (origin_x, width) = self.font_scale_track.get();
+        if width <= 0.0 {
+            return;
+        }
+        let fraction = ((position_x - origin_x) / width).clamp(0.0, 1.0);
+        let scale = MIN_FONT_SCALE + fraction * (MAX_FONT_SCALE - MIN_FONT_SCALE);
+        self.preview_font_scale(scale, cx);
+    }
+
+    pub(crate) fn finish_font_scale_drag(&mut self, cx: &mut Context<Self>) {
+        if self.font_scale_dragging {
+            self.font_scale_dragging = false;
+            self.save_config_best_effort();
+            self.status = format!("Text size: {:.0}%", self.config.font_scale * 100.0);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn adjust_font_scale_steps(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let scale = self.config.font_scale + steps as f32 * FONT_SCALE_STEP;
+        self.set_font_scale(scale, cx);
     }
 
     pub(crate) fn set_theme(&mut self, theme_id: &str, cx: &mut Context<Self>) {

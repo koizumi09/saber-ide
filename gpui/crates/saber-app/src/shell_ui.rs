@@ -126,7 +126,7 @@ impl Render for SidebarNodeDragPreview {
             .border_1()
             .border_color(rgb(ACCENT))
             .shadow_lg()
-            .text_size(px(11.0))
+            .text_size(font_px(11.0))
             .text_color(rgb(TEXT))
             .child(material_icon(
                 if is_graph { "account_tree" } else { "code" },
@@ -222,7 +222,7 @@ impl SaberApp {
                     .flex_1()
                     .min_w(px(0.0))
                     .font_family(code_font_family())
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(label_color))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -238,7 +238,7 @@ impl SaberApp {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .bg(rgb(PANEL_ALT))
-                    .text_size(px(9.0))
+                    .text_size(font_px(9.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child("Alt + S"),
@@ -414,7 +414,7 @@ impl SaberApp {
             .overflow_hidden()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(font_px(14.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(ACCENT))
                     .child("SABER"),
@@ -434,7 +434,7 @@ impl SaberApp {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(12.0))
+                    .text_size(font_px(12.0))
                     .text_color(rgb(TEXT))
                     .tooltip(tooltip_builder(project_tooltip))
                     .child(project_label),
@@ -446,7 +446,7 @@ impl SaberApp {
                         .py_0p5()
                         .relative()
                         .child(chamfer_surface(Some(rgba(0xf2c14e22)), None, 4.0))
-                        .text_size(px(10.0))
+                        .text_size(font_px(10.0))
                         .text_color(rgb(WARNING))
                         .child(format!("{project_issues} catalog issues")),
                 )
@@ -532,7 +532,7 @@ impl SaberApp {
             .child(chamfer_surface(fill, None, 4.0))
             .on_hover(hover_listener(cx, hover_id))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(font_px(11.0))
             .text_color(rgb(TEXT))
             .child(label)
             .when_some(badge, |el, badge| el.child(badge))
@@ -579,7 +579,7 @@ impl SaberApp {
             .on_hover(hover_listener(cx, id))
             .tooltip(tooltip_builder(tooltip))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(font_px(11.0))
             .text_color(rgb(TEXT))
             .child(material_icon(icon, 13.0, rgb(TEXT)))
             .when_some(label, |button, label| button.child(label))
@@ -614,7 +614,7 @@ impl SaberApp {
             .on_hover(hover_listener(cx, id))
             .tooltip(tooltip_builder("Run active graph"))
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(font_px(11.0))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(rgb(0x0c0f15))
             .child(material_icon("play_arrow", 13.0, rgb(0x0c0f15)))
@@ -670,7 +670,7 @@ impl SaberApp {
                 .mt_1()
                 .px_3()
                 .py_1()
-                .text_size(px(10.0))
+                .text_size(font_px(10.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
                 .child("RECENT PROJECTS")
@@ -681,7 +681,7 @@ impl SaberApp {
                 div()
                     .px_3()
                     .py_1()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child("No recent projects")
                     .into_any_element(),
@@ -704,13 +704,13 @@ impl SaberApp {
                         }))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(font_px(12.0))
                                 .text_color(rgb(TEXT))
                                 .child(project_display_name(root)),
                         )
                         .child(
                             div()
-                                .text_size(px(9.0))
+                                .text_size(font_px(9.0))
                                 .text_color(rgb(MUTED))
                                 .whitespace_nowrap()
                                 .child(root.clone()),
@@ -725,7 +725,7 @@ impl SaberApp {
                     .px_3()
                     .py_1()
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .hover(|style| style.bg(rgb(0x263046)))
                     .child("Clear Recent Projects")
@@ -777,7 +777,7 @@ impl SaberApp {
             .px_3()
             .py_1()
             .cursor_pointer()
-            .text_size(px(12.0))
+            .text_size(font_px(12.0))
             .text_color(rgb(TEXT))
             .hover(|style| style.bg(rgb(0x263046)))
             .child(label)
@@ -802,7 +802,7 @@ impl SaberApp {
             .px_3()
             .py_1()
             .cursor_pointer()
-            .text_size(px(11.5))
+            .text_size(font_px(11.5))
             .text_color(rgb(TEXT))
             .hover(|style| style.bg(rgb(0x263046)))
             .child(label)
@@ -1015,7 +1015,7 @@ impl SaberApp {
             .child(
                 div()
                     .w(px(8.0))
-                    .text_size(px(8.0))
+                    .text_size(font_px(8.0))
                     .text_color(rgb(if general { DATA_PIN } else { ACCENT }))
                     .child("●"),
             )
@@ -1026,7 +1026,7 @@ impl SaberApp {
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(11.5))
+                    .text_size(font_px(11.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(0xe2e8f3))
                     .child(variable.name.clone()),
@@ -1037,7 +1037,7 @@ impl SaberApp {
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(9.0))
+                    .text_size(font_px(9.0))
                     .text_color(rgb(0xa6b0c4))
                     .child(type_label),
             )
@@ -1062,7 +1062,7 @@ impl SaberApp {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(0xd4dceb))
                     .child(label),
@@ -1127,7 +1127,7 @@ impl SaberApp {
             .child(
                 div()
                     .w(px(8.0))
-                    .text_size(px(8.0))
+                    .text_size(font_px(8.0))
                     .text_color(rgb(ACCENT))
                     .child("◆"),
             )
@@ -1138,7 +1138,7 @@ impl SaberApp {
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(11.5))
+                    .text_size(font_px(11.5))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(0xe2e8f3))
                     .child(signal.name.clone()),
@@ -1149,7 +1149,7 @@ impl SaberApp {
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(9.0))
+                    .text_size(font_px(9.0))
                     .text_color(rgb(0xa6b0c4))
                     .child(meta),
             )
@@ -1168,7 +1168,7 @@ impl SaberApp {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(0xd4dceb))
                     .child("Signals"),
@@ -1242,7 +1242,7 @@ impl SaberApp {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(font_px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("GRAPH VARIABLES & SIGNALS"),
@@ -1262,7 +1262,7 @@ impl SaberApp {
                     div()
                         .px_1()
                         .py_1()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(0x9aa5bb))
                         .child("Open a graph to view its variables."),
                 )
@@ -1316,7 +1316,7 @@ impl SaberApp {
                     .border_1()
                     .border_color(rgba(0xe06c7566))
                     .bg(rgba(0xe06c7514))
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(ERROR))
                     .child(format!(
                         "{variable_issue_count} variable issue{}",
@@ -1333,7 +1333,7 @@ impl SaberApp {
                     .border_1()
                     .border_color(rgba(0xe06c7566))
                     .bg(rgba(0xe06c7514))
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(ERROR))
                     .child(format!(
                         "{signal_issue_count} signal issue{}",
@@ -1343,7 +1343,7 @@ impl SaberApp {
         }
         panel = panel.child(
             div()
-                .text_size(px(9.0))
+                .text_size(font_px(9.0))
                 .text_color(rgb(0x9aa5bb))
                 .child(graph_path),
         );
@@ -1355,7 +1355,7 @@ impl SaberApp {
                 panel = panel.child(
                     div()
                         .pl(px(8.0))
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(0x8c96ab))
                         .child("None"),
                 );
@@ -1382,7 +1382,7 @@ impl SaberApp {
                 panel = panel.child(
                     div()
                         .pl(px(8.0))
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(0x8c96ab))
                         .child("None"),
                 );
@@ -1398,7 +1398,7 @@ impl SaberApp {
             panel = panel.child(
                 div()
                     .mt_2()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(0xb4bfd3))
                     .child("LANGUAGE SPECIFIC"),
@@ -1409,7 +1409,7 @@ impl SaberApp {
                 panel = panel.child(
                     div()
                         .pl(px(4.0))
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(0x8c96ab))
                         .child("No script nodes with a language in this graph."),
                 );
@@ -1445,7 +1445,7 @@ impl SaberApp {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(10.5))
+                                        .text_size(font_px(10.5))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(rgb(0xd0d8e7))
                                         .child(label),
@@ -1471,7 +1471,7 @@ impl SaberApp {
                                 vec![
                                     div()
                                         .pl(px(6.0))
-                                        .text_size(px(10.5))
+                                        .text_size(font_px(10.5))
                                         .text_color(rgb(0x8c96ab))
                                         .child("None")
                                         .into_any_element(),
@@ -1491,7 +1491,7 @@ impl SaberApp {
                 div()
                     .px_1()
                     .py_1()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .text_color(rgb(MUTED))
                     .child("No variables or signals match this filter"),
             );
@@ -1574,14 +1574,14 @@ impl SaberApp {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_size(px(11.5))
+                            .text_size(font_px(11.5))
                             .text_color(rgb(if is_abstract { 0x6b7487 } else { 0xc9d2e3 }))
                             .child(definition.display_label().to_string()),
                     )
                     .when(has_issues, |row| {
                         row.child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(font_px(10.0))
                                 .text_color(rgb(WARNING))
                                 .child("!"),
                         )
@@ -1592,7 +1592,7 @@ impl SaberApp {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_size(px(9.0))
+                            .text_size(font_px(9.0))
                             .text_color(rgb(MUTED))
                             .child(meta),
                     )
@@ -1632,7 +1632,7 @@ impl SaberApp {
             div()
                 .px_1()
                 .py_2()
-                .text_size(px(10.0))
+                .text_size(font_px(10.0))
                 .text_color(rgb(MUTED))
                 .child(if total_custom == 0 {
                     "No custom nodes in this project"
@@ -1695,7 +1695,7 @@ impl SaberApp {
                     .child(div().w(px(3.0)).h(px(12.0)).rounded(px(1.5)).bg(rgb(OK)))
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(font_px(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child("NODES"),
@@ -1703,7 +1703,7 @@ impl SaberApp {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(9.0))
+                            .text_size(font_px(9.0))
                             .text_color(rgb(0x6f788b))
                             .child(format!("{} custom", total_custom)),
                     ),
@@ -1741,7 +1741,7 @@ impl SaberApp {
                         .px_3()
                         .border_b_1()
                         .border_color(rgb(BORDER))
-                        .text_size(px(11.0))
+                        .text_size(font_px(11.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(MUTED))
                         .child("PROJECT"),
@@ -1749,7 +1749,7 @@ impl SaberApp {
                 .child(
                     div()
                         .p_3()
-                        .text_size(px(11.0))
+                        .text_size(font_px(11.0))
                         .text_color(rgb(MUTED))
                         .child("No project open. Use File → Open Project or New Project."),
                 )
@@ -1819,7 +1819,7 @@ impl SaberApp {
                             .child(
                                 div()
                                     .w(px(12.0))
-                                    .text_size(px(10.0))
+                                    .text_size(font_px(10.0))
                                     .text_color(rgb(MUTED))
                                     .child(if is_collapsed { "▶" } else { "▼" }),
                             )
@@ -1839,7 +1839,7 @@ impl SaberApp {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .text_size(px(12.0))
+                                    .text_size(font_px(12.0))
                                     .text_color(rgb(0xc9d2e3))
                                     .child(entry.name.clone()),
                             )
@@ -1935,7 +1935,7 @@ impl SaberApp {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .text_size(px(12.0))
+                                    .text_size(font_px(12.0))
                                     .text_color(if is_abstract_file {
                                         if active { rgb(0x8c96ab) } else { rgb(0x667084) }
                                     } else if active {
@@ -1949,7 +1949,7 @@ impl SaberApp {
                                 row.child(
                                     div()
                                         .ml_2()
-                                        .text_size(px(9.0))
+                                        .text_size(font_px(9.0))
                                         .text_color(rgb(MUTED))
                                         .child(kind),
                                 )
@@ -1969,7 +1969,7 @@ impl SaberApp {
                                         3.0,
                                     ))
                                     .on_hover(hover_listener(cx, menu_button_id))
-                                    .text_size(px(12.0))
+                                    .text_size(font_px(12.0))
                                     .text_color(rgb(if hovered { TEXT } else { MUTED }))
                                     .cursor_pointer()
                                     .child(if menu_open { "▾" } else { "⋯" })
@@ -2045,7 +2045,7 @@ impl SaberApp {
                 div()
                     .px_2()
                     .py_2()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .text_color(rgb(MUTED))
                     .child("No files match this filter")
                     .into_any_element(),
@@ -2091,7 +2091,7 @@ impl SaberApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(font_px(10.5))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT))
                                     .child("EXPLORER"),
@@ -2099,7 +2099,7 @@ impl SaberApp {
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(font_px(10.0))
                             .text_color(rgb(MUTED))
                             .child(format!("{} entries", project.model.entries.len())),
                     ),
@@ -2192,14 +2192,14 @@ impl SaberApp {
                 .child(material_icon(file_icon_name(&label), 13.0, rgb(icon_color)))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(font_px(12.0))
                         .text_color(if active { rgb(TEXT) } else { rgb(0xaeb8cb) })
                         .child(label),
                 );
             if !parent.is_empty() {
                 label_row = label_row.child(
                     div()
-                        .text_size(px(9.0))
+                        .text_size(font_px(9.0))
                         .text_color(rgb(MUTED))
                         .child(parent),
                 );
@@ -2207,7 +2207,7 @@ impl SaberApp {
             if dirty {
                 label_row = label_row.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(font_px(10.0))
                         .text_color(rgb(WARNING))
                         .child("●"),
                 );
@@ -2250,7 +2250,7 @@ impl SaberApp {
                             .relative()
                             .child(chamfer_surface(hovered.then(|| rgb(0x2c3445)), None, 3.0))
                             .on_hover(hover_listener(cx, close_button_id))
-                            .text_size(px(11.0))
+                            .text_size(font_px(11.0))
                             .text_color(rgb(if hovered { TEXT } else { MUTED }))
                             .child("×")
                             .on_click(cx.listener(move |app, _: &gpui::ClickEvent, _window, cx| {

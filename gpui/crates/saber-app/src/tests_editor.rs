@@ -747,14 +747,14 @@ impl SaberApp {
             .border_color(rgb(BORDER))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(state.path.clone()),
             )
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child(format!(
                         "{} node suite{}",
@@ -793,7 +793,7 @@ impl SaberApp {
             .when(!state.issues.is_empty(), |bar| {
                 bar.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(font_px(10.0))
                         .text_color(rgb(ERROR))
                         .child(format!(
                             "{} issue{}",
@@ -817,7 +817,7 @@ impl SaberApp {
                     .px_3()
                     .py_1()
                     .bg(rgba(0xe06c7522))
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(ERROR))
                     .child(error),
             );
@@ -838,7 +838,7 @@ impl SaberApp {
             for issue in &state.issues {
                 banner = banner.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(ERROR))
                         .child(issue.clone()),
                 );
@@ -852,7 +852,7 @@ impl SaberApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child("No node test suites. Use + Add suite to create one."),
             );
@@ -914,7 +914,7 @@ impl SaberApp {
                     .unwrap_or_default();
                 let mut inputs_section = div().flex().flex_col().gap_1().child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(font_px(9.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(MUTED))
                         .child("INPUTS"),
@@ -980,7 +980,7 @@ impl SaberApp {
                 // Expectation switch.
                 let mut expectation_row = div().flex().items_center().gap_1().child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(font_px(9.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(MUTED))
                         .child("EXPECTS"),
@@ -1018,7 +1018,7 @@ impl SaberApp {
                             .unwrap_or_default();
                         let mut outputs_section = div().flex().flex_col().gap_1().child(
                             div()
-                                .text_size(px(9.5))
+                                .text_size(font_px(9.5))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(MUTED))
                                 .child("OUTPUTS"),
@@ -1161,21 +1161,18 @@ impl SaberApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(font_px(13.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(TEXT))
                                     .child(suite_name.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(MUTED))
-                                    .child(format!(
-                                        "{} case{}",
-                                        cases.len(),
-                                        if cases.len() == 1 { "" } else { "s" }
-                                    )),
-                            )
+                            .child(div().text_size(font_px(10.0)).text_color(rgb(MUTED)).child(
+                                format!(
+                                    "{} case{}",
+                                    cases.len(),
+                                    if cases.len() == 1 { "" } else { "s" }
+                                ),
+                            ))
                             .child(div().flex_1())
                             .child(self.small_button(
                                 format!("tests-suite-delete-{suite_index}"),

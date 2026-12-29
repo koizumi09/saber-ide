@@ -820,7 +820,7 @@ impl SaberApp {
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(
             div()
-                .text_size(px(11.0))
+                .text_size(font_px(11.0))
                 .text_color(rgb(MUTED))
                 .child(format!(
                     "{}  ·  catalog key {}",
@@ -843,20 +843,14 @@ impl SaberApp {
             ))
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child("REFERENCES TO UPDATE"),
             );
-        changes = changes.child(
-            div()
-                .text_size(px(10.5))
-                .text_color(rgb(TEXT))
-                .child(format!(
-                    "• Catalog key in {} (required)",
-                    state.catalog_path
-                )),
-        );
+        changes = changes.child(div().text_size(font_px(10.5)).text_color(rgb(TEXT)).child(
+            format!("• Catalog key in {} (required)", state.catalog_path),
+        ));
         if let Some(fragment) = state.references.fragment_path.as_ref() {
             let target = if new_name.is_empty() {
                 "<new_name>.saber".to_string()
@@ -872,7 +866,7 @@ impl SaberApp {
                     .unwrap_or(new_name)
                 )
             };
-            changes = changes.child(div().text_size(px(10.5)).text_color(rgb(TEXT)).child(
+            changes = changes.child(div().text_size(font_px(10.5)).text_color(rgb(TEXT)).child(
                 format!("• Fragment file {} → {} (required)", fragment, target),
             ));
         }
@@ -912,7 +906,7 @@ impl SaberApp {
                 changes = changes.child(
                     div()
                         .pl_3()
-                        .text_size(px(10.0))
+                        .text_size(font_px(10.0))
                         .text_color(rgb(MUTED))
                         .child(format!(
                             "{}  ({} node{})",
@@ -941,7 +935,7 @@ impl SaberApp {
                 div()
                     .pl_3()
                     .font_family(code_font_family())
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(0xc4ccda))
                     .child(script_ref.line_text.trim().to_string()),
             );
@@ -981,7 +975,7 @@ impl SaberApp {
         {
             changes = changes.child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child("No other references were found."),
             );
@@ -989,7 +983,7 @@ impl SaberApp {
         for warning in &state.references.warnings {
             changes = changes.child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(WARNING))
                     .child(warning.clone()),
             );
@@ -998,7 +992,7 @@ impl SaberApp {
         if let Some(error) = validation {
             rows.push(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(font_px(10.5))
                     .text_color(rgb(ERROR))
                     .child(error)
                     .into_any_element(),
@@ -1028,7 +1022,7 @@ impl SaberApp {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(font_px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(format!("Rename Node '{}'", state.old_name)),
@@ -1061,11 +1055,16 @@ where
         }))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(font_px(12.0))
                 .text_color(rgb(if checked { ACCENT } else { MUTED }))
                 .child(if checked { "☑" } else { "☐" }),
         )
-        .child(div().text_size(px(10.5)).text_color(rgb(TEXT)).child(label))
+        .child(
+            div()
+                .text_size(font_px(10.5))
+                .text_color(rgb(TEXT))
+                .child(label),
+        )
         .into_any_element()
 }
 

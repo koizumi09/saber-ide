@@ -2,10 +2,19 @@ use super::*;
 use crate::input::apply_text_field_key;
 
 pub(crate) const TEXT_EDITOR_PADDING: f32 = 8.0;
-pub(crate) const TEXT_EDITOR_LINE_HEIGHT: f32 = 20.0;
-pub(crate) const TEXT_EDITOR_NUMBER_WIDTH: f32 = 48.0;
-pub(crate) const TEXT_EDITOR_CHAR_WIDTH: f32 = 7.5;
 pub(crate) const TEXT_EDITOR_DEFAULT_VISIBLE_LINES: usize = 34;
+
+pub(crate) fn text_editor_line_height() -> f32 {
+    font_metric(20.0)
+}
+
+pub(crate) fn text_editor_number_width() -> f32 {
+    font_metric(48.0)
+}
+
+pub(crate) fn text_editor_char_width() -> f32 {
+    font_metric(7.5)
+}
 
 fn clamp_scroll(text: &mut TextState, visible: usize) {
     let total = line_texts(&text.content).len().max(1);
@@ -38,7 +47,7 @@ impl SaberApp {
     pub(crate) fn text_visible_lines(&self) -> usize {
         let size = self.text_editor_size.get();
         if size.y > 0.0 {
-            (((size.y - TEXT_EDITOR_PADDING * 2.0) / TEXT_EDITOR_LINE_HEIGHT).floor() as usize)
+            (((size.y - TEXT_EDITOR_PADDING * 2.0) / text_editor_line_height()).floor() as usize)
                 .max(1)
         } else {
             TEXT_EDITOR_DEFAULT_VISIBLE_LINES
@@ -64,7 +73,7 @@ impl SaberApp {
         let total_lines = line_texts(&text.content).len().max(1);
         let visible = self.text_visible_lines();
         let start_line = text.scroll_line.min(total_lines.saturating_sub(1));
-        let row = (rel_y - TEXT_EDITOR_PADDING) / TEXT_EDITOR_LINE_HEIGHT;
+        let row = (rel_y - TEXT_EDITOR_PADDING) / text_editor_line_height();
         let line_index = if row < 0.0 {
             start_line
         } else {
@@ -73,8 +82,8 @@ impl SaberApp {
         };
         let (line_start, line_end) = line_range_at(&text.content, line_index);
         let line = &text.content[line_start..line_end];
-        let code_x = rel_x - TEXT_EDITOR_PADDING - TEXT_EDITOR_NUMBER_WIDTH;
-        let column = (code_x / TEXT_EDITOR_CHAR_WIDTH).max(0.0);
+        let code_x = rel_x - TEXT_EDITOR_PADDING - text_editor_number_width();
+        let column = (code_x / text_editor_char_width()).max(0.0);
         Some(line_start + column_offset(line, column))
     }
 
@@ -162,7 +171,7 @@ impl SaberApp {
     ) {
         let delta_lines = match event.delta {
             ScrollDelta::Pixels(delta) => {
-                -(delta.y.as_f32() / TEXT_EDITOR_LINE_HEIGHT).round() as i32
+                -(delta.y.as_f32() / text_editor_line_height()).round() as i32
             }
             ScrollDelta::Lines(delta) => -delta.y.round() as i32,
         };

@@ -421,14 +421,14 @@ impl SaberApp {
             .border_color(rgb(BORDER))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child(state.path.clone()),
             )
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .text_color(rgb(MUTED))
                     .child(format!(
                         "{} signal{}",
@@ -472,7 +472,7 @@ impl SaberApp {
             .when(!state.issues.is_empty(), |bar| {
                 bar.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(font_px(10.0))
                         .text_color(rgb(ERROR))
                         .child(format!(
                             "{} issue{}",
@@ -496,7 +496,7 @@ impl SaberApp {
                     .px_3()
                     .py_1()
                     .bg(rgba(0xe06c7522))
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(ERROR))
                     .child(error),
             );
@@ -517,7 +517,7 @@ impl SaberApp {
             for issue in &state.issues {
                 banner = banner.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .text_color(rgb(ERROR))
                         .child(issue.clone()),
                 );
@@ -531,7 +531,7 @@ impl SaberApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child("No signals defined. Use + Add signal to create one."),
             );
@@ -567,7 +567,7 @@ impl SaberApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(font_px(10.0))
                                         .text_color(rgb(MUTED))
                                         .child("Signal ID"),
                                 )
@@ -587,7 +587,7 @@ impl SaberApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(font_px(10.0))
                                         .text_color(rgb(MUTED))
                                         .child("Name"),
                                 )
@@ -618,13 +618,13 @@ impl SaberApp {
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(font_px(12.0))
                                         .text_color(rgb(if passthrough { ACCENT } else { MUTED }))
                                         .child(if passthrough { "☑" } else { "☐" }),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(font_px(10.5))
                                         .text_color(rgb(TEXT))
                                         .child("Passthrough"),
                                 ),
@@ -643,7 +643,7 @@ impl SaberApp {
                 )
                 .child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(font_px(9.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(MUTED))
                         .child("OUTPUTS"),
@@ -710,7 +710,7 @@ impl SaberApp {
                     ))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(font_px(12.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT))
                             .child(if name.is_empty() {

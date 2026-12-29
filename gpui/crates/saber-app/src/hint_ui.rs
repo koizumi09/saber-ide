@@ -20,7 +20,7 @@ fn hint_badge_box(
         .border_1()
         .border_color(rgb(border))
         .bg(rgb(fill))
-        .text_size(px(text_size))
+        .text_size(font_px(text_size))
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(text))
         .child(label.into())
@@ -175,7 +175,7 @@ impl SaberApp {
                     .flex_1()
                     .min_w(px(0.0))
                     .font_family(code_font_family())
-                    .text_size(px(11.5))
+                    .text_size(font_px(11.5))
                     .text_color(rgb(color))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -220,7 +220,7 @@ impl SaberApp {
             ))
             .on_hover(hover_listener(cx, hover_id))
             .cursor_pointer()
-            .text_size(px(10.0))
+            .text_size(font_px(10.0))
             .text_color(rgb(foreground))
             .child(
                 div()
@@ -314,14 +314,14 @@ impl SaberApp {
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(font_px(10.5))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(ACCENT))
                         .child(format!("{} HINTS", session.surface.label().to_uppercase())),
                 )
                 .child(
                     div()
-                        .text_size(px(9.5))
+                        .text_size(font_px(9.5))
                         .text_color(rgb(MUTED))
                         .child(mode_line),
                 ),
@@ -335,7 +335,7 @@ impl SaberApp {
                 div()
                     .px_2()
                     .py_1()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child(if session.has_filter() {
                         "No hints match this filter"
@@ -382,7 +382,7 @@ impl SaberApp {
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .text_size(px(10.5))
+                                .text_size(font_px(10.5))
                                 .text_color(rgb(TEXT))
                                 .child(entry.label.clone()),
                         )
@@ -393,7 +393,7 @@ impl SaberApp {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .text_size(px(9.0))
+                                    .text_size(font_px(9.0))
                                     .text_color(rgb(MUTED))
                                     .child(detail),
                             )
@@ -401,7 +401,7 @@ impl SaberApp {
                         .when(is_group, |row| {
                             row.child(
                                 div()
-                                    .text_size(px(8.5))
+                                    .text_size(font_px(8.5))
                                     .text_color(rgb(ACCENT))
                                     .child("Tab"),
                             )
@@ -448,7 +448,7 @@ impl SaberApp {
                         .child(
                             div()
                                 .w(px(12.0))
-                                .text_size(px(9.5))
+                                .text_size(font_px(9.5))
                                 .text_color(rgb(if active { ACCENT } else { MUTED }))
                                 .child(if active { "▶" } else { "·" }),
                         )
@@ -459,14 +459,14 @@ impl SaberApp {
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .text_size(px(11.0))
+                                .text_size(font_px(11.0))
                                 .text_color(rgb(if active { TEXT } else { 0xc4ccda }))
                                 .child(item.label.clone()),
                         )
                         .when_some(item.detail.clone(), |row, detail| {
                             row.child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(font_px(9.0))
                                     .text_color(rgb(MUTED))
                                     .child(detail),
                             )
@@ -493,7 +493,7 @@ impl SaberApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(font_px(10.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(ACCENT))
                                     .child(format!(
@@ -502,7 +502,7 @@ impl SaberApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(font_px(9.0))
                                     .text_color(rgb(MUTED))
                                     .child(format!("{}/{}", cursor + 1, items.len().max(1))),
                             ),
@@ -558,7 +558,7 @@ impl SaberApp {
             return div()
                 .px_1()
                 .py_2()
-                .text_size(px(11.0))
+                .text_size(font_px(11.0))
                 .text_color(rgb(MUTED))
                 .child("No dialog actions match this filter")
                 .into_any_element();
@@ -596,14 +596,14 @@ impl SaberApp {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(font_px(11.5))
                                     .text_color(rgb(TEXT))
                                     .child(entry.label.clone()),
                             )
                             .when_some(entry.detail.clone(), |column, detail| {
                                 column.child(
                                     div()
-                                        .text_size(px(9.5))
+                                        .text_size(font_px(9.5))
                                         .text_color(rgb(MUTED))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
@@ -621,7 +621,7 @@ impl SaberApp {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(font_px(10.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child(format!("FILTERED ACTIONS ({})", rows.len())),
@@ -709,7 +709,7 @@ impl SaberApp {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.0))
+                            .text_size(font_px(12.0))
                             .text_color(rgb(if active { TEXT } else { 0xc4ccda }))
                             .child(surface.label()),
                     )
@@ -719,7 +719,7 @@ impl SaberApp {
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .text_size(px(9.5))
+                            .text_size(font_px(9.5))
                             .text_color(rgb(MUTED))
                             .child(surface.keywords()),
                     )
@@ -731,7 +731,7 @@ impl SaberApp {
                 div()
                     .px_2()
                     .py_2()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child("No sections match this filter")
                     .into_any_element(),
@@ -784,7 +784,7 @@ impl SaberApp {
                     .child(
                         div()
                             .px_1()
-                            .text_size(px(10.0))
+                            .text_size(font_px(10.0))
                             .text_color(rgb(MUTED))
                             .child("↑↓ navigate · Enter open hints · Esc cancel · click row"),
                     ),

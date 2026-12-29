@@ -3843,15 +3843,83 @@ async fn settings_fonts_picker_applies_and_resets_ui_and_code_families(cx: &mut 
     });
 
     app.update(cx, |app, cx| {
+        app.set_font_scale(1.3, cx);
         app.reset_font_families(cx);
     });
     app.read_with(cx, |app, _| {
         assert_eq!(app.config.ui_font, "");
         assert_eq!(app.config.code_font, "");
+        assert_eq!(app.config.font_scale, 1.0);
         assert_eq!(ui_font_family().as_ref(), ".SystemUIFont");
         assert_eq!(code_font_family().as_ref(), "monospace");
+        assert_eq!(crate::fonts::font_scale(), 1.0);
         assert!(app.font_picker.is_none());
     });
+}
+
+#[gpui::test]
+async fn settings_font_scale_slider_drag_keyboard_and_metrics(cx: &mut TestAppContext) {
+    use gpui::point;
+
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    app.update(cx, |app, cx| {
+        app.open_settings_modal_test();
+        app.settings_section = SettingsSection::Fonts;
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let (track_x, track_width) = app.read_with(cx, |app, _| app.font_scale_track.get());
+    assert!(track_width > 0.0);
+
+    app.update(cx, |app, cx| {
+        app.begin_font_scale_drag(track_x + track_width * 0.5, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!((app.config.font_scale - 1.15).abs() < 1e-6);
+        assert!((crate::fonts::font_scale() - 1.15).abs() < 1e-6);
+        assert_eq!(font_px(10.0), px(11.5));
+        assert!((crate::text_editor::text_editor_line_height() - 23.0).abs() < 1e-6);
+    });
+    app.update(cx, |app, cx| app.finish_font_scale_drag(cx));
+
+    cx.simulate_keystrokes("right");
+    app.read_with(cx, |app, _| {
+        assert!((app.config.font_scale - 1.20).abs() < 1e-6);
+        assert!((crate::fonts::font_scale() - 1.20).abs() < 1e-6);
+        assert!(matches!(app.modal, Some(Modal::Settings)));
+    });
+
+    cx.simulate_keystrokes("home");
+    app.read_with(cx, |app, _| {
+        assert!((app.config.font_scale - MIN_FONT_SCALE).abs() < 1e-6);
+        assert!((crate::fonts::font_scale() - MIN_FONT_SCALE).abs() < 1e-6);
+    });
+    cx.simulate_keystrokes("end");
+    app.read_with(cx, |app, _| {
+        assert!((app.config.font_scale - MAX_FONT_SCALE).abs() < 1e-6);
+        assert!((crate::fonts::font_scale() - MAX_FONT_SCALE).abs() < 1e-6);
+    });
+
+    app.update(cx, |app, cx| {
+        app.set_font_scale(1.0, cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.config.font_scale, 1.0);
+        assert_eq!(crate::fonts::font_scale(), 1.0);
+    });
+
+    // Slider interaction via pointer coordinates is also accepted.
+    let target = point(px(track_x + track_width), px(0.0));
+    app.update(cx, |app, cx| {
+        app.begin_font_scale_drag(target.x.as_f32(), cx);
+        app.finish_font_scale_drag(cx);
+    });
+    app.read_with(cx, |app, _| {
+        assert!((app.config.font_scale - MAX_FONT_SCALE).abs() < 1e-6);
+    });
+    app.update(cx, |app, cx| app.reset_font_families(cx));
 }
 
 #[gpui::test]
@@ -4137,9 +4205,9 @@ async fn text_editor_selection_find_replace_mouse_and_clipboard(cx: &mut TestApp
         point(
             px(origin.x
                 + padding
-                + crate::text_editor::TEXT_EDITOR_NUMBER_WIDTH
-                + 2.0 * crate::text_editor::TEXT_EDITOR_CHAR_WIDTH),
-            px(origin.y + padding + crate::text_editor::TEXT_EDITOR_LINE_HEIGHT * 0.5),
+                + crate::text_editor::text_editor_number_width()
+                + 2.0 * crate::text_editor::text_editor_char_width()),
+            px(origin.y + padding + crate::text_editor::text_editor_line_height() * 0.5),
         )
     });
     let end = app.read_with(cx, |app, _| {
@@ -4148,9 +4216,9 @@ async fn text_editor_selection_find_replace_mouse_and_clipboard(cx: &mut TestApp
         point(
             px(origin.x
                 + padding
-                + crate::text_editor::TEXT_EDITOR_NUMBER_WIDTH
-                + 4.0 * crate::text_editor::TEXT_EDITOR_CHAR_WIDTH),
-            px(origin.y + padding + crate::text_editor::TEXT_EDITOR_LINE_HEIGHT * 1.5),
+                + crate::text_editor::text_editor_number_width()
+                + 4.0 * crate::text_editor::text_editor_char_width()),
+            px(origin.y + padding + crate::text_editor::text_editor_line_height() * 1.5),
         )
     });
     cx.simulate_mouse_move(start, None, Modifiers::default());
@@ -4170,9 +4238,9 @@ async fn text_editor_selection_find_replace_mouse_and_clipboard(cx: &mut TestApp
         point(
             px(origin.x
                 + padding
-                + crate::text_editor::TEXT_EDITOR_NUMBER_WIDTH
-                + 1.0 * crate::text_editor::TEXT_EDITOR_CHAR_WIDTH),
-            px(origin.y + padding + crate::text_editor::TEXT_EDITOR_LINE_HEIGHT * 0.5),
+                + crate::text_editor::text_editor_number_width()
+                + 1.0 * crate::text_editor::text_editor_char_width()),
+            px(origin.y + padding + crate::text_editor::text_editor_line_height() * 0.5),
         )
     });
     cx.update(|window, cx| {
@@ -4689,7 +4757,7 @@ async fn file_menu_closes_on_escape_and_outside_click(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.simulate_mouse_down(
-        point(px(24.0), px(100.0)),
+        point(px(500.0), px(300.0)),
         MouseButton::Left,
         Modifiers::default(),
     );

@@ -148,7 +148,7 @@ impl SaberApp {
             .child(material_icon("account_tree", 13.0, rgb(ACCENT)))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .child("Saber IDE"),
@@ -160,7 +160,7 @@ impl SaberApp {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(11.0))
+                    .text_size(font_px(11.0))
                     .text_color(rgb(MUTED))
                     .child(format!("— {project_label}")),
             );

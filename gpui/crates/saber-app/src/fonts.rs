@@ -3,9 +3,9 @@
 //! The terminal keeps its dedicated fixed-width styling; these families drive
 //! interface text and code/editor surfaces.
 
-use gpui::SharedString;
-use saber_host::config::normalize_font_family;
-use std::cell::RefCell;
+use gpui::{Pixels, SharedString, px};
+use saber_host::config::{normalize_font_family, normalize_font_scale};
+use std::cell::{Cell, RefCell};
 
 pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 pub const DEFAULT_CODE_FONT: &str = "monospace";
@@ -13,6 +13,26 @@ pub const DEFAULT_CODE_FONT: &str = "monospace";
 thread_local! {
     static ACTIVE_UI_FONT: RefCell<SharedString> = RefCell::new(SharedString::from(SYSTEM_UI_FONT));
     static ACTIVE_CODE_FONT: RefCell<SharedString> = RefCell::new(SharedString::from(DEFAULT_CODE_FONT));
+    static ACTIVE_FONT_SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+pub fn set_active_font_scale(scale: f32) {
+    ACTIVE_FONT_SCALE.with(|active| active.set(normalize_font_scale(scale)));
+}
+
+pub fn font_scale() -> f32 {
+    ACTIVE_FONT_SCALE.with(|active| active.get())
+}
+
+/// Scale a base text size in pixels by the active accessibility font scale.
+pub fn font_px(base: f32) -> Pixels {
+    px(base * font_scale())
+}
+
+/// Scale a base pixel metric (editor cell/line metrics, terminal cells) by
+/// the active accessibility font scale.
+pub fn font_metric(base: f32) -> f32 {
+    base * font_scale()
 }
 
 pub fn set_active(ui_font: &str, code_font: &str) {
@@ -137,6 +157,27 @@ mod tests {
         set_active("", "");
         assert_eq!(ui_font_family().as_ref(), SYSTEM_UI_FONT);
         assert_eq!(code_font_family().as_ref(), DEFAULT_CODE_FONT);
+    }
+
+    #[test]
+    fn active_font_scale_clamps_steps_and_scales_pixels_and_metrics() {
+        set_active_font_scale(1.0);
+        assert!((font_scale() - 1.0).abs() < 1e-6);
+        assert_eq!(font_px(10.0), px(10.0));
+        assert!((font_metric(20.0) - 20.0).abs() < 1e-6);
+
+        set_active_font_scale(1.5);
+        assert!((font_scale() - 1.5).abs() < 1e-6);
+        assert_eq!(font_px(10.0), px(15.0));
+        assert!((font_metric(20.0) - 30.0).abs() < 1e-6);
+
+        set_active_font_scale(0.0);
+        assert_eq!(font_scale(), 0.8);
+        set_active_font_scale(9.0);
+        assert_eq!(font_scale(), 1.5);
+        set_active_font_scale(1.28);
+        assert_eq!(font_scale(), 1.3);
+        set_active_font_scale(1.0);
     }
 
     #[test]
