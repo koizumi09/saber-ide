@@ -83,7 +83,7 @@ fn parse_canonical_type_inner(text: &str) -> Result<CanonicalValueType, String> 
         "Value" => return Ok(CanonicalValueType::Value),
         "queue" | "callable" | "job" => {
             return Err(format!(
-                "type '{text}' is a resource type; use 'queue' only for queue variables"
+                "type '{text}' is not a value type; old bare 'queue' and removed callable/job resources are no longer accepted (declare queue variables as queue<T>)"
             ));
         }
         _ => {}
@@ -117,6 +117,128 @@ fn parse_canonical_type_inner(text: &str) -> Result<CanonicalValueType, String> 
 
 pub fn parse_canonical_value_type(text: &str) -> Result<String, String> {
     parse_canonical_type_inner(text).map(|parsed| parsed.format())
+}
+
+fn is_identifier_text(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn parse_canonical_queue_element(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("queue element type cannot be empty".into());
+    }
+    if crate::schema::type_system().is_dynamic_pin_type(text) {
+        return Err("dynamic is not allowed as a queue element type".into());
+    }
+    match text {
+        "bool" | "int" | "float" | "string" | "bytes" | "Value" => return Ok(text.to_string()),
+        "queue" | "callable" | "job" => {
+            return Err(format!(
+                "resource type '{text}' cannot be a queue element type; queue<T> elements use canonical data types"
+            ));
+        }
+        _ => {}
+    }
+    if let Some(inner) = text.strip_prefix("list<").and_then(|t| t.strip_suffix('>')) {
+        let element = parse_canonical_queue_element(inner)?;
+        return Ok(format!("list<{element}>"));
+    }
+    if let Some(inner) = text.strip_prefix("map<").and_then(|t| t.strip_suffix('>')) {
+        let Some((key, value)) = split_top_level(inner, ',') else {
+            return Err(format!("map type '{text}' needs a value type"));
+        };
+        if key.trim() != "string" {
+            return Err("map keys must be string".into());
+        }
+        let value = parse_canonical_queue_element(value.trim())?;
+        return Ok(format!("map<string, {value}>"));
+    }
+    if text == "list" {
+        return Ok("list<Value>".into());
+    }
+    if text == "map" {
+        return Ok("map<string, Value>".into());
+    }
+    if text.starts_with("Result<") || text == "Error" || text.starts_with("Result[") {
+        return Err(format!(
+            "prelude type '{text}' is not supported as a queue element type"
+        ));
+    }
+    if text
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_uppercase())
+        && is_identifier_text(text)
+    {
+        return Ok(text.to_string());
+    }
+    Err(format!("unsupported canonical queue element type '{text}'"))
+}
+
+fn queue_inner_text(raw_type: &str) -> Result<&str, String> {
+    let trimmed = raw_type.trim();
+    if trimmed == "queue" {
+        return Err(
+            "old bare 'queue' type is no longer accepted; declare queue variables as queue<T> (e.g. queue<Value> or queue<JobRequest>)"
+                .into(),
+        );
+    }
+    if let Some(rest) = trimmed.strip_prefix("queue") {
+        let rest = rest.trim_start();
+        if let Some(inner) = rest.strip_prefix('<') {
+            let inner_trimmed = inner.trim_end();
+            if let Some(inner) = inner_trimmed.strip_suffix('>') {
+                if inner.contains('>') && !inner.contains('<') {
+                    return Err(format!("malformed queue type '{raw_type}'"));
+                }
+                return Ok(inner.trim());
+            }
+            return Err(format!(
+                "malformed queue type '{raw_type}'; expected queue<T>"
+            ));
+        }
+    }
+    Err(format!(
+        "malformed queue type '{raw_type}'; expected queue<T>"
+    ))
+}
+
+/// Parse a `.vars` queue `type` value (`queue<T>`) under an optional language.
+/// Returns `(canonical element type, canonical queue<T> type)`.
+pub fn parse_queue_variable_type(
+    raw_type: &str,
+    language: Option<&str>,
+) -> Result<(String, String), String> {
+    let inner = queue_inner_text(raw_type)?;
+    let canonical_element = match language {
+        Some("python") => {
+            if inner.trim() != "Value" {
+                return Err(format!(
+                    "Python queues must use queue<Value>, got '{raw_type}'"
+                ));
+            }
+            "Value".to_string()
+        }
+        Some("rust") => parse_rust_variable_type(inner)
+            .map_err(|error| format!("invalid Rust queue element type '{inner}': {error}"))?,
+        Some(other) => return Err(format!("unsupported queue language '{other}'")),
+        None => parse_canonical_queue_element(inner)?,
+    };
+    Ok((
+        canonical_element.clone(),
+        format!("queue<{canonical_element}>"),
+    ))
+}
+
+pub fn is_queue_type_name(type_name: &str) -> bool {
+    let trimmed = type_name.trim();
+    trimmed == "queue" || trimmed.starts_with("queue<") || trimmed.starts_with("queue ")
 }
 
 pub fn infer_python_value_type(value: &Value) -> String {
@@ -502,7 +624,28 @@ pub fn parse_graph_vars_detailed(raw: Option<&str>) -> GraphVarsParseResult {
         };
         let initializer = initializer.cloned().unwrap_or_default();
         let raw_type = obj.get("type");
-        if language.is_none() && raw_type.and_then(Value::as_str) == Some("queue") {
+        let raw_type_text = raw_type.and_then(Value::as_str).map(str::trim);
+        if let Some(type_text) = raw_type_text
+            && matches!(type_text, "callable" | "job")
+        {
+            push_issue(
+                &mut issues,
+                "vars-type",
+                format!(
+                    "variable '{name}' uses removed resource type '{type_text}'; callable/job resources were retired (use queue<T> for data queues)"
+                ),
+            );
+            continue;
+        }
+        if raw_type.is_some() && raw_type_text.is_none() && !matches!(language, Some("python")) {
+            push_issue(
+                &mut issues,
+                "vars-type",
+                format!("variable '{name}' type must be a string"),
+            );
+            continue;
+        }
+        if raw_type_text.is_some_and(is_queue_type_name) {
             let mut capacity = DEFAULT_QUEUE_CAPACITY;
             if let Some(raw_capacity) = initializer.get("capacity") {
                 if let Some(value) = raw_capacity
@@ -519,33 +662,60 @@ pub fn parse_graph_vars_detailed(raw: Option<&str>) -> GraphVarsParseResult {
                     );
                 }
             }
-            let mut on_full = DEFAULT_QUEUE_ON_FULL.to_string();
             if let Some(raw_on_full) = initializer.get("onFull") {
                 match raw_on_full.as_str() {
-                    Some("error") | Some("wait") => {
-                        on_full = raw_on_full.as_str().unwrap().to_string();
-                    }
+                    Some("error") => {}
+                    Some("wait") => push_issue(
+                        &mut issues,
+                        "vars-on-full",
+                        format!(
+                            "variable '{name}' onFull 'wait' was removed; queue full behavior is error-only in v1 (use \"error\")"
+                        ),
+                    ),
                     _ => push_issue(
                         &mut issues,
                         "vars-on-full",
-                        format!("variable '{name}' onFull must be one of: error, wait"),
+                        format!("variable '{name}' onFull must be 'error'"),
                     ),
                 }
             }
+            let raw_type = raw_type_text.expect("checked");
+            let (canonical_element, data_type) = match parse_queue_variable_type(raw_type, language)
+            {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    push_issue(
+                        &mut issues,
+                        "vars-type",
+                        format!("variable '{name}' has invalid queue type '{raw_type}': {error}"),
+                    );
+                    continue;
+                }
+            };
             seen_ids.insert(id.to_string());
             seen_names.insert(name.to_string());
+            let declared_type = if language == Some("rust") {
+                queue_inner_text(raw_type).ok().map(str::to_string)
+            } else {
+                None
+            };
             result.push(GraphVariableDef {
                 id: Some(id.into()),
                 name: name.into(),
-                data_type: "queue".into(),
-                scope: Some("agnostic".into()),
-                language: None,
-                declared_type: None,
+                data_type,
+                scope: Some(if language.is_some() {
+                    "language".into()
+                } else {
+                    "agnostic".into()
+                }),
+                language: language.map(str::to_string),
+                declared_type,
                 kind: Some("queue".into()),
                 capacity: Some(capacity),
-                on_full: Some(on_full),
+                on_full: Some(DEFAULT_QUEUE_ON_FULL.to_string()),
                 initial_value: Some(Value::Null),
             });
+            let _ = canonical_element;
             continue;
         }
         let raw_value = initializer.get("value").cloned();
@@ -1181,17 +1351,31 @@ pub fn parse_graph_vars(raw: Option<&str>) -> Vec<GraphVariableDef> {
 
 fn serialize_variable(variable: &GraphVariableDef) -> Value {
     let id = variable.id.clone().unwrap_or_default();
-    if variable.kind.as_deref() == Some("queue") {
-        return json!({
-            "id": id,
-            "name": variable.name,
-            "type": "queue",
-            "initializer": {
+    if variable.is_queue() {
+        let queue_type = match variable.language.as_deref() {
+            Some("rust") => match variable.declared_type.as_deref() {
+                Some(inner) if inner.trim().starts_with("queue") => inner.trim().to_string(),
+                Some(inner) if !inner.trim().is_empty() => format!("queue<{}>", inner.trim()),
+                _ => variable.data_type.clone(),
+            },
+            _ => variable.data_type.clone(),
+        };
+        let mut object = Map::new();
+        object.insert("id".into(), json!(id));
+        object.insert("name".into(), json!(variable.name));
+        object.insert("type".into(), json!(queue_type));
+        if let Some(language) = variable.language.as_deref() {
+            object.insert("language".into(), json!(language));
+        }
+        object.insert(
+            "initializer".into(),
+            json!({
                 "kind": "queue",
                 "capacity": variable.capacity.unwrap_or(DEFAULT_QUEUE_CAPACITY),
                 "onFull": variable.on_full.clone().unwrap_or_else(|| DEFAULT_QUEUE_ON_FULL.into()),
-            },
-        });
+            }),
+        );
+        return Value::Object(object);
     }
     let value = variable.initial_value.clone().unwrap_or(Value::Null);
     match variable.language.as_deref() {
@@ -1302,14 +1486,101 @@ mod tests {
     #[test]
     fn queue_defaults_and_validation() {
         let parsed = parse_graph_vars_detailed(Some(
-            r#"{"version":1,"variables":[{"id":"q","name":"q","type":"queue"}]}"#,
+            r#"{"version":1,"variables":[{"id":"q","name":"q","type":"queue<Value>"}]}"#,
         ));
         assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
         assert_eq!(parsed.variables[0].kind.as_deref(), Some("queue"));
+        assert_eq!(parsed.variables[0].data_type, "queue<Value>");
+        assert_eq!(parsed.variables[0].language, None);
         assert_eq!(parsed.variables[0].capacity, Some(64));
         assert_eq!(parsed.variables[0].on_full.as_deref(), Some("error"));
         assert!(validate_graph_variable_name(&parsed.variables, "q", None).is_some());
         assert!(validate_graph_variable_capacity(0).is_some());
+
+        // Old bare queue and wait policy are rejected with replacement hints.
+        let bare = parse_graph_vars_detailed(Some(
+            r#"{"version":1,"variables":[{"id":"q","name":"q","type":"queue"}]}"#,
+        ));
+        assert!(!bare.issues.is_empty());
+        assert!(
+            bare.issues[0].message.contains("queue<T>"),
+            "{:?}",
+            bare.issues
+        );
+        let wait = parse_graph_vars_detailed(Some(
+            r#"{"version":1,"variables":[{"id":"q","name":"q","type":"queue<Value>","initializer":{"kind":"queue","capacity":8,"onFull":"wait"}}]}"#,
+        ));
+        assert!(
+            wait.issues
+                .iter()
+                .any(|issue| issue.message.contains("wait")),
+            "{:?}",
+            wait.issues
+        );
+        for removed in ["callable", "job"] {
+            let parsed = parse_graph_vars_detailed(Some(&format!(
+                r#"{{"version":1,"variables":[{{"id":"v","name":"v","type":"{removed}"}}]}}"#
+            )));
+            assert!(!parsed.issues.is_empty(), "{removed} should be rejected");
+        }
+    }
+
+    #[test]
+    fn parses_typed_queue_variants_preserving_language_and_element() {
+        let raw = r#"{
+          "version": 1,
+          "variables": [
+            {"id":"a","name":"neutral","type":"queue<JobRequest>"},
+            {"id":"b","name":"pyq","language":"python","type":"queue<Value>","initializer":{"kind":"queue","capacity":16,"onFull":"error"}},
+            {"id":"c","name":"rsq","language":"rust","type":"queue<i32>","initializer":{"kind":"queue","capacity":4}},
+            {"id":"d","name":"rsitems","language":"rust","type":"queue<Vec<String>>"}
+          ]
+        }"#;
+        let parsed = parse_graph_vars_detailed(Some(raw));
+        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        assert_eq!(parsed.variables.len(), 4);
+        let neutral = &parsed.variables[0];
+        assert_eq!(neutral.data_type, "queue<JobRequest>");
+        assert_eq!(neutral.queue_element_type(), Some("JobRequest"));
+        assert_eq!(neutral.language, None);
+        assert_eq!(neutral.capacity, Some(64));
+        let pyq = &parsed.variables[1];
+        assert_eq!(pyq.data_type, "queue<Value>");
+        assert_eq!(pyq.language.as_deref(), Some("python"));
+        assert_eq!(pyq.capacity, Some(16));
+        let rsq = &parsed.variables[2];
+        assert_eq!(rsq.data_type, "queue<int>");
+        assert_eq!(rsq.language.as_deref(), Some("rust"));
+        assert_eq!(rsq.declared_type.as_deref(), Some("i32"));
+        assert_eq!(rsq.capacity, Some(4));
+        let rsitems = &parsed.variables[3];
+        assert_eq!(rsitems.data_type, "queue<list<string>>");
+        assert_eq!(rsitems.declared_type.as_deref(), Some("Vec<String>"));
+
+        let serialized = serialize_graph_vars(&parsed.variables);
+        let reparsed = parse_graph_vars_detailed(Some(&serialized));
+        assert!(reparsed.issues.is_empty(), "{:?}", reparsed.issues);
+        assert_eq!(reparsed.variables, parsed.variables);
+        let serialized_json: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(serialized_json["variables"][0]["type"], "queue<JobRequest>");
+        assert_eq!(serialized_json["variables"][1]["type"], "queue<Value>");
+        assert_eq!(serialized_json["variables"][1]["language"], "python");
+        assert_eq!(serialized_json["variables"][2]["type"], "queue<i32>");
+        assert_eq!(
+            serialized_json["variables"][3]["type"],
+            "queue<Vec<String>>"
+        );
+
+        // Python requires queue<Value>; malformed/unsupported queue types fail.
+        for bad in [
+            r#"{"version":1,"variables":[{"id":"q","name":"q","language":"python","type":"queue<int>"}]}"#,
+            r#"{"version":1,"variables":[{"id":"q","name":"q","language":"rust","type":"queue<Nope>"}]}"#,
+            r#"{"version":1,"variables":[{"id":"q","name":"q","type":"queue<callable>"}]}"#,
+            r#"{"version":1,"variables":[{"id":"q","name":"q","type":"queue<>"}]}"#,
+        ] {
+            let parsed = parse_graph_vars_detailed(Some(bad));
+            assert!(!parsed.issues.is_empty(), "{bad} should fail");
+        }
     }
 
     #[test]

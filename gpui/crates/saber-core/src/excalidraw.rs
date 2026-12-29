@@ -1665,7 +1665,7 @@ fn map_dynamic_builtin_pins(
                 .map(|variable| variable.data_type.clone())
                 .unwrap_or_else(|| {
                     if spatial_node.title == "var" {
-                        "queue".into()
+                        "queue<Value>".into()
                     } else {
                         "Value".into()
                     }
@@ -1853,8 +1853,6 @@ struct NodeConfigData {
     event_name: Option<String>,
     signal_id: Option<String>,
     event_mode: Option<EventMode>,
-    expose_reference: bool,
-    callable_frozen: bool,
     variable_name: Option<String>,
 }
 
@@ -1863,8 +1861,6 @@ fn parse_node_config(config: Option<&str>) -> NodeConfigData {
         event_name: None,
         signal_id: None,
         event_mode: None,
-        expose_reference: false,
-        callable_frozen: true,
         variable_name: None,
     };
     let Some(config) = config else {
@@ -1887,11 +1883,6 @@ fn parse_node_config(config: Option<&str>) -> NodeConfigData {
             Some("sequence") => Some(EventMode::Sequence),
             _ => None,
         },
-        expose_reference: obj
-            .get("expose_reference")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        callable_frozen: obj.get("frozen").and_then(Value::as_bool).unwrap_or(true),
         variable_name: obj
             .get("variable")
             .and_then(Value::as_str)
@@ -2199,11 +2190,7 @@ pub fn import_excalidraw_graph(
                 parsed_config.variable_name.as_deref(),
             )
         } else if let Some(definition) = definition {
-            let mut extra_outputs = Vec::new();
-            if parsed_config.expose_reference {
-                extra_outputs.push(Spec::new("callable_ref", "callable"));
-            }
-            map_pins_to_definition(spatial_node, definition, &mut diagnostics, &extra_outputs)
+            map_pins_to_definition(spatial_node, definition, &mut diagnostics, &[])
         } else {
             fallback_pins(spatial_node)
         };
@@ -2236,12 +2223,6 @@ pub fn import_excalidraw_graph(
             } else {
                 None
             },
-            expose_reference: definition
-                .filter(|definition| definition.kind != NodeKind::Builtin)
-                .map(|_| parsed_config.expose_reference),
-            callable_frozen: definition
-                .filter(|definition| definition.kind != NodeKind::Builtin)
-                .map(|_| parsed_config.callable_frozen),
             variable_name: if is_variable {
                 parsed_config.variable_name
             } else {
@@ -2530,17 +2511,6 @@ pub fn serialize_canvas_graph(graph: &CanvasGraph) -> Value {
                     "event".into(),
                     json!(node.event_name.clone().unwrap_or_default()),
                 );
-            }
-        } else if node
-            .definition
-            .as_ref()
-            .is_some_and(|definition| definition.kind != NodeKind::Builtin)
-        {
-            if node.expose_reference == Some(true) {
-                config_obj.insert("expose_reference".into(), json!(true));
-                if node.callable_frozen == Some(false) {
-                    config_obj.insert("frozen".into(), json!(false));
-                }
             }
         } else if node.title == "var" || node.title == "var_set" {
             config_obj.insert(

@@ -98,10 +98,6 @@ pub struct CanvasNode {
     #[serde(default)]
     pub event_mode: Option<EventMode>,
     #[serde(default)]
-    pub expose_reference: Option<bool>,
-    #[serde(default)]
-    pub callable_frozen: Option<bool>,
-    #[serde(default)]
     pub variable_name: Option<String>,
 }
 
@@ -474,8 +470,6 @@ pub fn create_node_from_definition(
         event_name: is_event.then(String::new),
         signal_id: None,
         event_mode: (definition.name == "emit").then_some(EventMode::Sequence),
-        expose_reference: None,
-        callable_frozen: None,
         variable_name: None,
     }
 }
@@ -720,8 +714,6 @@ mod tests {
             event_name: None,
             signal_id: None,
             event_mode: None,
-            expose_reference: None,
-            callable_frozen: None,
             variable_name: None,
         };
         assert_eq!(

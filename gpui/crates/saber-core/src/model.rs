@@ -17,6 +17,31 @@ pub struct ExecSpec {
     pub exec_out: usize,
 }
 
+/// Ownership of one data output pin by a node exec output: either an
+/// `execOut` name or an explicit zero-based exec output index.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EmitsOn {
+    Name(String),
+    Index(usize),
+}
+
+impl EmitsOn {
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Name(name) => Some(name),
+            Self::Index(_) => None,
+        }
+    }
+
+    pub fn index(&self) -> Option<usize> {
+        match self {
+            Self::Name(_) => None,
+            Self::Index(index) => Some(*index),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PinSpec {
     pub name: String,
@@ -34,6 +59,9 @@ pub struct PinSpec {
         skip_serializing_if = "Option::is_none"
     )]
     pub value_class: Option<String>,
+    /// Exec output group that owns this data output pin.
+    #[serde(default, rename = "emitsOn", skip_serializing_if = "Option::is_none")]
+    pub emits_on: Option<EmitsOn>,
 }
 
 impl PinSpec {
@@ -45,6 +73,7 @@ impl PinSpec {
             default: None,
             mock: None,
             value_class: None,
+            emits_on: None,
         }
     }
 }
@@ -56,24 +85,6 @@ pub enum NodeKind {
     Graph,
     Primitive,
     Builtin,
-}
-
-/// Node invocation contract from Frozen Semantics 1.3. Stateless is the default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NodeInvocation {
-    #[default]
-    Stateless,
-    Persistent,
-}
-
-impl NodeInvocation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stateless => "stateless",
-            Self::Persistent => "persistent",
-        }
-    }
 }
 
 /// Kind of a user-declared nominal type in top-level catalog `types`.
@@ -171,6 +182,10 @@ pub struct NodeDefinition {
     pub files: Vec<String>,
     pub graph: Option<String>,
     pub exec: ExecSpec,
+    #[serde(default, rename = "execIn", skip_serializing_if = "Vec::is_empty")]
+    pub exec_in_names: Vec<String>,
+    #[serde(default, rename = "execOut", skip_serializing_if = "Vec::is_empty")]
+    pub exec_out_names: Vec<String>,
     #[serde(default)]
     pub inputs: Vec<PinSpec>,
     #[serde(default)]
@@ -182,8 +197,6 @@ pub struct NodeDefinition {
     pub type_params: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<String>,
-    #[serde(default)]
-    pub invocation: NodeInvocation,
     #[serde(
         default,
         rename = "typeConstraints",
@@ -234,13 +247,14 @@ impl NodeDefinition {
             files: Vec::new(),
             graph: None,
             exec: ExecSpec { exec_in, exec_out },
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
             error: None,
             intrinsic: None,
             type_params: Vec::new(),
             effects: Vec::new(),
-            invocation: NodeInvocation::Stateless,
             type_constraints: std::collections::BTreeMap::new(),
             types: Vec::new(),
             catalog_path: None,
@@ -382,6 +396,20 @@ pub struct GraphVariableDef {
     pub on_full: Option<String>,
     #[serde(default)]
     pub initial_value: Option<serde_json::Value>,
+}
+
+impl GraphVariableDef {
+    pub fn is_queue(&self) -> bool {
+        self.kind.as_deref() == Some("queue") || self.data_type.trim().starts_with("queue<")
+    }
+
+    /// Canonical element type stored by a queue variable (`queue<T>` -> `T`).
+    pub fn queue_element_type(&self) -> Option<&str> {
+        let text = self.data_type.trim();
+        text.strip_prefix("queue<")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .map(str::trim)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

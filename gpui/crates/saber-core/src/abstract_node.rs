@@ -3,10 +3,9 @@
 
 use crate::catalog::{
     is_absolute_path, normalize_error_pin_type, normalize_relative_path, resolve_relative,
-    validate_invocation_for_node,
 };
 use crate::graph_node::{GraphNodeInput, GraphNodeMode, generate_abstract_graph_stub};
-use crate::model::{ExecSpec, NodeDefinition, NodeInvocation, NodeKind};
+use crate::model::{NodeDefinition, NodeKind};
 use crate::scaffold::{
     CreateBaseNodeInput, PinInput, canonical_mock_type, generate_base_script_stub,
     is_language_keyword, is_node_identifier, parse_mock_text, resolve_abstract_mock,
@@ -39,6 +38,7 @@ pub fn contract_from_definition(definition: &NodeDefinition) -> AbstractContract
                 data_type: pin.data_type.clone(),
                 mock: None,
                 value_class: pin.value_class.clone(),
+                emits_on: None,
             })
             .collect(),
         outputs: definition
@@ -49,6 +49,7 @@ pub fn contract_from_definition(definition: &NodeDefinition) -> AbstractContract
                 data_type: pin.data_type.clone(),
                 mock: pin.mock.clone(),
                 value_class: pin.value_class.clone(),
+                emits_on: pin.emits_on.clone(),
             })
             .collect(),
         error_enabled: definition.error.is_some(),
@@ -83,21 +84,6 @@ pub fn validate_abstract_contract(
     let mut errors = Vec::new();
     if let Err(error) = crate::catalog::validate_abstract_for_kind(definition.kind, true) {
         errors.push(error);
-    }
-    if contract.exec_in > 1 {
-        errors.push("Exec input count must be 0 or 1.".into());
-    }
-    if contract.exec_out > 1 {
-        errors.push("Exec output count must be 0 or 1.".into());
-    }
-    let exec = ExecSpec {
-        exec_in: contract.exec_in as usize,
-        exec_out: contract.exec_out as usize,
-    };
-    if let Err(error) =
-        validate_invocation_for_node(definition.invocation, definition.kind, true, exec)
-    {
-        errors.push(format!("Invocation: {error}"));
     }
     if definition.kind == NodeKind::Graph {
         let control = contract.exec_in == 1 && contract.exec_out == 1;
@@ -242,6 +228,12 @@ fn pin_metadata(pin: &PinInput, include_mock: bool, existing_pin: Option<&Value>
         .and_then(|pin| pin.get("valueClass"))
     {
         object.insert("valueClass".into(), value_class.clone());
+    }
+    if let Some(emits_on) = existing_pin
+        .and_then(Value::as_object)
+        .and_then(|pin| pin.get("emitsOn"))
+    {
+        object.insert("emitsOn".into(), emits_on.clone());
     }
     Value::Object(object)
 }
@@ -414,6 +406,7 @@ pub fn contract_pin_input_from_text(
         data_type: data_type.trim().to_string(),
         mock: parse_mock_text(mock_text)?,
         value_class: None,
+        emits_on: None,
     })
 }
 
@@ -526,7 +519,8 @@ pub fn regenerate_abstract_stub_files(
         error_type: contract.error_type.clone(),
         is_abstract: true,
         comment: contract.comment.clone(),
-        invocation: NodeInvocation::Stateless,
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
     };
     let content = generate_base_script_stub(&input);
     Ok(vec![(script_path, content)])
@@ -719,9 +713,6 @@ pub fn abstract_target_metadata(
     contract: &AbstractContract,
 ) -> Result<Value, String> {
     let target = target_definition(definition, target_language, target_version, target_file)?;
-    if target.invocation == NodeInvocation::Persistent {
-        return Err("Persistent invocation is not allowed on abstract nodes.".into());
-    }
     let Some(existing) = existing_metadata.as_object() else {
         return Err("Existing catalog node entry must be an object.".into());
     };
@@ -766,9 +757,6 @@ pub fn abstract_target_files(
     contract: &AbstractContract,
 ) -> Result<Vec<(String, String)>, String> {
     let target = target_definition(definition, target_language, target_version, target_file)?;
-    if target.invocation == NodeInvocation::Persistent {
-        return Err("Persistent invocation is not allowed on abstract nodes.".into());
-    }
     regenerate_abstract_stub_files(&target, contract)
 }
 
@@ -814,19 +802,22 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: Some(json!(42)),
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "Error".into(),
             is_abstract: true,
             comment: "TODO implement".into(),
-            invocation: NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
         }
     }
 
@@ -870,12 +861,14 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: Some(json!(7)),
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
@@ -1012,12 +1005,14 @@ mod tests {
                 default: None,
                 mock: Some(json!(42)),
                 value_class: None,
+                emits_on: None,
             }],
             error: None,
             intrinsic: None,
             type_params: Vec::new(),
             effects: Vec::new(),
-            invocation: crate::model::NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             type_constraints: std::collections::BTreeMap::new(),
             types: Vec::new(),
             catalog_path: Some("scripts/.saber".into()),
@@ -1089,12 +1084,14 @@ mod tests {
                 default: None,
                 mock: Some(json!(7)),
                 value_class: None,
+                emits_on: None,
             }],
             error: None,
             intrinsic: None,
             type_params: Vec::new(),
             effects: Vec::new(),
-            invocation: crate::model::NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             type_constraints: std::collections::BTreeMap::new(),
             types: Vec::new(),
             catalog_path: Some("graphs/.saber".into()),
@@ -1213,7 +1210,7 @@ mod tests {
     }
 
     #[test]
-    fn abstract_error_type_normalization_and_persistent_rejection() {
+    fn abstract_error_type_normalization() {
         let model = project(&[("scripts", FileKind::Dir)]);
         let contract = script_contract("python");
         let prepared = prepare_base_node(&model, "scripts", &contract, None, None).unwrap();
@@ -1242,12 +1239,14 @@ mod tests {
                 default: None,
                 mock: Some(json!(42)),
                 value_class: None,
+                emits_on: None,
             }],
             error: Some(crate::model::PinSpec::new("error", "string")),
             intrinsic: None,
             type_params: Vec::new(),
             effects: Vec::new(),
-            invocation: crate::model::NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             type_constraints: std::collections::BTreeMap::new(),
             types: Vec::new(),
             catalog_path: Some("scripts/.saber".into()),
@@ -1270,14 +1269,6 @@ mod tests {
         contract.error_type = "string".into();
         let updated = apply_contract_to_metadata(metadata, &definition, &contract).unwrap();
         assert_eq!(updated["error"]["type"], "Error");
-
-        let mut persistent = definition.clone();
-        persistent.invocation = crate::model::NodeInvocation::Persistent;
-        let errors = validate_abstract_contract(&persistent, &contract).join("\n");
-        assert!(
-            errors.contains("Invocation") && errors.contains("abstract"),
-            "{errors}"
-        );
     }
 
     #[test]
@@ -1307,12 +1298,14 @@ mod tests {
                     data_type: "int".into(),
                     mock: None,
                     value_class: None,
+                    emits_on: None,
                 },
                 PinInput {
                     name: "y".into(),
                     data_type: "int".into(),
                     mock: None,
                     value_class: None,
+                    emits_on: None,
                 },
             ],
             outputs: vec![PinInput {
@@ -1320,6 +1313,7 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),

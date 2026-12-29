@@ -5,16 +5,11 @@
 //! mirrors the schema-v1 structural rules; full type and runtime validation
 //! stays with the Saber compiler.
 
-use crate::model::{
-    ExecSpec, IssueSeverity, NodeDefinition, NodeInvocation, NodeIssue, NodeKind, NominalTypeDecl,
-};
+use crate::model::{ExecSpec, IssueSeverity, NodeDefinition, NodeIssue, NodeKind, NominalTypeDecl};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-use super::metadata::{
-    parse_effects_value, parse_invocation_value, parse_type_constraints_value,
-    parse_type_params_value,
-};
+use super::metadata::{parse_effects_value, parse_type_constraints_value, parse_type_params_value};
 use super::nominal::{CatalogTypeRegistry, parse_script_pin_types, validate_dynamic_pin_policy};
 use super::pins::{parse_error_spec, parse_exec, parse_pins};
 use super::primitive::{PrimitiveContractCheck, validate_primitive_contract};
@@ -37,6 +32,8 @@ const SCRIPT_ALLOWED: &[&str] = &[
     "function",
     "displayName",
     "exec",
+    "execIn",
+    "execOut",
     "inputs",
     "outputs",
     "error",
@@ -46,7 +43,6 @@ const SCRIPT_ALLOWED: &[&str] = &[
     "comment",
     "typeParams",
     "effects",
-    "invocation",
     "typeConstraints",
 ];
 const GRAPH_REQUIRED: &[&str] = &["kind", "graph", "exec", "inputs", "outputs"];
@@ -55,6 +51,8 @@ const GRAPH_ALLOWED: &[&str] = &[
     "graph",
     "displayName",
     "exec",
+    "execIn",
+    "execOut",
     "inputs",
     "outputs",
     "error",
@@ -62,7 +60,6 @@ const GRAPH_ALLOWED: &[&str] = &[
     "comment",
     "typeParams",
     "effects",
-    "invocation",
     "typeConstraints",
 ];
 const PRIMITIVE_REQUIRED: &[&str] = &["kind", "intrinsic", "exec", "inputs", "outputs"];
@@ -77,7 +74,6 @@ const PRIMITIVE_ALLOWED: &[&str] = &[
     "comment",
     "typeParams",
     "effects",
-    "invocation",
     "typeConstraints",
 ];
 const PRIMITIVE_FORBIDDEN: &[&str] =
@@ -94,13 +90,8 @@ const RESERVED_NAMES: &[&str] = &[
     "listen",
     "var",
     "var_set",
-    "queue_add",
-    "queue_pop",
-    "queue_close",
-    "queue_wait",
-    "activation",
-    "callable_runner",
-    "await",
+    "add_to_queue",
+    "close_queue",
     "break_tuple",
 ];
 fn resolve_project_file(
@@ -217,6 +208,70 @@ fn parse_node_files(
     files
 }
 
+fn parse_exec_names(
+    raw: Option<&Value>,
+    field: &str,
+    expected_len: usize,
+    issues: &mut Vec<NodeIssue>,
+) -> Vec<String> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    let Some(items) = raw.as_array() else {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "invalid-exec-names",
+            format!("{field} must be an array of exec pin names"),
+        );
+        return Vec::new();
+    };
+    if items.len() != expected_len {
+        add_issue(
+            issues,
+            IssueSeverity::Error,
+            "invalid-exec-names",
+            format!(
+                "{field} has {} name(s) but exec declares {expected_len} pin(s)",
+                items.len()
+            ),
+        );
+    }
+    let mut names = Vec::with_capacity(items.len());
+    let mut seen = HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(text) = item.as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "invalid-exec-names",
+                format!("{field}[{index}] must be a non-empty string"),
+            );
+            continue;
+        };
+        if !is_identifier(text) {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "invalid-exec-names",
+                format!("{field}[{index}]: '{text}' must be a valid identifier"),
+            );
+            continue;
+        }
+        if !seen.insert(text.to_string()) {
+            add_issue(
+                issues,
+                IssueSeverity::Error,
+                "invalid-exec-names",
+                format!("{field} repeats exec pin name '{text}'"),
+            );
+            continue;
+        }
+        names.push(text.to_string());
+    }
+    names
+}
+
 pub(super) fn parse_node_definition(
     name: &str,
     raw_entry: &Value,
@@ -241,13 +296,14 @@ pub(super) fn parse_node_definition(
         files: Vec::new(),
         graph: None,
         exec: ExecSpec::default(),
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         inputs: Vec::new(),
         outputs: Vec::new(),
         error: None,
         intrinsic: None,
         type_params: Vec::new(),
         effects: Vec::new(),
-        invocation: NodeInvocation::Stateless,
         type_constraints: BTreeMap::new(),
         types: document_types.to_vec(),
         catalog_path: Some(catalog_path.into()),
@@ -393,6 +449,18 @@ pub(super) fn parse_node_definition(
     };
     definition.type_params = type_params.clone();
     definition.exec = parse_exec(entry.get("exec"), &mut definition.issues);
+    definition.exec_in_names = parse_exec_names(
+        entry.get("execIn"),
+        &format!("{node_context}.execIn"),
+        definition.exec.exec_in,
+        &mut definition.issues,
+    );
+    definition.exec_out_names = parse_exec_names(
+        entry.get("execOut"),
+        &format!("{node_context}.execOut"),
+        definition.exec.exec_out,
+        &mut definition.issues,
+    );
     definition.type_constraints = match parse_type_constraints_value(
         entry.get("typeConstraints"),
         &node_context,
@@ -433,30 +501,14 @@ pub(super) fn parse_node_definition(
             format!("{node_context}.effects: pure nodes (exec 0/0) must not declare effects"),
         );
     }
-    definition.invocation = match parse_invocation_value(
-        entry.get("invocation"),
-        &node_context,
-        definition.exec,
-        definition.kind,
-        definition.abstract_node,
-    ) {
-        Ok(invocation) => invocation,
-        Err(message) => {
-            add_issue(
-                &mut definition.issues,
-                IssueSeverity::Error,
-                "invalid-invocation",
-                message,
-            );
-            NodeInvocation::Stateless
-        }
-    };
     definition.inputs = parse_pins(
         entry.get("inputs"),
         "inputs",
         &mut definition.issues,
         true,
         false,
+        &definition.exec,
+        &definition.exec_out_names,
         registry,
         &type_params,
     );
@@ -466,6 +518,8 @@ pub(super) fn parse_node_definition(
         &mut definition.issues,
         false,
         definition.abstract_node,
+        &definition.exec,
+        &definition.exec_out_names,
         registry,
         &type_params,
     );
@@ -605,6 +659,7 @@ pub(super) fn parse_node_definition(
             &mut definition.issues,
         );
         parse_script_pin_types(
+            definition.language.as_deref(),
             &definition.inputs,
             &definition.outputs,
             &definition.type_params,

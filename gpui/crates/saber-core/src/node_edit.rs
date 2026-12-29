@@ -252,7 +252,7 @@ pub fn sync_variable_node(
         .map(|item| item.data_type.clone())
         .unwrap_or_else(|| {
             if node.title == "var" {
-                "queue".into()
+                "queue<Value>".into()
             } else {
                 "Value".into()
             }
@@ -590,77 +590,11 @@ pub fn add_return_output(node: &mut CanvasNode, mut make_id: impl FnMut(&str) ->
     true
 }
 
-fn is_callable_node(node: &CanvasNode) -> bool {
-    node.definition
-        .as_ref()
-        .is_some_and(|definition| definition.kind != NodeKind::Builtin)
-        && node.kind != CanvasNodeKind::Builtin
-}
-
-/// Mirrors `updateNodeConfigFields` callable reference behavior. Returns
-/// `(changed, removed_pin_ids)` so the caller can drop wires referencing any
-/// removed callable_ref output pin.
-pub fn sync_callable_reference(
-    node: &mut CanvasNode,
-    expose_reference: bool,
-    mut make_id: impl FnMut(&str) -> String,
-) -> (bool, Vec<String>) {
-    if !is_callable_node(node) {
-        return (false, Vec::new());
-    }
-    let before = node.clone();
-    let callable_frozen = node.callable_frozen.unwrap_or(true);
-    let ref_pin_id = node
-        .pins
-        .iter()
-        .find(|pin| {
-            pin.kind == PinKind::Data
-                && pin.side == PinSide::Output
-                && pin.label.as_deref() == Some("callable_ref")
-        })
-        .map(|pin| pin.id.clone());
-    let mut removed = Vec::new();
-    if expose_reference {
-        if ref_pin_id.is_none() {
-            let ordinal = next_ordinal(
-                node.pins
-                    .iter()
-                    .filter(|pin| pin.kind == PinKind::Data && pin.side == PinSide::Output),
-            );
-            node.pins.push(CanvasPin {
-                id: make_id("pin"),
-                kind: PinKind::Data,
-                side: PinSide::Output,
-                label: Some("callable_ref".into()),
-                data_type: Some("callable".into()),
-                is_error: false,
-                ordinal,
-            });
-        }
-    } else if let Some(pin_id) = ref_pin_id {
-        node.pins.retain(|pin| pin.id != pin_id);
-        removed.push(pin_id);
-    }
-    node.expose_reference = Some(expose_reference);
-    node.callable_frozen = Some(callable_frozen);
-    sync_node_layout(node);
-    (*node != before, removed)
-}
-
-pub fn set_callable_frozen(node: &mut CanvasNode, frozen: bool) -> bool {
-    if !is_callable_node(node) || node.callable_frozen == Some(frozen) {
-        return false;
-    }
-    node.callable_frozen = Some(frozen);
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::canvas::create_node_from_definition;
     use crate::catalog;
-    use crate::model::NodeDefinition;
 
     fn builtin(name: &str) -> CanvasNode {
         let def = catalog::builtin_nodes()
@@ -769,7 +703,10 @@ mod tests {
         assert!(sync_variable_node(&mut var, "missing", &[], |prefix| {
             format!("{prefix}-new")
         }));
-        assert_eq!(pin(&var, "missing").data_type.as_deref(), Some("queue"));
+        assert_eq!(
+            pin(&var, "missing").data_type.as_deref(),
+            Some("queue<Value>")
+        );
     }
 
     #[test]
@@ -849,44 +786,6 @@ mod tests {
         assert_eq!(outputs_after, vec!["item0", "item2"]);
         assert!(remove_break_tuple_output(&mut break_tuple, &outputs[0]));
         assert!(!remove_break_tuple_output(&mut break_tuple, &outputs[2]));
-    }
-
-    #[test]
-    fn callable_reference_adds_and_removes_ref_pin() {
-        let def = NodeDefinition::builtin("worker", 1, 1)
-            .with_inputs(&[("x", "int")])
-            .with_outputs(&[("y", "int")]);
-        let mut def = def;
-        def.kind = NodeKind::Script;
-        let mut counter = 0usize;
-        let mut node = create_node_from_definition(&def, 0.0, 0.0, |prefix| {
-            counter += 1;
-            format!("{prefix}-x{counter}")
-        });
-        let (changed, removed) = sync_callable_reference(&mut node, true, |_| "ref-pin".into());
-        assert!(changed && removed.is_empty());
-        assert!(
-            node.pins
-                .iter()
-                .any(|pin| pin.label.as_deref() == Some("callable_ref"))
-        );
-        assert_eq!(node.callable_frozen, Some(true));
-        let (changed, removed) = sync_callable_reference(&mut node, false, |_| "unused".into());
-        assert!(changed);
-        assert_eq!(removed, vec!["ref-pin"]);
-        assert!(
-            !node
-                .pins
-                .iter()
-                .any(|pin| pin.label.as_deref() == Some("callable_ref"))
-        );
-        assert!(set_callable_frozen(&mut node, false));
-        assert_eq!(node.callable_frozen, Some(false));
-        let mut builtin_node = builtin("branch");
-        assert_eq!(
-            sync_callable_reference(&mut builtin_node, true, |_| "x".into()),
-            (false, Vec::new())
-        );
     }
 
     #[test]

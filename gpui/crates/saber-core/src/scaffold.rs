@@ -3,12 +3,12 @@
 use crate::catalog::nominal::{CType, CatalogTypeRegistry, parse_ctype, parse_ctype_opaque};
 use crate::catalog::{
     escapes_root, normalize_error_pin_type, normalize_relative_path, parent_directory,
-    resolve_relative, validate_invocation_for_node,
+    resolve_relative,
 };
 use crate::graph_vars::{
     coerce_value_for_type, default_value_for_type, parse_canonical_value_type,
 };
-use crate::model::{ExecSpec, FileKind, NodeInvocation, NodeKind, NominalTypeDecl, ProjectModel};
+use crate::model::{EmitsOn, ExecSpec, FileKind, NominalTypeDecl, ProjectModel};
 use crate::tests_file::{ensure_tests_node_entry, tests_path_for_catalog};
 use serde_json::{Map, Value, json};
 
@@ -25,6 +25,8 @@ pub struct PinInput {
     pub mock: Option<Value>,
     /// Explicit value class metadata (`valueClass`). `None` omits the field.
     pub value_class: Option<String>,
+    /// Exec output ownership for data output pins (`emitsOn`).
+    pub emits_on: Option<EmitsOn>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +44,8 @@ pub struct CreateBaseNodeInput {
     pub error_type: String,
     pub is_abstract: bool,
     pub comment: String,
-    pub invocation: NodeInvocation,
+    pub exec_in_names: Vec<String>,
+    pub exec_out_names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -292,7 +295,7 @@ fn rust_type_of_ctype(ty: &CType) -> Option<String> {
         CType::Dynamic => return None,
         CType::List(item) => format!("Vec<{}>", rust_type_of_ctype(item)?),
         CType::Map(item) => format!("HashMap<String, {}>", rust_type_of_ctype(item)?),
-        CType::Resource(_) => return None,
+        CType::Queue(_) => return None,
         CType::Nominal { .. } => "SaberValue".to_string(),
     };
     Some(rust)
@@ -323,24 +326,48 @@ fn validate_parsed_pin_type(
     parsed: Result<ParsedPinType, String>,
 ) -> Option<String> {
     if language != "rust" {
-        if let Err(error) = &parsed
-            && error.to_ascii_lowercase().contains("dynamic")
-        {
-            return Some(error.clone());
+        match parsed {
+            Ok(parsed) if parsed.ctype.contains_resource() => match &parsed.ctype {
+                CType::Queue(element) => {
+                    if element.format() == "Value" {
+                        None
+                    } else {
+                        Some(format!(
+                            "Python queue capability pins must use queue<Value>, got '{}'",
+                            type_name.trim()
+                        ))
+                    }
+                }
+                _ => Some(format!(
+                    "resource type '{}' is not allowed on script nodes",
+                    type_name.trim()
+                )),
+            },
+            Ok(_) => None,
+            Err(error) if error.to_ascii_lowercase().contains("dynamic") => Some(error),
+            Err(_) => None,
         }
-        return None;
-    }
-    match parsed {
-        Ok(parsed) if parsed.ctype.contains_resource() => Some(format!(
-            "resource type '{}' is not allowed on script nodes",
-            type_name.trim()
-        )),
-        Ok(parsed) if matches!(parsed.ctype, CType::Dynamic) => Some(
-            "dynamic pins are only allowed on non-abstract Python script nodes; Rust scripts cannot use dynamic"
-                .into(),
-        ),
-        Ok(_) => None,
-        Err(error) => Some(error),
+    } else {
+        match parsed {
+            Ok(parsed) if matches!(parsed.ctype, CType::Queue(_)) => {
+                if let CType::Queue(element) = &parsed.ctype
+                    && matches!(**element, CType::Dynamic)
+                {
+                    return Some("Rust queue element type cannot be dynamic".into());
+                }
+                None
+            }
+            Ok(parsed) if parsed.ctype.contains_resource() => Some(format!(
+                "resource type '{}' is not allowed on script nodes",
+                type_name.trim()
+            )),
+            Ok(parsed) if matches!(parsed.ctype, CType::Dynamic) => Some(
+                "dynamic pins are only allowed on non-abstract Python script nodes; Rust scripts cannot use dynamic"
+                    .into(),
+            ),
+            Ok(_) => None,
+            Err(error) => Some(error),
+        }
     }
 }
 
@@ -445,7 +472,7 @@ fn python_annotation_of_ctype(ty: &CType) -> Option<&'static str> {
         CType::Map(_) => Some("dict"),
         CType::Nominal { name, .. } if name == "None" => Some("None"),
         CType::Nominal { .. } => Some("object"),
-        CType::Resource(_) => None,
+        CType::Queue(_) => None,
     }
 }
 
@@ -491,45 +518,126 @@ fn python_return_annotation(outputs: &[PinInput]) -> String {
     }
 }
 
+fn is_queue_pin_type(data_type: &str) -> bool {
+    let trimmed = data_type.trim();
+    trimmed == "queue" || trimmed.starts_with("queue<")
+}
+
+fn is_event_component(input: &CreateBaseNodeInput) -> bool {
+    input.exec_in > 1
+        || input.exec_out > 1
+        || !input.exec_in_names.is_empty()
+        || !input.exec_out_names.is_empty()
+        || input
+            .inputs
+            .iter()
+            .any(|pin| is_queue_pin_type(&pin.data_type))
+        || input.outputs.iter().any(|pin| pin.emits_on.is_some())
+}
+
+fn component_abi_lines(input: &CreateBaseNodeInput) -> Vec<String> {
+    let mut lines = vec![
+        "- Event component ABI: `ctx` carries exec-in wake signals and drains configured queue inputs; `emit` emits named exec outputs with their owned data outputs.".to_string(),
+    ];
+    for pin in &input.inputs {
+        if is_queue_pin_type(&pin.data_type) {
+            lines.push(format!(
+                "- Queue input `{}` ({}): drain items with `ctx.drain(\"{}\")` (Python) or `ctx.drain::<T>(\"{}\")` (Rust).",
+                pin.name.trim(),
+                pin.data_type.trim(),
+                pin.name.trim(),
+                pin.name.trim()
+            ));
+        }
+    }
+    let exec_outs: Vec<String> = if input.exec_out_names.is_empty() {
+        (0..input.exec_out).map(|index| index.to_string()).collect()
+    } else {
+        input.exec_out_names.clone()
+    };
+    for pin in &input.outputs {
+        let owner = match &pin.emits_on {
+            Some(EmitsOn::Name(name)) => name.clone(),
+            Some(EmitsOn::Index(index)) => exec_outs
+                .get(*index)
+                .cloned()
+                .unwrap_or_else(|| index.to_string()),
+            None => "0".to_string(),
+        };
+        lines.push(format!(
+            "- Output `{}` ({}) is owned by exec output `{}`; emit it with that event.",
+            pin.name.trim(),
+            pin.data_type.trim(),
+            owner
+        ));
+    }
+    if input.exec_out > 1 || !input.exec_out_names.is_empty() {
+        lines.push(format!(
+            "- Exec outputs: {}; emit named events with `emit.event(\"<name>\", ...)` and payloads for that exec output's owned data pins.",
+            if input.exec_out_names.is_empty() {
+                format!("{} output pin(s)", input.exec_out)
+            } else {
+                input.exec_out_names.join(", ")
+            }
+        ));
+    }
+    lines
+}
+
 fn generate_python_script_stub(input: &CreateBaseNodeInput) -> String {
     let name = input.name.trim();
-    let persistent = input.invocation == NodeInvocation::Persistent;
-    let mut params = Vec::new();
-    if persistent {
-        params.push("inbox".to_string());
-    }
-    params.extend(input.inputs.iter().map(|pin| {
-        let name = pin.name.trim();
-        match python_type_annotation(&pin.data_type) {
-            Some(annotation) => format!("{name}: {annotation}"),
-            None => name.to_string(),
+    if is_event_component(input) {
+        let mut doc = format!("    \"\"\"TODO: implement the {name} event component.\n");
+        for line in component_abi_lines(input) {
+            doc.push_str(&format!("    {line}\n"));
         }
-    }));
-    let params = params.join(", ");
-    let return_annotation = python_return_annotation(&input.outputs);
-    if persistent {
-        format!(
-            "def {name}({params}){return_annotation}:\n    \"\"\"TODO: implement the {name} node.\n\n    Persistent invocation: `inbox` is injected by the worker harness.\n    Use `inbox.recv()` (blocking), `inbox.try_recv()` (non-blocking), or\n    `inbox.set_wakeup(callback)`. Each message exposes `msg.op`, `msg.inputs`,\n    `msg.args`, `msg.reply(...)`, and `msg.fail(message)`.\n    \"\"\"\n    raise NotImplementedError(\"{name} is not implemented yet\")\n"
-        )
-    } else {
-        format!(
-            "def {name}({params}){return_annotation}:\n    \"\"\"TODO: implement the {name} node.\"\"\"\n    raise NotImplementedError(\"{name} is not implemented yet\")\n"
-        )
+        doc.push_str("    \"\"\"\n");
+        return format!(
+            "def {name}(ctx, emit) -> None:\n{doc}    raise NotImplementedError(\"{name} is not implemented yet\")\n"
+        );
     }
+    let params = input
+        .inputs
+        .iter()
+        .map(|pin| {
+            let name = pin.name.trim();
+            match python_type_annotation(&pin.data_type) {
+                Some(annotation) => format!("{name}: {annotation}"),
+                None => name.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let return_annotation = python_return_annotation(&input.outputs);
+    format!(
+        "def {name}({params}){return_annotation}:\n    \"\"\"TODO: implement the {name} node.\"\"\"\n    raise NotImplementedError(\"{name} is not implemented yet\")\n"
+    )
 }
 
 fn generate_rust_script_stub(input: &CreateBaseNodeInput) -> String {
     let name = input.name.trim();
-    let persistent = input.invocation == NodeInvocation::Persistent;
-    let mut params = Vec::new();
-    if persistent {
-        params.push("inbox: &mut Inbox".to_string());
+    if is_event_component(input) {
+        let mut lines = vec![format!("/// TODO: implement the {name} event component.")];
+        for line in component_abi_lines(input) {
+            lines.push(format!("/// {}", line.trim_start_matches("- ")));
+        }
+        lines.push(format!(
+            "pub fn {name}(ctx: &mut ComponentContext, emit: &mut EventEmitter) -> () {{"
+        ));
+        lines.push(format!("    panic!(\"{name} is not implemented yet\")"));
+        lines.push("}".to_string());
+        lines.push(String::new());
+        return lines.join("\n");
     }
-    params.extend(input.inputs.iter().map(|pin| {
-        let rust = rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into());
-        format!("{}: {rust}", pin.name.trim())
-    }));
-    let params = params.join(", ");
+    let params = input
+        .inputs
+        .iter()
+        .map(|pin| {
+            let rust = rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into());
+            format!("{}: {rust}", pin.name.trim())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let return_type = if input.outputs.len() == 1 {
         rust_type_for_pin_type(&input.outputs[0].data_type).unwrap_or_else(|| "()".into())
     } else if input.outputs.len() > 1 {
@@ -553,20 +661,6 @@ fn generate_rust_script_stub(input: &CreateBaseNodeInput) -> String {
         lines.push(String::new());
     }
     lines.push(format!("/// TODO: implement the {name} node."));
-    if persistent {
-        lines.push("///".into());
-        lines.push(
-            "/// Persistent invocation: `inbox` is injected by the worker harness.".to_string(),
-        );
-        lines.push(
-            "/// Use `inbox.recv()`, `inbox.try_recv()`, or `inbox.set_wakeup(...)`;".to_string(),
-        );
-        lines.push(
-            "/// each message exposes `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`,"
-                .to_string(),
-        );
-        lines.push("/// and `msg.fail(...)`.".to_string());
-    }
     lines.push(format!("pub fn {name}({params}) -> {return_type} {{"));
     lines.push(format!("    panic!(\"{name} is not implemented yet\")"));
     lines.push("}".to_string());
@@ -868,10 +962,106 @@ fn build_pin_metadata(pins: &[PinInput]) -> Value {
                 {
                     object.insert("valueClass".into(), json!(value_class));
                 }
+                if let Some(emits_on) = &pin.emits_on {
+                    object.insert("emitsOn".into(), json!(emits_on));
+                }
                 Value::Object(object)
             })
             .collect(),
     )
+}
+
+fn normalize_exec_names(names: &[String], count: usize) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .take(count)
+        .collect()
+}
+
+pub fn validate_exec_names(
+    names: &[String],
+    count: usize,
+    field: &str,
+) -> Result<Vec<String>, String> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    if names.len() != count {
+        return Err(format!(
+            "{field} has {} name(s) but exec declares {count} pin(s)",
+            names.len()
+        ));
+    }
+    let mut normalized = Vec::with_capacity(names.len());
+    let mut seen = std::collections::HashSet::new();
+    for (index, raw) in names.iter().enumerate() {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Err(format!("{field}[{index}] must be a non-empty string"));
+        }
+        if !is_node_identifier(name) {
+            return Err(format!(
+                "{field}[{index}]: '{name}' must be a valid identifier"
+            ));
+        }
+        if !seen.insert(name.to_string()) {
+            return Err(format!("{field} repeats exec pin name '{name}'"));
+        }
+        normalized.push(name.to_string());
+    }
+    Ok(normalized)
+}
+
+fn validate_pin_emits_on(
+    pin: &PinInput,
+    exec_out: u8,
+    exec_out_names: &[String],
+    is_output: bool,
+) -> Option<String> {
+    let emits_on = pin.emits_on.as_ref()?;
+    if !is_output {
+        return Some(format!(
+            "Input pin '{}': emitsOn is only allowed on output pins",
+            pin.name.trim()
+        ));
+    }
+    match emits_on {
+        EmitsOn::Name(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                Some(format!(
+                    "Output pin '{}': emitsOn name must not be empty",
+                    pin.name.trim()
+                ))
+            } else if exec_out_names.iter().any(|item| item == trimmed) {
+                None
+            } else if exec_out_names.is_empty() {
+                Some(format!(
+                    "Output pin '{}': emitsOn '{}' requires execOut names on the node",
+                    pin.name.trim(),
+                    trimmed
+                ))
+            } else {
+                Some(format!(
+                    "Output pin '{}': unknown emitsOn execOut name '{}'",
+                    pin.name.trim(),
+                    trimmed
+                ))
+            }
+        }
+        EmitsOn::Index(index) => {
+            if *index < exec_out as usize {
+                None
+            } else {
+                Some(format!(
+                    "Output pin '{}': emitsOn index {index} is out of range (exec declares {exec_out} output(s))",
+                    pin.name.trim()
+                ))
+            }
+        }
+    }
 }
 
 pub fn build_node_metadata(input: &CreateBaseNodeInput) -> Value {
@@ -894,6 +1084,18 @@ pub fn build_node_metadata(input: &CreateBaseNodeInput) -> Value {
         "exec".into(),
         json!({ "in": input.exec_in, "out": input.exec_out }),
     );
+    if !input.exec_in_names.is_empty() {
+        let names = normalize_exec_names(&input.exec_in_names, input.exec_in as usize);
+        if !names.is_empty() {
+            metadata.insert("execIn".into(), json!(names));
+        }
+    }
+    if !input.exec_out_names.is_empty() {
+        let names = normalize_exec_names(&input.exec_out_names, input.exec_out as usize);
+        if !names.is_empty() {
+            metadata.insert("execOut".into(), json!(names));
+        }
+    }
     metadata.insert("inputs".into(), build_pin_metadata(&input.inputs));
     metadata.insert("outputs".into(), build_pin_metadata(&input.outputs));
     if input.error_enabled {
@@ -909,9 +1111,6 @@ pub fn build_node_metadata(input: &CreateBaseNodeInput) -> Value {
     }
     if input.is_abstract {
         metadata.insert("abstract".into(), json!(true));
-    }
-    if input.invocation == NodeInvocation::Persistent {
-        metadata.insert("invocation".into(), json!("persistent"));
     }
     if !input.comment.trim().is_empty() {
         metadata.insert("comment".into(), json!(input.comment.trim()));
@@ -1054,21 +1253,25 @@ pub fn validate_base_node_input(
     if input.language_version.trim().is_empty() {
         errors.push("Language version is required.".into());
     }
-    if input.exec_in > 1 {
-        errors.push("Exec input count must be 0 or 1.".into());
-    }
-    if input.exec_out > 1 {
-        errors.push("Exec output count must be 0 or 1.".into());
-    }
     let exec = ExecSpec {
         exec_in: input.exec_in as usize,
         exec_out: input.exec_out as usize,
     };
-    if let Err(error) =
-        validate_invocation_for_node(input.invocation, NodeKind::Script, input.is_abstract, exec)
+    let _exec_in_names = match validate_exec_names(&input.exec_in_names, exec.exec_in, "execIn") {
+        Ok(names) => names,
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
+    let exec_out_names = match validate_exec_names(&input.exec_out_names, exec.exec_out, "execOut")
     {
-        errors.push(format!("Invocation: {error}"));
-    }
+        Ok(names) => names,
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
     let catalog_types = project_type_declarations(project);
 
     let mut input_names = std::collections::HashSet::new();
@@ -1077,10 +1280,6 @@ pub fn validate_base_node_input(
         let prefix = format!("Input {}", index + 1);
         if pin_name.is_empty() {
             errors.push(format!("{prefix} name is required."));
-        } else if input.invocation == NodeInvocation::Persistent && pin_name == "inbox" {
-            errors.push(format!(
-                "{prefix} name 'inbox' is reserved for the persistent invocation inbox parameter."
-            ));
         } else if !is_node_identifier(pin_name) {
             errors.push(format!(
                 "{prefix} name '{pin_name}' must be a valid {label} identifier."
@@ -1111,6 +1310,9 @@ pub fn validate_base_node_input(
             if pin.mock.is_some() {
                 errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
             }
+        }
+        if let Some(error) = validate_pin_emits_on(pin, input.exec_out, &exec_out_names, false) {
+            errors.push(error);
         }
     }
 
@@ -1144,6 +1346,14 @@ pub fn validate_base_node_input(
             if pin.mock.is_some() {
                 errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
             }
+        }
+        if is_queue_pin_type(pin_type) {
+            errors.push(format!(
+                "{prefix} type: queue capability pins are only allowed on script node inputs"
+            ));
+        }
+        if let Some(error) = validate_pin_emits_on(pin, input.exec_out, &exec_out_names, true) {
+            errors.push(error);
         }
     }
 
@@ -1201,7 +1411,8 @@ pub fn simple_contract_input(
         error_type: "Error".into(),
         is_abstract: false,
         comment: String::new(),
-        invocation: NodeInvocation::Stateless,
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
     }
 }
 
@@ -1264,6 +1475,7 @@ pub fn prepare_base_node(
                 data_type: pin.data_type.trim().to_string(),
                 mock: pin.mock.clone(),
                 value_class: pin.value_class.clone(),
+                emits_on: pin.emits_on.clone(),
             })
             .collect(),
         outputs: input
@@ -1274,6 +1486,7 @@ pub fn prepare_base_node(
                 data_type: pin.data_type.trim().to_string(),
                 mock: pin.mock.clone(),
                 value_class: pin.value_class.clone(),
+                emits_on: pin.emits_on.clone(),
             })
             .collect(),
         error_enabled: input.error_enabled,
@@ -1282,7 +1495,16 @@ pub fn prepare_base_node(
             .unwrap_or_else(|_| "Error".to_string()),
         is_abstract: input.is_abstract,
         comment: input.comment.trim().to_string(),
-        invocation: input.invocation,
+        exec_in_names: input
+            .exec_in_names
+            .iter()
+            .map(|name| name.trim().to_string())
+            .collect(),
+        exec_out_names: input
+            .exec_out_names
+            .iter()
+            .map(|name| name.trim().to_string())
+            .collect(),
     };
     let mut normalized = normalized;
     if normalized.is_abstract {
@@ -1451,19 +1673,22 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "Error".into(),
             is_abstract: false,
             comment: String::new(),
-            invocation: NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
         }
     }
 
@@ -1556,6 +1781,7 @@ mod tests {
             data_type: "map<string, int>".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &input, None, None).unwrap();
         assert!(
@@ -1582,6 +1808,7 @@ mod tests {
             data_type: "string".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         });
         let errors = validate_base_node_input(&model, "nodes", &input).join("\n");
         assert!(errors.contains("at least one normal exec pin"));
@@ -1593,12 +1820,14 @@ mod tests {
             data_type: "int".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         });
         input.inputs.push(PinInput {
             name: "1bad".into(),
             data_type: "int".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         });
         let errors = validate_base_node_input(&model, "nodes", &input).join("\n");
         assert!(errors.contains("duplicated"));
@@ -1640,12 +1869,14 @@ mod tests {
             data_type: "Value".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         python.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "Value".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &python, None, None).unwrap();
         assert!(
@@ -1660,12 +1891,14 @@ mod tests {
             data_type: "Value".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         rust.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "Value".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         let prepared = prepare_base_node(&model, "nodes", &rust, None, None).unwrap();
         assert!(
@@ -1703,180 +1936,171 @@ mod tests {
     }
 
     #[test]
-    fn persistent_invocation_validation_metadata_and_python_stub() {
+    fn plain_scripts_keep_simple_signature_and_no_invocation_metadata() {
         let model = project(&[("nodes", FileKind::Dir)]);
-        let mut persistent = base_contract("server", "python");
-        persistent.invocation = NodeInvocation::Persistent;
-        persistent.inputs = vec![
+        let mut py = base_contract("server", "python");
+        py.inputs = vec![
             PinInput {
                 name: "op".into(),
                 data_type: "string".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
             PinInput {
                 name: "value".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
         ];
-        persistent.outputs = vec![PinInput {
+        py.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "int".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
-        assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
-        let prepared = prepare_base_node(&model, "nodes", &persistent, None, None).unwrap();
-        assert_eq!(prepared.metadata["invocation"], "persistent");
-        let stub = &prepared.script_content;
-        assert!(
-            stub.contains("def server(inbox, op: str, value: int) -> int:"),
-            "{stub}"
-        );
-        for needle in [
-            "inbox.recv()",
-            "inbox.try_recv()",
-            "inbox.set_wakeup(",
-            "msg.op",
-            "msg.inputs",
-            "msg.args",
-            "msg.reply(",
-            "msg.fail(",
-        ] {
-            assert!(stub.contains(needle), "missing {needle}: {stub}");
-        }
-
-        // Stateless omits the invocation field and keeps the old signature.
-        let mut stateless = persistent.clone();
-        stateless.invocation = NodeInvocation::Stateless;
-        stateless.inputs.clear();
-        stateless.outputs.clear();
-        let prepared = prepare_base_node(&model, "nodes", &stateless, None, None).unwrap();
+        assert!(validate_base_node_input(&model, "nodes", &py).is_empty());
+        let prepared = prepare_base_node(&model, "nodes", &py, None, None).unwrap();
         assert!(prepared.metadata.get("invocation").is_none());
-        assert!(prepared.script_content.contains("def server() -> None:"));
+        assert!(
+            prepared
+                .script_content
+                .contains("def server(op: str, value: int) -> int:"),
+            "{}",
+            prepared.script_content
+        );
         assert!(!prepared.script_content.contains("inbox"));
-
-        // Zero inputs/outputs and tuple outputs for persistent Python nodes.
-        let mut empty = persistent.clone();
-        empty.inputs.clear();
-        empty.outputs.clear();
-        assert!(generate_base_script_stub(&empty).contains("def server(inbox) -> None:"));
-        let mut tuple = persistent.clone();
-        tuple.outputs = vec![
-            PinInput {
-                name: "a".into(),
-                data_type: "int".into(),
-                mock: None,
-                value_class: None,
-            },
-            PinInput {
-                name: "b".into(),
-                data_type: "string".into(),
-                mock: None,
-                value_class: None,
-            },
-        ];
-        assert!(
-            generate_base_script_stub(&tuple)
-                .contains("def server(inbox, op: str, value: int) -> tuple[int, str]:")
-        );
-
-        // Invalid combinations: non-1/1 exec, abstract, reserved inbox input.
-        let mut bad_exec = persistent.clone();
-        bad_exec.exec_in = 0;
-        let errors = validate_base_node_input(&model, "nodes", &bad_exec).join("\n");
-        assert!(
-            errors.contains("Invocation") && errors.contains("exec"),
-            "{errors}"
-        );
-        let mut abstract_persistent = persistent.clone();
-        abstract_persistent.is_abstract = true;
-        let errors = validate_base_node_input(&model, "nodes", &abstract_persistent).join("\n");
-        assert!(
-            errors.contains("Invocation") && errors.contains("abstract"),
-            "{errors}"
-        );
-        let mut inbox_pin = persistent.clone();
-        inbox_pin.inputs[0].name = "inbox".into();
-        let errors = validate_base_node_input(&model, "nodes", &inbox_pin).join("\n");
-        assert!(errors.contains("reserved"), "{errors}");
-        assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
+        assert!(!prepared.script_content.contains("ctx"));
     }
 
     #[test]
-    fn persistent_invocation_rust_stubs_and_type_mapping() {
+    fn event_component_scaffold_uses_ctx_emitter_and_exec_names() {
         let model = project(&[("nodes", FileKind::Dir)]);
-        let mut persistent = base_contract("server", "rust");
-        persistent.invocation = NodeInvocation::Persistent;
-        persistent.inputs = vec![
+        let mut component = base_contract("ui", "python");
+        component.exec_in = 2;
+        component.exec_out = 2;
+        component.exec_in_names = vec!["start".into(), "wake".into()];
+        component.exec_out_names = vec!["end".into(), "button_clicked".into()];
+        component.inputs = vec![PinInput {
+            name: "commands".into(),
+            data_type: "queue<Value>".into(),
+            mock: None,
+            value_class: None,
+            emits_on: None,
+        }];
+        component.outputs = vec![PinInput {
+            name: "button".into(),
+            data_type: "string".into(),
+            mock: None,
+            value_class: None,
+            emits_on: Some(crate::model::EmitsOn::Name("button_clicked".into())),
+        }];
+        assert!(
+            validate_base_node_input(&model, "nodes", &component).is_empty(),
+            "{:?}",
+            validate_base_node_input(&model, "nodes", &component)
+        );
+        let prepared = prepare_base_node(&model, "nodes", &component, None, None).unwrap();
+        let stub = &prepared.script_content;
+        assert!(stub.contains("def ui(ctx, emit) -> None:"), "{stub}");
+        assert!(stub.contains("ctx.drain"), "{stub}");
+        assert!(stub.contains("button_clicked"), "{stub}");
+        assert!(!stub.contains("inbox"), "{stub}");
+        assert_eq!(prepared.metadata["execIn"][1], "wake");
+        assert_eq!(prepared.metadata["execOut"][0], "end");
+        assert_eq!(prepared.metadata["outputs"][0]["emitsOn"], "button_clicked");
+
+        // Python queue pins require queue<Value>.
+        let mut bad_queue = component.clone();
+        bad_queue.inputs[0].data_type = "queue<int>".into();
+        let errors = validate_base_node_input(&model, "nodes", &bad_queue).join("\n");
+        assert!(errors.contains("queue<Value>"), "{errors}");
+
+        // Mismatched exec name array length is rejected.
+        let mut bad_names = component.clone();
+        bad_names.exec_out_names = vec!["end".into()];
+        let errors = validate_base_node_input(&model, "nodes", &bad_names).join("\n");
+        assert!(
+            errors.contains("execOut") && errors.contains("exec"),
+            "{errors}"
+        );
+    }
+
+    #[test]
+    fn rust_plain_and_event_component_stubs_and_type_mapping() {
+        let model = project(&[("nodes", FileKind::Dir)]);
+        let mut plain = base_contract("server", "rust");
+        plain.inputs = vec![
             PinInput {
                 name: "op".into(),
                 data_type: "string".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
             PinInput {
                 name: "value".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
         ];
-        persistent.outputs = vec![PinInput {
+        plain.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "int".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
-        assert!(validate_base_node_input(&model, "nodes", &persistent).is_empty());
-        let prepared = prepare_base_node(&model, "nodes", &persistent, None, None).unwrap();
-        assert_eq!(prepared.metadata["invocation"], "persistent");
-        let stub = &prepared.script_content;
+        assert!(validate_base_node_input(&model, "nodes", &plain).is_empty());
+        let prepared = prepare_base_node(&model, "nodes", &plain, None, None).unwrap();
+        assert!(prepared.metadata.get("invocation").is_none());
         assert!(
-            stub.contains("pub fn server(inbox: &mut Inbox, op: String, value: i64) -> i64"),
+            prepared
+                .script_content
+                .contains("pub fn server(op: String, value: i64) -> i64"),
+            "{}",
+            prepared.script_content
+        );
+        assert!(!prepared.script_content.contains("inbox"));
+
+        let mut component = plain.clone();
+        component.exec_in = 2;
+        component.exec_out = 2;
+        component.exec_in_names = vec!["start".into(), "wake".into()];
+        component.exec_out_names = vec!["end".into(), "button_clicked".into()];
+        component.inputs = vec![PinInput {
+            name: "commands".into(),
+            data_type: "queue<Value>".into(),
+            mock: None,
+            value_class: None,
+            emits_on: None,
+        }];
+        component.outputs = vec![PinInput {
+            name: "button".into(),
+            data_type: "string".into(),
+            mock: None,
+            value_class: None,
+            emits_on: Some(crate::model::EmitsOn::Index(1)),
+        }];
+        let stub = generate_base_script_stub(&component);
+        assert!(
+            stub.contains(
+                "pub fn server(ctx: &mut ComponentContext, emit: &mut EventEmitter) -> ()"
+            ),
             "{stub}"
         );
-        for needle in [
-            "inbox.recv()",
-            "inbox.try_recv()",
-            "inbox.set_wakeup(",
-            "msg.op",
-            "msg.inputs",
-            "msg.args",
-            "msg.reply(",
-            "msg.fail(",
-        ] {
-            assert!(stub.contains(needle), "missing {needle}: {stub}");
-        }
+        assert!(stub.contains("ctx.drain"), "{stub}");
+        assert!(!stub.contains("inbox"), "{stub}");
 
-        let mut unit = persistent.clone();
+        let mut unit = plain.clone();
         unit.inputs.clear();
         unit.outputs.clear();
-        assert!(
-            generate_base_script_stub(&unit).contains("pub fn server(inbox: &mut Inbox) -> ()")
-        );
-        let mut tuple = persistent.clone();
-        tuple.outputs = vec![
-            PinInput {
-                name: "a".into(),
-                data_type: "int".into(),
-                mock: None,
-                value_class: None,
-            },
-            PinInput {
-                name: "b".into(),
-                data_type: "string".into(),
-                mock: None,
-                value_class: None,
-            },
-        ];
-        assert!(
-            generate_base_script_stub(&tuple).contains(
-                "pub fn server(inbox: &mut Inbox, op: String, value: i64) -> (i64, String)"
-            )
-        );
+        assert!(generate_base_script_stub(&unit).contains("pub fn server() -> ()"));
 
         // Nominal/prelude types map to SaberValue/object in stubs.
         let mut rust = base_contract("convert", "rust");
@@ -1886,18 +2110,21 @@ mod tests {
                 data_type: "Error".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
             PinInput {
                 name: "point".into(),
                 data_type: "Point".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
             PinInput {
                 name: "items".into(),
                 data_type: "list<Result<Point>>".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             },
         ];
         rust.outputs = vec![PinInput {
@@ -1905,6 +2132,7 @@ mod tests {
             data_type: "Result<Point>".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         let rust_stub = generate_base_script_stub(&rust);
         assert!(

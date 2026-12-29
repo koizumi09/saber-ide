@@ -27,7 +27,7 @@ pub fn is_valid_signal_output_type(type_name: &str) -> bool {
     }
     if matches!(
         text,
-        "bool" | "int" | "float" | "string" | "bytes" | "Value" | "queue" | "callable" | "job"
+        "bool" | "int" | "float" | "string" | "bytes" | "Value"
     ) {
         return true;
     }

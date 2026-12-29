@@ -32,8 +32,7 @@ use nominal::parse_top_level_types;
 
 pub use metadata::{
     VALUE_CLASS_OPTIONS, cycle_value_class, normalize_effects, normalize_effects_for_exec,
-    normalize_invocation, parse_invocation, validate_effect_label, validate_invocation_for_node,
-    validate_pin_value_class_for_type, validate_value_class_name,
+    validate_effect_label, validate_pin_value_class_for_type, validate_value_class_name,
 };
 pub use pins::normalize_error_pin_type;
 
@@ -105,29 +104,28 @@ pub fn builtin_nodes() -> Vec<NodeDefinition> {
         NodeDefinition::builtin("sequence", 1, 2),
         NodeDefinition::builtin("emit", 1, 1).with_inputs(&[("payload", "Value")]),
         NodeDefinition::builtin("listen", 0, 1).with_outputs(&[("payload", "Value")]),
-        NodeDefinition::builtin("var", 0, 0).with_outputs(&[("value", "queue")]),
+        {
+            let mut var =
+                NodeDefinition::builtin("var", 0, 0).with_outputs(&[("value", "queue<T>")]);
+            var.type_params = vec!["T".into()];
+            var
+        },
         NodeDefinition::builtin("var_set", 1, 1)
             .with_inputs(&[("value", "Value")])
             .with_outputs(&[("value", "Value")]),
-        NodeDefinition::builtin("queue_add", 1, 1)
-            .with_inputs(&[("queue", "queue"), ("callable", "callable")])
-            .with_outputs(&[("job", "job")])
-            .with_error("error", "Error"),
-        NodeDefinition::builtin("queue_pop", 1, 1)
-            .with_inputs(&[("queue", "queue")])
-            .with_outputs(&[("callable", "callable")])
-            .with_error("error", "Error"),
-        NodeDefinition::builtin("queue_close", 1, 1).with_inputs(&[("queue", "queue")]),
-        NodeDefinition::builtin("queue_wait", 1, 1)
-            .with_inputs(&[("queue", "queue")])
-            .with_outputs(&[("state", "string"), ("length", "int"), ("revision", "int")]),
-        NodeDefinition::builtin("activation", 1, 3)
-            .with_inputs(&[("queue", "queue")])
-            .with_outputs(&[("state", "string"), ("length", "int"), ("revision", "int")]),
-        NodeDefinition::builtin("callable_runner", 1, 1).with_inputs(&[("callable", "callable")]),
-        NodeDefinition::builtin("await", 1, 2)
-            .with_inputs(&[("job", "job")])
-            .with_outputs(&[("result", "Value"), ("error", "string")]),
+        {
+            let mut add = NodeDefinition::builtin("add_to_queue", 1, 1)
+                .with_inputs(&[("queue", "queue<T>"), ("item", "T")])
+                .with_error("error", "Error");
+            add.type_params = vec!["T".into()];
+            add
+        },
+        {
+            let mut close =
+                NodeDefinition::builtin("close_queue", 1, 1).with_inputs(&[("queue", "queue<T>")]);
+            close.type_params = vec!["T".into()];
+            close
+        },
         NodeDefinition::builtin("break_tuple", 0, 0)
             .with_inputs(&[("tuple", "Value")])
             .with_outputs(&[("item0", "Value"), ("item1", "Value")]),

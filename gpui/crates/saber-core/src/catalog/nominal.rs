@@ -28,14 +28,14 @@ pub(crate) enum CType {
     Dynamic,
     List(Box<CType>),
     Map(Box<CType>),
-    Resource(String),
+    Queue(Box<CType>),
     Nominal { name: String, args: Vec<CType> },
 }
 
 impl CType {
     pub(crate) fn contains_resource(&self) -> bool {
         match self {
-            Self::Resource(_) => true,
+            Self::Queue(_) => true,
             Self::List(item) | Self::Map(item) => item.contains_resource(),
             Self::Nominal { args, .. } => args.iter().any(Self::contains_resource),
             _ => false,
@@ -50,7 +50,9 @@ impl CType {
                 }
                 args.iter().any(|arg| arg.contains_type_param(type_params))
             }
-            Self::List(item) | Self::Map(item) => item.contains_type_param(type_params),
+            Self::List(item) | Self::Map(item) | Self::Queue(item) => {
+                item.contains_type_param(type_params)
+            }
             _ => false,
         }
     }
@@ -66,7 +68,7 @@ impl CType {
             Self::Dynamic => "dynamic".into(),
             Self::List(item) => format!("list<{}>", item.format()),
             Self::Map(item) => format!("map<string, {}>", item.format()),
-            Self::Resource(name) => name.clone(),
+            Self::Queue(item) => format!("queue<{}>", item.format()),
             Self::Nominal { name, args } => {
                 if args.is_empty() {
                     name.clone()
@@ -83,6 +85,7 @@ fn substitute_ctype(ty: &CType, bindings: &BTreeMap<String, CType>) -> CType {
     match ty {
         CType::List(item) => CType::List(Box::new(substitute_ctype(item, bindings))),
         CType::Map(item) => CType::Map(Box::new(substitute_ctype(item, bindings))),
+        CType::Queue(item) => CType::Queue(Box::new(substitute_ctype(item, bindings))),
         CType::Nominal { name, args } => {
             if args.is_empty()
                 && let Some(replacement) = bindings.get(name)
@@ -264,11 +267,24 @@ impl<'a> TypeParser<'a> {
                 other => Err(format!("unsupported primitive type '{other}'")),
             };
         }
-        if schema.is_resource(&name) {
-            if self.peek_char() == Some('<') {
-                return Err(format!("resource type '{name}' takes no type arguments"));
+        if name == "callable" || name == "job" {
+            return Err(format!(
+                "resource type '{name}' was removed; queues are declared as queue<T>"
+            ));
+        }
+        if name == "queue" || schema.is_resource(&name) {
+            if self.peek_char() != Some('<') {
+                return Err(format!(
+                    "resource type '{name}' requires an element type: use queue<T> (bare 'queue' is no longer supported)"
+                ));
             }
-            return Ok(CType::Resource(name));
+            self.expect('<')?;
+            let element = self.parse_type_inner(depth + 1)?;
+            if element.contains_resource() {
+                return Err("resource types cannot be nested in queue element types".into());
+            }
+            self.expect('>')?;
+            return Ok(CType::Queue(Box::new(element)));
         }
         if name == "list" {
             self.expect('<')?;
@@ -342,7 +358,7 @@ impl<'a> TypeParser<'a> {
             return Ok(CType::Nominal { name, args });
         }
         Err(format!(
-            "unsupported type '{}'; supported types are bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, queue, callable, job, and nominal/type-parameter identifiers",
+            "unsupported type '{}'; supported types are bool, int, float, string, bytes, Value, Error, Result<T>, list<T>, map<string, T>, queue<T>, and nominal/type-parameter identifiers",
             name
         ))
     }
@@ -420,6 +436,7 @@ impl CatalogTypeRegistry {
         match spec {
             CType::List(item) => CType::List(Box::new(self.expand_aliases_inner(item, stack))),
             CType::Map(item) => CType::Map(Box::new(self.expand_aliases_inner(item, stack))),
+            CType::Queue(item) => CType::Queue(Box::new(self.expand_aliases_inner(item, stack))),
             CType::Nominal { name, args } => {
                 let args: Vec<CType> = args
                     .iter()
@@ -543,7 +560,7 @@ impl CatalogTypeRegistry {
                 .into(),
             CType::List(_) => schema.value_class("list").unwrap_or("immutable").into(),
             CType::Map(_) => schema.value_class("map").unwrap_or("immutable").into(),
-            CType::Resource(name) => schema.value_class(name).unwrap_or("immutable").into(),
+            CType::Queue(_) => schema.value_class("queue").unwrap_or("shared").into(),
         }
     }
 }
@@ -943,6 +960,7 @@ pub(super) fn validate_dynamic_pin_policy(
 }
 
 pub(super) fn parse_script_pin_types(
+    language: Option<&str>,
     inputs: &[PinSpec],
     outputs: &[PinSpec],
     type_params: &[String],
@@ -951,18 +969,57 @@ pub(super) fn parse_script_pin_types(
 ) {
     for (side, pins) in [("inputs", inputs), ("outputs", outputs)] {
         for (index, pin) in pins.iter().enumerate() {
-            if let Ok(parsed) = parse_ctype(&pin.data_type, type_params, registry)
-                && parsed.contains_resource()
-            {
-                add_issue(
-                    issues,
-                    IssueSeverity::Error,
-                    "invalid-pin",
-                    format!(
-                        "{side}[{index}].type: resource type '{}' is not allowed on script nodes",
-                        pin.data_type
-                    ),
-                );
+            let Ok(parsed) = parse_ctype(&pin.data_type, type_params, registry) else {
+                continue;
+            };
+            match &parsed {
+                CType::Queue(element) if side == "inputs" => {
+                    let format = element.format();
+                    match language {
+                        Some("python") if format != "Value" => add_issue(
+                            issues,
+                            IssueSeverity::Error,
+                            "invalid-pin",
+                            format!(
+                                "{side}[{index}].type: Python queue inputs must use queue<Value>, got '{}'",
+                                pin.data_type
+                            ),
+                        ),
+                        Some("python") => {}
+                        Some("rust") => {
+                            let schema = type_system();
+                            if format == schema.dynamic_pin_type || format == "dynamic" {
+                                add_issue(
+                                    issues,
+                                    IssueSeverity::Error,
+                                    "invalid-pin",
+                                    format!(
+                                        "{side}[{index}].type: Rust queue element type cannot be dynamic"
+                                    ),
+                                );
+                            }
+                        }
+                        Some(_) => {}
+                        None => {}
+                    }
+                }
+                _ if parsed.contains_resource() => {
+                    let reason = if side == "outputs" {
+                        "queue capability pins are only allowed on script node inputs"
+                    } else {
+                        "queue<T> capability pins are only allowed at the top level of script inputs"
+                    };
+                    add_issue(
+                        issues,
+                        IssueSeverity::Error,
+                        "invalid-pin",
+                        format!(
+                            "{side}[{index}].type: resource type '{}' is not allowed here ({reason})",
+                            pin.data_type
+                        ),
+                    );
+                }
+                _ => {}
             }
         }
     }

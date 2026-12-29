@@ -56,8 +56,6 @@ pub struct ScriptSignature {
     pub name: String,
     pub params: Vec<ScriptParam>,
     pub output: ScriptOutput,
-    /// Leading `inbox` parameter (persistent invocation).
-    pub persistent: bool,
 }
 
 impl ScriptSignature {
@@ -898,11 +896,6 @@ fn parse_rust_params(params_text: &str) -> Result<Vec<ScriptParam>, ScriptContra
                 "unsupported Rust parameter name '{name}'"
             )));
         }
-        if ty == "&mut Inbox" {
-            return Err(ScriptContractError::Unsupported(
-                "inbox parameter must be the leading persistent parameter".into(),
-            ));
-        }
         let canonical = rust_annotation_to_canonical(&ty)?;
         params.push(ScriptParam {
             name,
@@ -972,21 +965,14 @@ pub fn parse_signature(
                 }
             })?;
             let params_text = &source[header.open_paren + 1..header.close_paren];
-            let mut params = parse_python_params(params_text)?;
+            let params = parse_python_params(params_text)?;
             let return_segment = &source[header.close_paren + 1..header.colon];
             let return_annotation = return_segment.trim().strip_prefix("->").map(str::trim);
-            let persistent = params
-                .first()
-                .is_some_and(|param| param.name == "inbox" && param.type_annotation.is_none());
-            if persistent {
-                params.remove(0);
-            }
             let output = parse_python_output(return_annotation);
             Ok(ScriptSignature {
                 name: function_name.to_string(),
                 params,
                 output,
-                persistent,
             })
         }
         "rust" => {
@@ -1001,19 +987,8 @@ pub fn parse_signature(
                 .map(|line| line.split("//").next().unwrap_or(line))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let mut persistent = false;
-            let mut param_parts =
+            let param_parts =
                 split_top_level(&cleaned_params, ',').map_err(ScriptContractError::Unsupported)?;
-            if let Some(first) = param_parts.first() {
-                let normalized = first.split(':').map(str::trim).collect::<Vec<_>>();
-                if normalized.len() == 2
-                    && normalized[0] == "inbox"
-                    && normalized[1] == "&mut Inbox"
-                {
-                    persistent = true;
-                    param_parts.remove(0);
-                }
-            }
             let params = parse_rust_params(&param_parts.join(", "))?;
             let after_params = &source[header.close_paren + 1..header.body_open];
             let return_text = if header.has_return_arrow {
@@ -1032,7 +1007,6 @@ pub fn parse_signature(
                 name: function_name.to_string(),
                 params,
                 output,
-                persistent,
             })
         }
         other => Err(ScriptContractError::Unsupported(format!(
@@ -1067,9 +1041,6 @@ fn find_top_level_keyword(text: &str, keyword: &str) -> Option<usize> {
 
 fn render_python_params(target: &ScriptSignature) -> String {
     let mut rendered: Vec<String> = Vec::new();
-    if target.persistent {
-        rendered.push("inbox".to_string());
-    }
     for param in &target.params {
         match param
             .type_annotation
@@ -1108,9 +1079,6 @@ fn render_python_return(target: &ScriptSignature) -> String {
 
 fn render_rust_params(target: &ScriptSignature) -> Result<String, ScriptContractError> {
     let mut rendered: Vec<String> = Vec::new();
-    if target.persistent {
-        rendered.push("inbox: &mut Inbox".to_string());
-    }
     for param in &target.params {
         let canonical = param.type_annotation.as_deref().ok_or_else(|| {
             ScriptContractError::Unsupported(format!(
@@ -1219,7 +1187,6 @@ mod tests {
     fn parses_python_functions_and_annotations() {
         let sig = parse_signature("python", PY, "increment").unwrap();
         assert_eq!(sig.name, "increment");
-        assert!(!sig.persistent);
         assert_eq!(
             sig.params,
             vec![ScriptParam {
@@ -1262,10 +1229,9 @@ mod tests {
     }
 
     #[test]
-    fn python_persistent_detection_and_rewrite_preserves_body() {
-        let src = "def wait(inbox, x: int) -> int:\n    msg = inbox.recv()\n    return x\n";
+    fn python_leading_params_and_rewrite_preserve_body() {
+        let src = "def wait(x: int) -> int:\n    return x\n";
         let sig = parse_signature("python", src, "wait").unwrap();
-        assert!(sig.persistent);
         assert_eq!(sig.params.len(), 1);
         let target = ScriptSignature {
             name: "wait".into(),
@@ -1280,12 +1246,9 @@ mod tests {
                 },
             ],
             output: ScriptOutput::Single(Some("string".into())),
-            persistent: true,
         };
         let updated = apply_signature("python", src, "wait", &target).unwrap();
-        assert!(updated.starts_with(
-            "def wait(inbox, value: float, extra) -> str:\n    msg = inbox.recv()\n    return x\n"
-        ));
+        assert!(updated.starts_with("def wait(value: float, extra) -> str:\n    return x\n"));
         let reparsed = parse_signature("python", &updated, "wait").unwrap();
         assert_eq!(reparsed.params, target.params);
         assert_eq!(reparsed.output, ScriptOutput::Single(Some("string".into())));
@@ -1301,7 +1264,6 @@ mod tests {
                 type_annotation: None,
             }],
             output: ScriptOutput::Tuple(vec![Some("int".into()), None]),
-            persistent: false,
         };
         let updated = apply_signature("python", src, "f", &target).unwrap();
         assert!(updated.starts_with("def f(x) -> tuple[int, object]:\n"));
@@ -1321,7 +1283,6 @@ mod tests {
                 type_annotation: Some("float".into()),
             }],
             output: ScriptOutput::Single(Some("float".into())),
-            persistent: false,
         };
         let updated = apply_signature("python", PY, "increment", &target).unwrap();
         let sig = parse_signature("python", &updated, "increment").unwrap();
@@ -1358,7 +1319,6 @@ mod tests {
                 },
             ],
             output: ScriptOutput::Single(Some("string".into())),
-            persistent: false,
         };
         let updated = apply_signature("rust", src, "convert", &target).unwrap();
         assert!(updated.starts_with(
@@ -1371,10 +1331,9 @@ mod tests {
     }
 
     #[test]
-    fn rust_persistent_and_unit_returns() {
-        let src = "pub fn server(inbox: &mut Inbox, value: i64) {\n    let _ = value;\n}\n";
+    fn rust_unit_returns() {
+        let src = "pub fn server(value: i64) {\n    let _ = value;\n}\n";
         let sig = parse_signature("rust", src, "server").unwrap();
-        assert!(sig.persistent);
         assert_eq!(sig.params.len(), 1);
         assert_eq!(sig.output, ScriptOutput::None);
     }
@@ -1412,7 +1371,6 @@ mod tests {
                     type_annotation: None,
                 }],
                 output: ScriptOutput::Unknown,
-                persistent: false,
             },
         )
         .unwrap();

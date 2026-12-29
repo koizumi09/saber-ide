@@ -1,7 +1,7 @@
 //! Unit tests for `.saber` catalog/fragment parsing and schema-v1 features.
 
 use super::*;
-use crate::model::{FileEntry, FileKind, NodeInvocation, NodeKind, TypeDeclKind};
+use crate::model::{FileEntry, FileKind, NodeKind, TypeDeclKind};
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -33,7 +33,25 @@ fn loads_fixture_catalog_nodes() {
     assert_eq!(increment.inputs[0].name, "x");
     assert_eq!(increment.inputs[0].data_type, "int");
     assert_eq!(increment.script.as_deref(), Some("scripts/math.py"));
-    assert_eq!(project.builtins.len(), 19);
+    assert_eq!(project.builtins.len(), 14);
+    let builtin_names: Vec<&str> = project
+        .builtins
+        .iter()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert!(builtin_names.contains(&"add_to_queue"));
+    assert!(builtin_names.contains(&"close_queue"));
+    for removed in [
+        "queue_add",
+        "queue_pop",
+        "queue_close",
+        "queue_wait",
+        "activation",
+        "callable_runner",
+        "await",
+    ] {
+        assert!(!builtin_names.contains(&removed), "{removed}");
+    }
 }
 
 #[test]
@@ -583,7 +601,6 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
       "exec": {"in": 1, "out": 1},
       "typeParams": ["T"],
       "effects": ["fs.read", "time"],
-      "invocation": "persistent",
       "inputs": [
         {"name": "x", "type": "T", "valueClass": "immutable"},
         {"name": "point", "type": "Point", "valueClass": "immutable"},
@@ -613,7 +630,6 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     assert!(work.issues.is_empty(), "{:?}", work.issues);
     assert_eq!(work.type_params, vec!["T"]);
     assert_eq!(work.effects, vec!["fs.read", "time"]);
-    assert_eq!(work.invocation, NodeInvocation::Persistent);
     assert_eq!(work.inputs[0].value_class.as_deref(), Some("immutable"));
     assert_eq!(work.inputs[2].value_class.as_deref(), Some("copy"));
     assert_eq!(work.outputs[0].value_class.as_deref(), Some("immutable"));
@@ -645,28 +661,8 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
             &["effects", "repeats"],
         ),
         (
-            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"invocation":"sometimes","inputs":[],"outputs":[]}}}),
-            &["invocation", "sometimes"],
-        ),
-        (
-            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"invocation":"persistent","inputs":[],"outputs":[]}}}),
-            &["persistent", "exec interface"],
-        ),
-        (
-            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":0},"invocation":"persistent","inputs":[],"outputs":[]}}}),
-            &["persistent", "exec interface", "1/0"],
-        ),
-        (
-            json!({"nodes":{"use":{"kind":"graph","graph":"flow.excalidraw","exec":{"in":1,"out":1},"invocation":"persistent","inputs":[],"outputs":[]}}}),
-            &["persistent", "only for script nodes"],
-        ),
-        (
-            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","abstract":true,"exec":{"in":1,"out":1},"invocation":"persistent","inputs":[],"outputs":[]}}}),
-            &["persistent", "abstract"],
-        ),
-        (
-            json!({"nodes":{"use":{"kind":"primitive","intrinsic":"int.to_float","exec":{"in":0,"out":0},"invocation":"persistent","inputs":[{"name":"x","type":"int"}],"outputs":[{"name":"float","type":"float"}]}}}),
-            &["persistent", "only for script nodes"],
+            json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"invocation":"persistent","inputs":[],"outputs":[]}}}),
+            &["unknown field", "invocation"],
         ),
         (
             json!({"nodes":{"use":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":0,"out":0},"inputs":[{"name":"x","type":"bool","valueClass":"linear"}],"outputs":[]}}}),
@@ -720,11 +716,20 @@ fn node_metadata_effects_invocation_type_params_and_value_classes() {
     assert!(text.contains("Point"), "{text}");
     assert!(text.contains("immutable"), "{text}");
 
+    let good_queue = parse(
+        r#"{"nodes":{"wrapper":{"kind":"graph","graph":"inner.excalidraw","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue<Value>","valueClass":"shared"}],"outputs":[]}}}"#,
+    );
+    assert!(good_queue.issues.is_empty(), "{:?}", good_queue.issues);
+    let bare_queue = parse(
+        r#"{"nodes":{"wrapper":{"kind":"graph","graph":"inner.excalidraw","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue"}],"outputs":[]}}}"#,
+    );
+    let text = issue_messages(&bare_queue);
+    assert!(text.contains("queue<T>"), "{text}");
     let bad_resource = parse(
-        r#"{"nodes":{"wrapper":{"kind":"graph","graph":"inner.excalidraw","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue","valueClass":"linear"}],"outputs":[]}}}"#,
+        r#"{"nodes":{"wrapper":{"kind":"graph","graph":"inner.excalidraw","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue<Value>","valueClass":"linear"}],"outputs":[]}}}"#,
     );
     let text = issue_messages(&bad_resource);
-    assert!(text.contains("queue"), "{text}");
+    assert!(text.contains("queue<T>"), "{text}");
     assert!(text.contains("shared"), "{text}");
 }
 
@@ -782,11 +787,12 @@ fn catalog_writers_preserve_schema_v1_fields() {
       "languageVersion": "3.14",
       "script": "lib.py",
       "exec": {"in": 1, "out": 1},
+      "execIn": ["run"],
+      "execOut": ["done"],
       "typeParams": ["T"],
       "effects": ["fs.read"],
-      "invocation": "persistent",
       "inputs": [{"name": "x", "type": "Point", "valueClass": "immutable"}],
-      "outputs": [{"name": "result", "type": "T", "valueClass": "immutable"}],
+      "outputs": [{"name": "result", "type": "T", "valueClass": "immutable", "emitsOn": "done"}],
       "error": {"name": "error", "type": "Error", "valueClass": "immutable"}
     }
   }
@@ -808,7 +814,10 @@ fn catalog_writers_preserve_schema_v1_fields() {
     assert_eq!(parsed["nodes"]["primitive_alias"]["intrinsic"], "int.add");
     assert_eq!(parsed["nodes"]["work"]["typeParams"][0], "T");
     assert_eq!(parsed["nodes"]["work"]["effects"][0], "fs.read");
-    assert_eq!(parsed["nodes"]["work"]["invocation"], "persistent");
+    assert!(parsed["nodes"]["work"].get("invocation").is_none());
+    assert_eq!(parsed["nodes"]["work"]["execIn"][0], "run");
+    assert_eq!(parsed["nodes"]["work"]["execOut"][0], "done");
+    assert_eq!(parsed["nodes"]["work"]["outputs"][0]["emitsOn"], "done");
     assert_eq!(
         parsed["nodes"]["work"]["inputs"][0]["valueClass"],
         "immutable"
@@ -878,7 +887,6 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
       "exec": {"in": 1, "out": 1},
       "typeParams": ["T"],
       "effects": ["fs.read"],
-      "invocation": "persistent",
       "inputs": [{"name": "point", "type": "Point", "default": {"x": 1}, "valueClass": "immutable"}],
       "outputs": [{"name": "result", "type": "T", "valueClass": "immutable"}],
       "error": {"name": "error", "type": "Error", "valueClass": "immutable"}
@@ -903,17 +911,20 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
             data_type: "Point".into(),
             mock: None,
             value_class: Some("immutable".into()),
+            emits_on: None,
         }],
         outputs: vec![PinInput {
             name: "result".into(),
             data_type: "T".into(),
             mock: None,
             value_class: Some("immutable".into()),
+            emits_on: None,
         }],
         error_enabled: true,
         error_name: "error".into(),
         error_type: "Error".into(),
-        invocation: NodeInvocation::Persistent,
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         effects: vec!["fs.read".into()],
         type_params: vec!["T".into()],
     };
@@ -926,7 +937,7 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
     let work = &value["nodes"]["work"];
     assert_eq!(work["typeParams"][0], "T");
     assert_eq!(work["effects"][0], "fs.read");
-    assert_eq!(work["invocation"], "persistent");
+    assert!(work.get("invocation").is_none());
     assert_eq!(work["inputs"][0]["valueClass"], "immutable");
     assert_eq!(work["inputs"][0]["default"]["x"], 1);
     assert_eq!(work["outputs"][0]["valueClass"], "immutable");
@@ -943,7 +954,7 @@ fn node_contract_and_abstract_edits_preserve_value_class_and_v1_metadata() {
     assert_eq!(metadata_value["outputs"][0]["valueClass"], "immutable");
     assert_eq!(metadata_value["error"]["valueClass"], "immutable");
     assert_eq!(metadata_value["effects"][0], "fs.read");
-    assert_eq!(metadata_value["invocation"], "persistent");
+    assert!(metadata_value.get("invocation").is_none());
 }
 
 #[test]
@@ -1022,11 +1033,10 @@ fn validates_primitive_protection_and_kind_conversion_helpers() {
 
 #[test]
 fn shared_authoring_validation_helpers() {
-    use crate::model::{ExecSpec, NodeInvocation, NodeKind};
+    use crate::model::{ExecSpec, NodeKind};
     use crate::node_authoring::{
         normalize_effects, normalize_effects_for_exec, normalize_error_pin_type,
-        normalize_invocation, parse_invocation, validate_effect_label,
-        validate_invocation_for_node, validate_pin_type, validate_pin_value_class_for_type,
+        validate_effect_label, validate_pin_type, validate_pin_value_class_for_type,
         validate_value_class_name,
     };
 
@@ -1067,55 +1077,6 @@ fn shared_authoring_validation_helpers() {
     assert_eq!(
         normalize_effects_for_exec(effectful, &["time".into()]).unwrap(),
         vec!["time".to_string()]
-    );
-
-    // Invocation.
-    assert_eq!(
-        normalize_invocation(None).unwrap(),
-        NodeInvocation::Stateless
-    );
-    assert_eq!(
-        parse_invocation("persistent").unwrap(),
-        NodeInvocation::Persistent
-    );
-    assert!(normalize_invocation(Some("sometimes")).is_err());
-    assert!(
-        validate_invocation_for_node(
-            NodeInvocation::Persistent,
-            NodeKind::Script,
-            false,
-            effectful
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_invocation_for_node(
-            NodeInvocation::Persistent,
-            NodeKind::Graph,
-            false,
-            effectful
-        )
-        .unwrap_err()
-        .contains("only for script")
-    );
-    assert!(
-        validate_invocation_for_node(
-            NodeInvocation::Persistent,
-            NodeKind::Script,
-            true,
-            effectful
-        )
-        .unwrap_err()
-        .contains("abstract")
-    );
-    assert!(
-        validate_invocation_for_node(NodeInvocation::Persistent, NodeKind::Script, false, pure)
-            .unwrap_err()
-            .contains("exec")
-    );
-    assert!(
-        validate_invocation_for_node(NodeInvocation::Stateless, NodeKind::Graph, true, pure)
-            .is_ok()
     );
 
     // Value classes and type validation against catalog declarations.
@@ -1267,6 +1228,20 @@ fn dynamic_pin_type_parser_accepts_top_level_only() {
         parse_ctype("list<Value>", &[], &registry).unwrap().format(),
         "list<Value>"
     );
+    // Parameterized queue<T> capability is top-level only and shared.
+    let queue = parse_ctype("queue<Value>", &[], &registry).unwrap();
+    assert_eq!(queue.format(), "queue<Value>");
+    assert!(queue.contains_resource());
+    assert_eq!(registry.value_class(&queue), "shared");
+    for rejected in [
+        "queue",
+        "callable",
+        "job",
+        "queue<callable>",
+        "list<queue<Value>>",
+    ] {
+        assert!(parse_ctype(rejected, &[], &registry).is_err(), "{rejected}");
+    }
 }
 
 #[test]
@@ -1396,4 +1371,128 @@ fn dynamic_is_rejected_in_nominals_constraints_and_value_types() {
         crate::catalog::validate_pin_value_class_for_type("dynamic", "immutable", &[], &[])
             .is_err()
     );
+}
+
+#[test]
+fn parses_exec_names_and_emits_on_and_preserves_serialization() {
+    let text = r#"{
+  "version": 1,
+  "nodes": {
+    "ui": {
+      "language": "python",
+      "languageVersion": "3.14",
+      "script": "lib.py",
+      "exec": {"in": 2, "out": 2},
+      "execIn": ["start", "wake"],
+      "execOut": ["end", "button_clicked"],
+      "inputs": [{"name": "commands", "type": "queue<Value>"}],
+      "outputs": [
+        {"name": "closed", "type": "bool", "emitsOn": "end"},
+        {"name": "button", "type": "string", "emitsOn": 1}
+      ]
+    }
+  }
+}"#;
+    let parsed = parse(text);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    let node = &parsed.nodes[0];
+    assert!(node.issues.is_empty(), "{:?}", node.issues);
+    assert_eq!(node.exec_in_names, vec!["start", "wake"]);
+    assert_eq!(node.exec_out_names, vec!["end", "button_clicked"]);
+    assert_eq!(
+        node.outputs[0].emits_on,
+        Some(crate::model::EmitsOn::Name("end".into()))
+    );
+    assert_eq!(
+        node.outputs[1].emits_on,
+        Some(crate::model::EmitsOn::Index(1))
+    );
+    assert_eq!(node.inputs[0].data_type, "queue<Value>");
+
+    let serialized = serde_json::to_value(node).unwrap();
+    assert_eq!(serialized["execIn"], json!(["start", "wake"]));
+    assert_eq!(serialized["execOut"], json!(["end", "button_clicked"]));
+    assert_eq!(serialized["outputs"][0]["emitsOn"], "end");
+    assert_eq!(serialized["outputs"][1]["emitsOn"], 1);
+
+    let failures: Vec<(Value, &[&str])> = vec![
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":2,"out":1},"execIn":["start"],"inputs":[],"outputs":[]}}}),
+            &["execIn", "exec"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":2},"execOut":["a","a"],"inputs":[],"outputs":[]}}}),
+            &["execOut", "repeats"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"execOut":["1bad"],"inputs":[],"outputs":[]}}}),
+            &["execOut", "identifier"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"execOut":["done"],"inputs":[],"outputs":[{"name":"x","type":"int","emitsOn":"missing"}]}}}),
+            &["emitsOn", "missing"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[],"outputs":[{"name":"x","type":"int","emitsOn":2}]}}}),
+            &["emitsOn", "out of range"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[{"name":"x","type":"int","emitsOn":0}],"outputs":[]}}}),
+            &["emitsOn", "input"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue<int>"}],"outputs":[]}}}),
+            &["queue<Value>", "queue<int>"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[],"outputs":[{"name":"q","type":"queue<Value>"}]}}}),
+            &["resource", "inputs"],
+        ),
+        (
+            json!({"nodes":{"ui":{"language":"python","languageVersion":"3.14","script":"lib.py","exec":{"in":1,"out":1},"inputs":[{"name":"q","type":"queue<queue<Value>>"}],"outputs":[]}}}),
+            &["resource", "nested"],
+        ),
+    ];
+    for (document, needles) in failures {
+        let parsed = parse(&document.to_string());
+        let text = issue_messages(&parsed);
+        for needle in needles {
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn new_queue_builtins_have_expected_contracts() {
+    let builtins = builtin_nodes();
+    let add = builtins
+        .iter()
+        .find(|node| node.name == "add_to_queue")
+        .unwrap();
+    assert_eq!(add.exec.exec_in, 1);
+    assert_eq!(add.exec.exec_out, 1);
+    assert_eq!(add.inputs[0].name, "queue");
+    assert_eq!(add.inputs[0].data_type, "queue<T>");
+    assert_eq!(add.inputs[1].name, "item");
+    assert_eq!(add.inputs[1].data_type, "T");
+    assert_eq!(add.type_params, vec!["T"]);
+    assert!(add.outputs.is_empty());
+    assert_eq!(
+        add.error.as_ref().map(|pin| pin.data_type.as_str()),
+        Some("Error")
+    );
+
+    let close = builtins
+        .iter()
+        .find(|node| node.name == "close_queue")
+        .unwrap();
+    assert_eq!(close.exec.exec_in, 1);
+    assert_eq!(close.exec.exec_out, 1);
+    assert_eq!(close.inputs.len(), 1);
+    assert_eq!(close.inputs[0].name, "queue");
+    assert_eq!(close.inputs[0].data_type, "queue<T>");
+    assert!(close.error.is_none());
+
+    let var = builtins.iter().find(|node| node.name == "var").unwrap();
+    assert_eq!(var.outputs[0].data_type, "queue<T>");
 }

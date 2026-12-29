@@ -11,10 +11,22 @@ use crate::model::{GraphSignalDef, GraphVariableDef, NodeDefinition, Severity};
 use crate::order::reachable_node_ids;
 use std::collections::{HashMap, HashSet};
 
-const RESOURCE_TYPES: &[&str] = &["queue", "callable", "job"];
+fn is_queue_type(type_name: &str) -> bool {
+    let trimmed = type_name.trim();
+    trimmed == "queue" || trimmed.starts_with("queue<")
+}
 
 fn is_resource_type(type_name: &str) -> bool {
-    RESOURCE_TYPES.contains(&type_name.trim())
+    let trimmed = type_name.trim();
+    is_queue_type(trimmed) || matches!(trimmed, "callable" | "job")
+}
+
+fn queue_element_type(type_name: &str) -> Option<&str> {
+    let trimmed = type_name.trim();
+    trimmed
+        .strip_prefix("queue<")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .map(str::trim)
 }
 
 fn is_dynamic_type(type_name: &str) -> bool {
@@ -106,6 +118,19 @@ pub(crate) fn check_wire_data_type(
         };
     }
     if source_type != target_type {
+        // Generic builtin type parameter placeholders (`T`) and queue element
+        // matching (`queue<T>` accepts any queue<T>).
+        if source_type == "T" || target_type == "T" {
+            return WireDataTypeCheck::Ok;
+        }
+        if let (Some(source_element), Some(target_element)) = (
+            queue_element_type(source_type),
+            queue_element_type(target_type),
+        ) {
+            if source_element == "T" || target_element == "T" || source_element == target_element {
+                return WireDataTypeCheck::Ok;
+            }
+        }
         return WireDataTypeCheck::Mismatch {
             source_type: source_type.to_string(),
             target_type: target_type.to_string(),
@@ -262,6 +287,28 @@ fn effective_spec_from_pins(pins: &[&CanvasPin]) -> Vec<(String, String)> {
 
 fn specs_from_owned(specs: &[(String, String)]) -> Vec<Spec<'_>> {
     specs.iter().map(|(name, _)| Spec { name }).collect()
+}
+
+fn queue_variable_for_pin<'a>(
+    graph: &'a CanvasGraph,
+    pin_info: &HashMap<&str, (&'a CanvasNode, &'a CanvasPin)>,
+    incoming_by_pin: &HashMap<&str, Vec<&'a crate::canvas::CanvasWire>>,
+    pin_id: &str,
+    variables: &'a [GraphVariableDef],
+) -> Option<&'a GraphVariableDef> {
+    let mut current = pin_id;
+    for _ in 0..64 {
+        let (node, _) = pin_info.get(current).copied()?;
+        if node.title == "var" {
+            let name = node.variable_name.as_deref().unwrap_or("").trim();
+            let variable = variables.iter().find(|variable| variable.name == name)?;
+            return variable.is_queue().then_some(variable);
+        }
+        let wire = incoming_by_pin.get(current)?.first()?;
+        current = wire.source_pin_id.as_str();
+        let _ = graph;
+    }
+    None
 }
 
 pub fn validate_canvas_graph(
@@ -779,11 +826,6 @@ pub fn validate_canvas_graph(
             }
             expected.data_out = actual_data_out.len();
         }
-        let has_callable_ref = node.expose_reference == Some(true)
-            && definition.kind != crate::model::NodeKind::Builtin;
-        if has_callable_ref {
-            expected.data_out += 1;
-        }
         if actual_exec_in.len() != expected.exec_in {
             add(
                 &mut diagnostics,
@@ -878,11 +920,6 @@ pub fn validate_canvas_graph(
             }
         } else {
             let mut all_output_specs: Vec<Spec> = output_specs;
-            if has_callable_ref {
-                all_output_specs.push(Spec {
-                    name: "callable_ref",
-                });
-            }
             if let Some(error) = &definition.error {
                 all_output_specs.push(Spec { name: &error.name });
             }
@@ -911,7 +948,7 @@ pub fn validate_canvas_graph(
 
     let mut seen_limit_exec_pins = HashSet::new();
     let mut seen_limit_data_inputs = HashSet::new();
-    let mut seen_job_pins = HashSet::new();
+    let mut queue_consumers: HashMap<String, HashSet<String>> = HashMap::new();
     for wire in &graph.wires {
         let source = pin_info.get(wire.source_pin_id.as_str()).copied();
         let target = pin_info.get(wire.target_pin_id.as_str()).copied();
@@ -1037,6 +1074,7 @@ pub fn validate_canvas_graph(
             }
             let source_is_resource = is_resource_type(&source_type);
             let target_is_resource = is_resource_type(&target_type);
+            let target_is_queue = is_queue_type(&target_type);
             let source_script = source_node
                 .definition
                 .as_ref()
@@ -1045,11 +1083,9 @@ pub fn validate_canvas_graph(
                 .definition
                 .as_ref()
                 .is_some_and(|definition| definition.kind == crate::model::NodeKind::Script);
-            let exposed_callable_ref = source_pin.label.as_deref() == Some("callable_ref");
-            if (source_is_resource && source_script && !exposed_callable_ref)
-                || (target_is_resource && target_script)
-                || (source_is_resource && target_script)
-                || (target_is_resource && source_script && !exposed_callable_ref)
+            let mut queue_consumer: Option<(String, String)> = None;
+            if (source_is_resource && source_script)
+                || (target_is_resource && target_script && !target_is_queue)
             {
                 add(
                     &mut diagnostics,
@@ -1067,45 +1103,73 @@ pub fn validate_canvas_graph(
                     Some(wire.id.clone()),
                 );
             }
-            if source_type == "job" {
-                let outgoing = outgoing_by_pin
-                    .get(source_pin.id.as_str())
-                    .map(Vec::len)
-                    .unwrap_or(0);
-                if outgoing > 1 && !seen_job_pins.insert(source_pin.id.clone()) {
-                    // Already reported this pin.
-                } else if outgoing > 1 {
-                    add(
-                        &mut diagnostics,
-                        Severity::Error,
-                        "job-multiple-consumers",
-                        format!(
-                            "job output pin '{}' is connected to {outgoing} consumers; a job may be awaited at most once",
-                            source_pin.id
-                        ),
-                        Some(source_pin.id.clone()),
-                    );
-                }
-                let target_kind = target_node
+            if target_is_queue && target_script {
+                let queue_var = queue_variable_for_pin(
+                    graph,
+                    &pin_info,
+                    &incoming_by_pin,
+                    source_pin.id.as_str(),
+                    vars_context.map(|context| context.variables).unwrap_or(&[]),
+                );
+                let target_language = target_node
                     .definition
                     .as_ref()
-                    .map(|definition| definition.kind);
-                let allowed_consumer = target_node.title == "await"
-                    || target_kind == Some(crate::model::NodeKind::Graph)
-                    || target_node.title == "start"
-                    || target_node.title == "return";
-                if !allowed_consumer {
+                    .and_then(|definition| definition.language.as_deref());
+                if let Some(variable) = queue_var {
+                    match variable.language.as_deref() {
+                        None => add(
+                            &mut diagnostics,
+                            Severity::Error,
+                            "queue-capability-language",
+                            format!(
+                                "wire '{}' passes language-neutral queue '{}' into script node '{}'; configure the queue language and use a matching script node",
+                                wire.id, variable.name, target_node.id
+                            ),
+                            Some(wire.id.clone()),
+                        ),
+                        Some(queue_language) if Some(queue_language) != target_language => add(
+                            &mut diagnostics,
+                            Severity::Error,
+                            "queue-capability-language",
+                            format!(
+                                "wire '{}' passes {} queue '{}' into {} script node '{}'; queue and script languages must match",
+                                wire.id,
+                                queue_language,
+                                variable.name,
+                                target_language.unwrap_or("unknown-language"),
+                                target_node.id
+                            ),
+                            Some(wire.id.clone()),
+                        ),
+                        Some(_) => {
+                            queue_consumer = Some((variable.name.clone(), target_node.id.clone()));
+                        }
+                    }
+                } else {
+                    let neutral = target_language.is_none();
                     add(
                         &mut diagnostics,
                         Severity::Error,
-                        "job-consumer-invalid",
+                        "queue-capability-language",
                         format!(
-                            "wire '{}' feeds job handle into node '{}' ({}); only 'await' may consume a job handle",
-                            wire.id, target_node.id, target_node.title
+                            "wire '{}' passes a queue handle with no configured queue variable source into script node '{}'{}",
+                            wire.id,
+                            target_node.id,
+                            if neutral {
+                                "; script nodes require a language-matched configured queue"
+                            } else {
+                                ""
+                            }
                         ),
                         Some(wire.id.clone()),
                     );
                 }
+            }
+            if let Some((queue_name, consumer)) = queue_consumer {
+                queue_consumers
+                    .entry(queue_name)
+                    .or_default()
+                    .insert(consumer);
             }
         }
         if source_pin.kind == PinKind::Exec {
@@ -1147,6 +1211,71 @@ pub fn validate_canvas_graph(
                         target_pin.id
                     ),
                     Some(target_pin.id.clone()),
+                );
+            }
+        }
+    }
+
+    for (queue_name, consumers) in queue_consumers {
+        if consumers.len() > 1 {
+            let mut ids: Vec<&str> = consumers.iter().map(String::as_str).collect();
+            ids.sort_unstable();
+            add(
+                &mut diagnostics,
+                Severity::Error,
+                "queue-multiple-consumers",
+                format!(
+                    "queue '{}' is passed to multiple draining script components: {}; one consuming component per queue is supported",
+                    queue_name,
+                    ids.join(", ")
+                ),
+                None,
+            );
+        }
+    }
+    for node in &graph.nodes {
+        if node.title != "add_to_queue" {
+            continue;
+        }
+        // If a queue input connects to a known queue variable and the item
+        // input is also wired, enforce the queue element type.
+        let data_in: Vec<&CanvasPin> = count_pins(&node.pins, PinKind::Data, PinSide::Input);
+        let queue_pin = data_in
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("queue"))
+            .copied();
+        let item_pin = data_in
+            .iter()
+            .find(|pin| pin.label.as_deref() == Some("item"))
+            .copied();
+        if let (Some(qp), Some(ip)) = (queue_pin, item_pin) {
+            let queue_type = incoming_by_pin
+                .get(qp.id.as_str())
+                .and_then(|wires| wires.first())
+                .and_then(|wire| pin_info.get(wire.source_pin_id.as_str()))
+                .and_then(|(_, pin)| pin.data_type.clone());
+            let item_type = incoming_by_pin
+                .get(ip.id.as_str())
+                .and_then(|wires| wires.first())
+                .and_then(|wire| pin_info.get(wire.source_pin_id.as_str()))
+                .and_then(|(_, pin)| pin.data_type.clone());
+            if let (Some(queue_type), Some(item_type)) = (queue_type, item_type)
+                && let Some(element) = queue_element_type(&queue_type)
+                && element != "T"
+                && item_type != "T"
+                && element != item_type
+                && element != "Value"
+                && item_type != "Value"
+            {
+                add(
+                    &mut diagnostics,
+                    Severity::Error,
+                    "data-type-mismatch",
+                    format!(
+                        "add_to_queue node '{}' enqueues item type {} into {} queue",
+                        node.id, item_type, queue_type
+                    ),
+                    Some(ip.id.clone()),
                 );
             }
         }
@@ -1377,8 +1506,6 @@ mod tests {
             event_name: None,
             signal_id: None,
             event_mode: None,
-            expose_reference: None,
-            callable_frozen: None,
             variable_name: None,
         }
     }
@@ -1420,8 +1547,6 @@ mod tests {
             event_name: None,
             signal_id: None,
             event_mode: None,
-            expose_reference: None,
-            callable_frozen: None,
             variable_name: None,
         }
     }
@@ -1545,7 +1670,7 @@ mod tests {
         // Dynamic cannot target resources.
         let diagnostics = wire_diagnostics(
             source_node(Some("python"), false, false, "dynamic"),
-            target_node(Some("python"), false, false, "queue"),
+            target_node(Some("python"), false, false, "queue<Value>"),
         );
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(
@@ -1557,7 +1682,7 @@ mod tests {
 
         // Resources cannot be passed into dynamic pins.
         let diagnostics = wire_diagnostics(
-            builtin_wire_node("source", "int", "queue"),
+            builtin_wire_node("source", "int", "queue<Value>"),
             target_node(Some("python"), false, false, "dynamic"),
         );
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1591,8 +1716,6 @@ mod tests {
             event_name: None,
             signal_id: None,
             event_mode: None,
-            expose_reference: None,
-            callable_frozen: None,
             variable_name: None,
         };
         start.pins.push(CanvasPin {
@@ -1621,6 +1744,327 @@ mod tests {
                 .filter(|diagnostic| diagnostic.code == "dynamic-pin-not-allowed")
                 .count()
                 >= 2,
+            "{diagnostics:?}"
+        );
+    }
+
+    fn queue_var_node(id: &str, variable: &GraphVariableDef) -> CanvasNode {
+        let mut definition = crate::model::NodeDefinition::builtin("var", 0, 0);
+        definition.outputs = vec![crate::model::PinSpec::new("value", "queue<T>")];
+        CanvasNode {
+            id: id.into(),
+            title: "var".into(),
+            kind: CanvasNodeKind::Builtin,
+            definition: Some(definition),
+            pins: vec![CanvasPin {
+                id: format!("{id}-out"),
+                kind: PinKind::Data,
+                side: PinSide::Output,
+                label: Some(variable.name.clone()),
+                data_type: Some(variable.data_type.clone()),
+                is_error: false,
+                ordinal: 0,
+            }],
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            literal_value: None,
+            event_name: None,
+            signal_id: None,
+            event_mode: None,
+            variable_name: Some(variable.name.clone()),
+        }
+    }
+
+    fn queue_script_node(id: &str, language: &str, queue_type: &str) -> CanvasNode {
+        let definition = NodeDefinition {
+            name: id.into(),
+            language: Some(language.into()),
+            language_version: Some("1.0".into()),
+            script: Some("lib.py".into()),
+            kind: crate::model::NodeKind::Script,
+            inputs: vec![crate::model::PinSpec::new("commands", queue_type)],
+            ..NodeDefinition::builtin(id, 0, 0)
+        };
+        CanvasNode {
+            id: id.into(),
+            title: id.into(),
+            kind: CanvasNodeKind::Script,
+            definition: Some(definition),
+            pins: vec![
+                CanvasPin {
+                    id: format!("{id}-in"),
+                    kind: PinKind::Data,
+                    side: PinSide::Input,
+                    label: Some("commands".into()),
+                    data_type: Some(queue_type.into()),
+                    is_error: false,
+                    ordinal: 0,
+                },
+                CanvasPin {
+                    id: format!("{id}-out"),
+                    kind: PinKind::Data,
+                    side: PinSide::Output,
+                    label: Some("out".into()),
+                    data_type: Some("int".into()),
+                    is_error: false,
+                    ordinal: 0,
+                },
+            ],
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            literal_value: None,
+            event_name: None,
+            signal_id: None,
+            event_mode: None,
+            variable_name: None,
+        }
+    }
+
+    fn queue_variable(language: Option<&str>, data_type: &str) -> GraphVariableDef {
+        GraphVariableDef {
+            id: Some("v-q".into()),
+            name: "jobs".into(),
+            data_type: data_type.into(),
+            scope: language
+                .map(|_| "language".into())
+                .or(Some("agnostic".into())),
+            language: language.map(str::to_string),
+            declared_type: None,
+            kind: Some("queue".into()),
+            capacity: Some(64),
+            on_full: Some("error".into()),
+            initial_value: Some(serde_json::Value::Null),
+        }
+    }
+
+    fn queue_wire_graph(
+        script_language: &str,
+        queue_type: &str,
+    ) -> (CanvasGraph, GraphVariableDef) {
+        let variable = queue_variable(Some("python"), "queue<Value>");
+        let var = queue_var_node("var-q", &variable);
+        let script = queue_script_node("script", script_language, queue_type);
+        let graph = CanvasGraph {
+            nodes: vec![var, script],
+            wires: vec![crate::canvas::CanvasWire {
+                id: "wire-q".into(),
+                source_node_id: "var-q".into(),
+                source_pin_id: "var-q-out".into(),
+                target_node_id: "script".into(),
+                target_pin_id: "script-in".into(),
+                kind: PinKind::Data,
+                is_error: false,
+                data_type: Some(queue_type.into()),
+                waypoints: vec![],
+                style: crate::canvas::WireStyle::Straight,
+            }],
+            comments: vec![],
+        };
+        (graph, variable)
+    }
+
+    #[test]
+    fn queue_capability_requires_language_match_and_one_consumer() {
+        let (graph, variable) = queue_wire_graph("python", "queue<Value>");
+        let context = CanvasGraphVarsContext {
+            variables: std::slice::from_ref(&variable),
+            loaded: true,
+            signals: None,
+            signals_loaded: false,
+        };
+        let diagnostics = validate_canvas_graph(&graph, None, None, Some(&context));
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "queue-capability-language"
+                    || diagnostic.code == "resource-boundary"),
+            "{diagnostics:?}"
+        );
+
+        // Language-neutral queues stay graph-level only.
+        let neutral = queue_variable(None, "queue<Value>");
+        let context = CanvasGraphVarsContext {
+            variables: std::slice::from_ref(&neutral),
+            loaded: true,
+            signals: None,
+            signals_loaded: false,
+        };
+        let diagnostics = validate_canvas_graph(&graph, None, None, Some(&context));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "queue-capability-language"
+                    && diagnostic.message.contains("language-neutral")),
+            "{diagnostics:?}"
+        );
+
+        // Mismatched configured language is rejected.
+        let rust_queue = queue_variable(Some("rust"), "queue<int>");
+        let (rust_graph, _) = queue_wire_graph("rust", "queue<int>");
+        let context = CanvasGraphVarsContext {
+            variables: std::slice::from_ref(&rust_queue),
+            loaded: true,
+            signals: None,
+            signals_loaded: false,
+        };
+        let diagnostics = validate_canvas_graph(&rust_graph, None, None, Some(&context));
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "queue-capability-language"),
+            "{diagnostics:?}"
+        );
+        let (python_graph, _) = queue_wire_graph("python", "queue<Value>");
+        let context = CanvasGraphVarsContext {
+            variables: std::slice::from_ref(&rust_queue),
+            loaded: true,
+            signals: None,
+            signals_loaded: false,
+        };
+        let diagnostics = validate_canvas_graph(&python_graph, None, None, Some(&context));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "queue-capability-language"),
+            "{diagnostics:?}"
+        );
+
+        // Passing the same queue handle to two draining script components is rejected.
+        let variable = queue_variable(Some("python"), "queue<Value>");
+        let var = queue_var_node("var-q", &variable);
+        let first = queue_script_node("first", "python", "queue<Value>");
+        let second = queue_script_node("second", "python", "queue<Value>");
+        let graph = CanvasGraph {
+            nodes: vec![var, first, second],
+            wires: vec![
+                crate::canvas::CanvasWire {
+                    id: "wire-a".into(),
+                    source_node_id: "var-q".into(),
+                    source_pin_id: "var-q-out".into(),
+                    target_node_id: "first".into(),
+                    target_pin_id: "first-in".into(),
+                    kind: PinKind::Data,
+                    is_error: false,
+                    data_type: Some("queue<Value>".into()),
+                    waypoints: vec![],
+                    style: crate::canvas::WireStyle::Straight,
+                },
+                crate::canvas::CanvasWire {
+                    id: "wire-b".into(),
+                    source_node_id: "var-q".into(),
+                    source_pin_id: "var-q-out".into(),
+                    target_node_id: "second".into(),
+                    target_pin_id: "second-in".into(),
+                    kind: PinKind::Data,
+                    is_error: false,
+                    data_type: Some("queue<Value>".into()),
+                    waypoints: vec![],
+                    style: crate::canvas::WireStyle::Straight,
+                },
+            ],
+            comments: vec![],
+        };
+        let context = CanvasGraphVarsContext {
+            variables: std::slice::from_ref(&variable),
+            loaded: true,
+            signals: None,
+            signals_loaded: false,
+        };
+        let diagnostics = validate_canvas_graph(&graph, None, None, Some(&context));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "queue-multiple-consumers"
+                    && diagnostic.message.contains("first")
+                    && diagnostic.message.contains("second")),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn queue_item_wire_types_and_builtins() {
+        // Queue generic matching accepts queue<T>/item T builtin pins and any queue.
+        assert!(matches!(
+            check_wire_data_type("queue<Value>", "queue<T>", false, false, false, false),
+            WireDataTypeCheck::Ok
+        ));
+        assert!(matches!(
+            check_wire_data_type("int", "T", false, false, false, false),
+            WireDataTypeCheck::Ok
+        ));
+        assert!(matches!(
+            check_wire_data_type("queue<int>", "queue<string>", false, false, false, false),
+            WireDataTypeCheck::Mismatch { .. }
+        ));
+
+        let builtins = crate::catalog::builtin_nodes();
+        let add_def = builtins
+            .iter()
+            .find(|node| node.name == "add_to_queue")
+            .unwrap()
+            .clone();
+        let mut counter = 0usize;
+        let mut add = crate::canvas::create_node_from_definition(&add_def, 0.0, 0.0, |prefix| {
+            counter += 1;
+            format!("{prefix}-add-{counter}")
+        });
+        add.id = "add".into();
+        // Wire an int item into a queue<int> and verify no mismatch.
+        let item_source = builtin_wire_node("item", "int", "int");
+        let queue_source = builtin_wire_node("queue", "queue<int>", "queue<int>");
+        let queue_pin = add
+            .pins
+            .iter()
+            .find(|pin| pin.side == PinSide::Input && pin.label.as_deref() == Some("queue"))
+            .unwrap()
+            .id
+            .clone();
+        let item_pin = add
+            .pins
+            .iter()
+            .find(|pin| pin.side == PinSide::Input && pin.label.as_deref() == Some("item"))
+            .unwrap()
+            .id
+            .clone();
+        let graph = CanvasGraph {
+            nodes: vec![queue_source, item_source, add],
+            wires: vec![
+                crate::canvas::CanvasWire {
+                    id: "wire-q".into(),
+                    source_node_id: "queue".into(),
+                    source_pin_id: "queue-out".into(),
+                    target_node_id: "add".into(),
+                    target_pin_id: queue_pin,
+                    kind: PinKind::Data,
+                    is_error: false,
+                    data_type: Some("queue<int>".into()),
+                    waypoints: vec![],
+                    style: crate::canvas::WireStyle::Straight,
+                },
+                crate::canvas::CanvasWire {
+                    id: "wire-i".into(),
+                    source_node_id: "item".into(),
+                    source_pin_id: "item-out".into(),
+                    target_node_id: "add".into(),
+                    target_pin_id: item_pin,
+                    kind: PinKind::Data,
+                    is_error: false,
+                    data_type: Some("int".into()),
+                    waypoints: vec![],
+                    style: crate::canvas::WireStyle::Straight,
+                },
+            ],
+            comments: vec![],
+        };
+        let diagnostics = validate_canvas_graph(&graph, None, None, None);
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "data-type-mismatch"),
             "{diagnostics:?}"
         );
     }

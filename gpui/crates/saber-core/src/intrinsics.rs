@@ -307,8 +307,7 @@ impl IntrinsicEntry {
     /// Emits only the compiler-allowed project fields: `kind`, `intrinsic`,
     /// `exec`, `inputs`, `outputs`, plus `typeParams`, `typeConstraints`, and
     /// `effects` only when present. Listing-only metadata (`partial`,
-    /// `abstract`) is never copied, and `invocation` is omitted because floor
-    /// primitives are stateless. Every emitted pin contains only `name` and
+    /// `abstract`) is never copied. Every emitted pin contains only `name` and
     /// `type` (no defaults or mocks).
     pub fn to_project_entry_json(&self, local_key: &str) -> Result<Value, String> {
         if local_key.trim().is_empty() {

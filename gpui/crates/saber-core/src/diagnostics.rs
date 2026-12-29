@@ -546,8 +546,6 @@ mod check_report_tests {
             event_name: None,
             signal_id: None,
             event_mode: None,
-            expose_reference: None,
-            callable_frozen: None,
             variable_name: None,
         });
         graph

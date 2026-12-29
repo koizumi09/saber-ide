@@ -3,17 +3,8 @@
 //! These helpers keep inspector, picker, and catalog-card summaries consistent
 //! without depending on GPUI or other app state.
 
-use crate::model::{NodeDefinition, NodeInvocation, NominalTypeDecl, PinSpec};
+use crate::model::{NodeDefinition, NominalTypeDecl, PinSpec};
 use std::collections::BTreeMap;
-
-/// Display label for a node invocation contract; persistent nodes show a
-/// session indicator.
-pub fn format_invocation_label(invocation: NodeInvocation) -> &'static str {
-    match invocation {
-        NodeInvocation::Stateless => "stateless",
-        NodeInvocation::Persistent => "persistent session",
-    }
-}
 
 pub fn format_effects_line(effects: &[String]) -> String {
     if effects.is_empty() {
@@ -112,7 +103,6 @@ mod tests {
     #[test]
     fn formats_contract_metadata_pins_and_primitive_summary() {
         let definition = NodeDefinition {
-            invocation: NodeInvocation::Persistent,
             effects: vec!["fs.read".into(), "time".into()],
             type_params: vec!["T".into(), "U".into()],
             type_constraints: BTreeMap::from([("T".into(), vec!["int".into(), "float".into()])]),
@@ -149,14 +139,6 @@ mod tests {
             ..NodeDefinition::builtin("node", 0, 0)
         };
 
-        assert_eq!(
-            format_invocation_label(definition.invocation),
-            "persistent session"
-        );
-        assert_eq!(
-            format_invocation_label(NodeInvocation::Stateless),
-            "stateless"
-        );
         assert_eq!(format_effects_line(&definition.effects), "fs.read, time");
         assert_eq!(format_effects_line(&[]), "none");
         assert_eq!(format_type_params_line(&definition.type_params), "T, U");

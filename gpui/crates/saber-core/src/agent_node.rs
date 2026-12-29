@@ -2,7 +2,7 @@
 //! ported from `src/lib/agentNode.ts`.
 
 use crate::catalog::normalize_error_pin_type;
-use crate::model::{NodeInvocation, ProjectModel};
+use crate::model::ProjectModel;
 use crate::scaffold::{
     CreateBaseNodeInput, PreparedNodeScaffold, prepare_base_node, prepare_simple_contract_node,
     simple_contract_input, validate_base_node_input, validate_simple_contract_node,
@@ -78,7 +78,6 @@ pub fn summarize_contract(contract: &CreateBaseNodeInput) -> String {
         ),
         format!("Inputs: {}", format_pins(&contract.inputs)),
         format!("Outputs: {}", format_pins(&contract.outputs)),
-        format!("Invocation: {}", contract.invocation.as_str()),
     ];
     if contract.error_enabled {
         let error_type =
@@ -174,7 +173,7 @@ fn language_constraints(language: &str) -> Vec<&'static str> {
         "- Map catalog types to Rust as: int -> i64, float -> f64, string -> String, bytes -> Vec<u8>, Value/Error/Result<T>/nominal -> SaberValue, list<T> -> Vec<T>, map<string, T> -> HashMap<String, T>.",
         "- Return the single output directly, multiple outputs as a tuple `(T1, T2, ...)`, and zero outputs as `()`.",
         "- `Value` is the dynamic SaberValue tree with variants Null, Bool, Int, Float, String, Bytes, List, Map (stable tags: null, bool, int, float, string, bytes, list, map); `bytes` is a raw byte sequence, not text.",
-        "- Persistent nodes (`invocation: \"persistent\"`) add a leading `inbox` parameter injected by the worker harness: `pub fn name(inbox: &mut Inbox, ...) -> ...`. Use `inbox.recv()`, `inbox.try_recv()`, or `inbox.set_wakeup(...)`; each message exposes `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`, and `msg.fail(...)`.",
+        "- Queue capability inputs use `queue<T>` pins; only language-matched script components may receive queue handles (language-neutral queues stay graph-level). Event components use the component context/emitter ABI instead of the plain one-shot call shape.",
     ]
 }
 
@@ -294,11 +293,11 @@ fn compose_simple_prompt(
         format!("- language: \"{language}\""),
         "- languageVersion: string".into(),
         format!("- script: \"{script_metadata}\" (file name relative to the node directory)"),
-        "- exec: {\"in\": 0 or 1, \"out\": 0 or 1}".into(),
+        "- exec: {\"in\": n, \"out\": m} (non-negative counts; multi exec pins are supported on script/event components)".into(),
+        "- execIn / execOut (optional): arrays of unique exec pin names matching exec.in / exec.out counts; exec names can be referenced by history/events.".into(),
+        "- outputs: [{\"name\": \"result\", \"type\": \"int\"}, ...]; an output may declare \"emitsOn\": \"<execOutName>\" (or zero-based exec output index) to own that exec output's committed value.".into(),
         "- inputs: [{\"name\": \"x\", \"type\": \"int\"}, ...]".into(),
-        "- outputs: [{\"name\": \"result\", \"type\": \"int\"}, ...]".into(),
         "- error: {\"name\": \"error\", \"type\": \"Error\"} (optional; exec nodes only, requires at least one normal exec pin; payload is always the structured Error value, not a string)".into(),
-        "- invocation: \"stateless\" (default, omitted) or \"persistent\" (script nodes only, requires exec {\"in\": 1, \"out\": 1}; persistent signature adds a leading inbox parameter: Python `def name(inbox, ...)`, Rust `fn name(inbox: &mut Inbox, ...) -> ...`; use `inbox.recv()`, `inbox.try_recv()`, `inbox.set_wakeup(...)` and message fields `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`, `msg.fail(...)`)".into(),
         "- effects (optional, exec nodes only): dot-namespaced labels such as \"fs.read\", \"time\"; pure nodes (exec 0/0) must not declare effects.".into(),
         "- Prefer built-in primitives/intrinsics (e.g. int.add, string.concat, bytes.push, value.tag) for canonical operations instead of reimplementing them.".into(),
         if language == "rust" {
@@ -395,9 +394,17 @@ fn compose_expanded_prompt(
         "- Prefer built-in primitives/intrinsics (e.g. int.add, string.concat, bytes.push, value.tag) for canonical operations instead of reimplementing them."
             .into(),
     );
-    if contract.invocation == NodeInvocation::Persistent {
+    if contract.inputs.iter().any(|pin| {
+        let ty = pin.data_type.trim();
+        ty == "queue" || ty.starts_with("queue<")
+    }) || contract.exec_in > 1
+        || contract.exec_out > 1
+        || contract.outputs.iter().any(|pin| pin.emits_on.is_some())
+        || !contract.exec_in_names.is_empty()
+        || !contract.exec_out_names.is_empty()
+    {
         lines.push(
-            "- This node uses persistent invocation: keep the leading `inbox` parameter (injected by the worker harness). Use `inbox.recv()`, `inbox.try_recv()`, `inbox.set_wakeup(...)`; each message exposes `msg.op`, `msg.inputs`, `msg.args`, `msg.reply(...)`, and `msg.fail(...)`."
+            "- This event component keeps the generated `ctx`/`emit` signature: drain queue inputs through `ctx` and emit named exec outputs through `emit`."
                 .into(),
         );
     }
@@ -503,19 +510,22 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "Error".into(),
             is_abstract: false,
             comment: String::new(),
-            invocation: NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
         };
         let input = AgentNodeInput::Expanded {
             contract,
@@ -547,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_mentions_schema_v1_error_value_persistent_and_intrinsics() {
+    fn prompt_mentions_schema_v1_error_value_queue_and_intrinsics() {
         let project = project();
         let input = AgentNodeInput::Simple {
             name: "server".into(),
@@ -561,9 +571,11 @@ mod tests {
         assert!(prompt.contains("\"version\": 1"), "{prompt}");
         assert!(prompt.contains("\"type\": \"Error\""), "{prompt}");
         assert!(prompt.contains("structured Error"), "{prompt}");
-        assert!(prompt.contains("invocation"), "{prompt}");
-        assert!(prompt.contains("inbox.recv()"), "{prompt}");
-        assert!(prompt.contains("msg.reply"), "{prompt}");
+        assert!(!prompt.contains("invocation"), "{prompt}");
+        assert!(!prompt.contains("inbox.recv()"), "{prompt}");
+        assert!(prompt.contains("queue<T>"), "{prompt}");
+        assert!(prompt.contains("emitsOn"), "{prompt}");
+        assert!(prompt.contains("execIn"), "{prompt}");
         assert!(prompt.contains("Bytes"), "{prompt}");
         assert!(prompt.contains("bytes"), "{prompt}");
         assert!(prompt.contains("intrinsics"), "{prompt}");
@@ -573,29 +585,32 @@ mod tests {
             language: "python".into(),
             script_file: "server.py".into(),
             language_version: "3.14".into(),
-            exec_in: 1,
-            exec_out: 1,
+            exec_in: 2,
+            exec_out: 2,
             inputs: vec![PinInput {
-                name: "op".into(),
-                data_type: "string".into(),
+                name: "commands".into(),
+                data_type: "queue<Value>".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: Some(crate::model::EmitsOn::Name("done".into())),
             }],
             error_enabled: true,
             error_name: "error".into(),
             error_type: "string".into(),
             is_abstract: false,
             comment: String::new(),
-            invocation: NodeInvocation::Persistent,
+            exec_in_names: vec!["start".into(), "wake".into()],
+            exec_out_names: vec!["end".into(), "done".into()],
         };
         let summary = summarize_contract(&contract);
-        assert!(summary.contains("Invocation: persistent"), "{summary}");
+        assert!(!summary.contains("Invocation"), "{summary}");
         assert!(summary.contains("Error output: error: Error"), "{summary}");
         let expanded = AgentNodeInput::Expanded {
             contract,
@@ -604,7 +619,8 @@ mod tests {
         };
         let prepared = prepare_agent_node(&project, "nodes", &expanded, None, None).unwrap();
         let prompt = compose_agent_prompt("/project", "nodes", &expanded, &prepared);
-        assert!(prompt.contains("persistent invocation"), "{prompt}");
-        assert!(prompt.contains("inbox.recv()"), "{prompt}");
+        assert!(prompt.contains("ctx`/`emit`"), "{prompt}");
+        assert!(!prompt.contains("inbox.recv()"), "{prompt}");
+        assert!(!prompt.contains("persistent invocation"), "{prompt}");
     }
 }

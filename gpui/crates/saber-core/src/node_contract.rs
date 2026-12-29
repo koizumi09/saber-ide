@@ -2,15 +2,12 @@
 
 use crate::catalog::{
     basename, escapes_root, is_absolute_path, normalize_effects_for_exec, normalize_error_pin_type,
-    normalize_relative_path, resolve_relative, validate_invocation_for_node,
-    validate_pin_value_class_for_type,
+    normalize_relative_path, resolve_relative, validate_pin_value_class_for_type,
 };
 use crate::graph_node::{GraphNodeInput, GraphNodeMode, validate_graph_node_edit_input};
-use crate::model::{
-    ExecSpec, NodeDefinition, NodeInvocation, NodeKind, NominalTypeDecl, ProjectModel,
-};
+use crate::model::{EmitsOn, ExecSpec, NodeDefinition, NodeKind, NominalTypeDecl, ProjectModel};
 use crate::scaffold::{
-    PinInput, is_language_keyword, is_node_identifier, script_extension,
+    PinInput, is_language_keyword, is_node_identifier, script_extension, validate_exec_names,
     validate_pin_type_for_node_context,
 };
 use crate::schema::is_reserved_type_name;
@@ -36,7 +33,8 @@ pub struct NodeContractEditInput {
     pub error_enabled: bool,
     pub error_name: String,
     pub error_type: String,
-    pub invocation: NodeInvocation,
+    pub exec_in_names: Vec<String>,
+    pub exec_out_names: Vec<String>,
     pub effects: Vec<String>,
     pub type_params: Vec<String>,
 }
@@ -166,6 +164,84 @@ fn filtered_type_constraints(existing: Option<&Value>, type_params: &[String]) -
     }
 }
 
+fn is_queue_pin_type(data_type: &str) -> bool {
+    let trimmed = data_type.trim();
+    trimmed == "queue" || trimmed.starts_with("queue<")
+}
+
+fn validate_pin_emits_on(
+    pin: &PinInput,
+    exec_out: u8,
+    exec_out_names: &[String],
+    is_output: bool,
+) -> Option<String> {
+    let emits_on = pin.emits_on.as_ref()?;
+    if !is_output {
+        return Some(format!(
+            "Input pin '{}': emitsOn is only allowed on output pins",
+            pin.name.trim()
+        ));
+    }
+    match emits_on {
+        EmitsOn::Name(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                Some(format!(
+                    "Output pin '{}': emitsOn name must not be empty",
+                    pin.name.trim()
+                ))
+            } else if exec_out_names.iter().any(|item| item == trimmed) {
+                None
+            } else if exec_out_names.is_empty() {
+                Some(format!(
+                    "Output pin '{}': emitsOn '{}' requires execOut names on the node",
+                    pin.name.trim(),
+                    trimmed
+                ))
+            } else {
+                Some(format!(
+                    "Output pin '{}': unknown emitsOn execOut name '{}'",
+                    pin.name.trim(),
+                    trimmed
+                ))
+            }
+        }
+        EmitsOn::Index(index) => {
+            if *index < exec_out as usize {
+                None
+            } else {
+                Some(format!(
+                    "Output pin '{}': emitsOn index {index} is out of range (exec declares {exec_out} output(s))",
+                    pin.name.trim()
+                ))
+            }
+        }
+    }
+}
+
+fn validate_contract_exec_names(
+    exec: ExecSpec,
+    input: &NodeContractEditInput,
+    errors: &mut Vec<String>,
+) -> (Vec<String>, Vec<String>) {
+    let exec_in_names = match validate_exec_names(&input.exec_in_names, exec.exec_in, "execIn") {
+        Ok(names) => names,
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
+    let exec_out_names = match validate_exec_names(&input.exec_out_names, exec.exec_out, "execOut")
+    {
+        Ok(names) => names,
+        Err(error) => {
+            errors.push(error);
+            Vec::new()
+        }
+    };
+    (exec_in_names, exec_out_names)
+}
+
 fn validate_script_contract(
     project: &ProjectModel,
     definition: &NodeDefinition,
@@ -184,21 +260,11 @@ fn validate_script_contract(
     if input.language_version.trim().is_empty() {
         errors.push("Language version is required.".into());
     }
-    if input.exec_in > 1 {
-        errors.push("Exec input count must be 0 or 1.".into());
-    }
-    if input.exec_out > 1 {
-        errors.push("Exec output count must be 0 or 1.".into());
-    }
     let exec = ExecSpec {
         exec_in: input.exec_in as usize,
         exec_out: input.exec_out as usize,
     };
-    if let Err(error) =
-        validate_invocation_for_node(input.invocation, NodeKind::Script, false, exec)
-    {
-        errors.push(format!("Invocation: {error}"));
-    }
+    let (_exec_in_names, exec_out_names) = validate_contract_exec_names(exec, input, &mut errors);
     let (type_params, type_param_errors) =
         normalized_contract_type_params(&input.type_params, definition);
     errors.extend(type_param_errors);
@@ -247,10 +313,6 @@ fn validate_script_contract(
         let data_type = pin.data_type.trim();
         if name.is_empty() {
             errors.push(format!("{prefix} name is required."));
-        } else if input.invocation == NodeInvocation::Persistent && name == "inbox" {
-            errors.push(format!(
-                "{prefix} name 'inbox' is reserved for the persistent invocation inbox parameter."
-            ));
         } else if !is_node_identifier(name) {
             errors.push(format!(
                 "{prefix} name '{name}' must be a valid {label} identifier."
@@ -270,6 +332,9 @@ fn validate_script_contract(
             &definition.types,
         ) {
             errors.push(format!("{prefix} type: {error}"));
+        }
+        if let Some(error) = validate_pin_emits_on(pin, input.exec_out, &exec_out_names, false) {
+            errors.push(error);
         }
     }
 
@@ -293,6 +358,14 @@ fn validate_script_contract(
             &definition.types,
         ) {
             errors.push(format!("{prefix} type: {error}"));
+        }
+        if is_queue_pin_type(data_type) {
+            errors.push(format!(
+                "{prefix} type: queue capability pins are only allowed on script node inputs"
+            ));
+        }
+        if let Some(error) = validate_pin_emits_on(pin, input.exec_out, &exec_out_names, true) {
+            errors.push(error);
         }
     }
 
@@ -374,10 +447,6 @@ pub fn validate_node_contract_edit(
     let mut errors = validate_node_identity(project, definition, input);
     match definition.kind {
         NodeKind::Graph => {
-            if input.invocation == NodeInvocation::Persistent {
-                errors.push("Persistent invocation is supported only for script nodes.".into());
-                return errors;
-            }
             let mode = if input.exec_in == 0 && input.exec_out == 0 {
                 GraphNodeMode::Pure
             } else {
@@ -420,6 +489,34 @@ pub fn validate_node_contract_edit(
                     exec_out: 1,
                 }
             };
+            let (_exec_in_names, exec_out_names) =
+                validate_contract_exec_names(exec, input, &mut errors);
+            for (index, pin) in input.inputs.iter().enumerate() {
+                if let Some(error) =
+                    validate_pin_emits_on(pin, input.exec_out, &exec_out_names, false)
+                {
+                    errors.push(error);
+                }
+                if is_queue_pin_type(&pin.data_type) {
+                    errors.push(format!(
+                        "Input {} type: queue capability pins are only allowed on script node inputs",
+                        index + 1
+                    ));
+                }
+            }
+            for (index, pin) in input.outputs.iter().enumerate() {
+                if let Some(error) =
+                    validate_pin_emits_on(pin, input.exec_out, &exec_out_names, true)
+                {
+                    errors.push(error);
+                }
+                if is_queue_pin_type(&pin.data_type) {
+                    errors.push(format!(
+                        "Output {} type: queue capability pins are only allowed on script node inputs",
+                        index + 1
+                    ));
+                }
+            }
             if let Err(error) = normalize_contract_effects(exec, &input.effects) {
                 errors.push(error);
             }
@@ -496,6 +593,9 @@ fn preserve_pin_metadata(pins: &[PinInput], existing_raw: Option<&Value>) -> Val
                 {
                     object.insert("valueClass".into(), json!(value_class));
                 }
+                if let Some(emits_on) = &pin.emits_on {
+                    object.insert("emitsOn".into(), json!(emits_on));
+                }
                 Value::Object(object)
             })
             .collect(),
@@ -534,17 +634,13 @@ pub fn update_existing_node_contract(
     let mut metadata = existing.clone();
     metadata.remove("abstract");
     let exec = if definition.kind == NodeKind::Graph {
-        let (exec_in, exec_out) = if input.exec_in == 0 && input.exec_out == 0 {
-            (0, 0)
-        } else {
-            (1, 1)
-        };
-        if input.invocation == NodeInvocation::Persistent {
-            return Err(
-                "Invocation: persistent invocation is supported only for script nodes".into(),
-            );
+        if (input.exec_in, input.exec_out) != (0, 0) && (input.exec_in, input.exec_out) != (1, 1) {
+            return Err("Graph nodes must have exec in/out of 0/0 (pure) or 1/1 (control).".into());
         }
-        ExecSpec { exec_in, exec_out }
+        ExecSpec {
+            exec_in: input.exec_in as usize,
+            exec_out: input.exec_out as usize,
+        }
     } else {
         ExecSpec {
             exec_in: input.exec_in as usize,
@@ -586,7 +682,6 @@ pub fn update_existing_node_contract(
             "outputs".into(),
             preserve_pin_metadata(&input.outputs, existing.get("outputs")),
         );
-        metadata.remove("invocation");
         if input.error_enabled && exec.exec_in == 1 && exec.exec_out == 1 {
             let error_type = normalize_error_pin_type(&input.error_type)
                 .map_err(|error| format!("Error pin type: {error}"))?;
@@ -645,13 +740,19 @@ pub fn update_existing_node_contract(
         } else {
             metadata.remove("error");
         }
-        validate_invocation_for_node(input.invocation, NodeKind::Script, false, exec)
-            .map_err(|error| format!("Invocation: {error}"))?;
-        if input.invocation == NodeInvocation::Persistent {
-            metadata.insert("invocation".into(), json!("persistent"));
-        } else {
-            metadata.remove("invocation");
-        }
+    }
+    metadata.remove("invocation");
+    let exec_in_names = validate_exec_names(&input.exec_in_names, exec.exec_in, "execIn")?;
+    let exec_out_names = validate_exec_names(&input.exec_out_names, exec.exec_out, "execOut")?;
+    if exec_in_names.is_empty() {
+        metadata.remove("execIn");
+    } else {
+        metadata.insert("execIn".into(), json!(exec_in_names));
+    }
+    if exec_out_names.is_empty() {
+        metadata.remove("execOut");
+    } else {
+        metadata.insert("execOut".into(), json!(exec_out_names));
     }
     if type_params.is_empty() {
         metadata.remove("typeParams");
@@ -780,7 +881,8 @@ mod tests {
             intrinsic: None,
             type_params: Vec::new(),
             effects: Vec::new(),
-            invocation: crate::model::NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             type_constraints: std::collections::BTreeMap::new(),
             types: Vec::new(),
             catalog_path: Some(".saber".into()),
@@ -806,17 +908,20 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
             error_type: "Error".into(),
-            invocation: NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             effects: Vec::new(),
             type_params: Vec::new(),
         }
@@ -891,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_persistent_invocation_and_preserves_metadata() {
+    fn supports_exec_names_emits_on_and_removes_legacy_invocation_metadata() {
         let catalog = r#"{
           "version": 1,
           "nodes": {
@@ -900,6 +1005,7 @@ mod tests {
               "languageVersion": "3.14",
               "script": "scripts/math.py",
               "exec": { "in": 1, "out": 1 },
+              "invocation": "persistent",
               "effects": ["time"],
               "inputs": [{ "name": "x", "type": "int" }],
               "outputs": [{ "name": "result", "type": "int" }]
@@ -909,53 +1015,42 @@ mod tests {
         let project = project();
         let definition = definition();
         let mut edit = input();
-        edit.invocation = NodeInvocation::Persistent;
+        edit.exec_in = 2;
+        edit.exec_out = 2;
+        edit.exec_in_names = vec!["start".into(), "wake".into()];
+        edit.exec_out_names = vec!["end".into(), "button_clicked".into()];
+        edit.outputs[0].emits_on = Some(crate::model::EmitsOn::Name("button_clicked".into()));
         edit.effects = vec!["time".into()];
-        assert!(validate_node_contract_edit(&project, &definition, &edit).is_empty());
+        assert!(
+            validate_node_contract_edit(&project, &definition, &edit).is_empty(),
+            "{:?}",
+            validate_node_contract_edit(&project, &definition, &edit)
+        );
         let updated = update_existing_node_contract(catalog, &definition, &edit).unwrap();
         let parsed: Value = serde_json::from_str(&updated).unwrap();
         let node = &parsed["nodes"]["increment"];
-        assert_eq!(node["invocation"], "persistent");
+        assert!(node.get("invocation").is_none());
+        assert_eq!(node["execIn"], json!(["start", "wake"]));
+        assert_eq!(node["execOut"], json!(["end", "button_clicked"]));
+        assert_eq!(node["outputs"][0]["emitsOn"], "button_clicked");
         assert_eq!(node["effects"][0], "time");
 
-        edit.invocation = NodeInvocation::Stateless;
-        let updated = update_existing_node_contract(catalog, &definition, &edit).unwrap();
-        let parsed: Value = serde_json::from_str(&updated).unwrap();
-        assert!(parsed["nodes"]["increment"].get("invocation").is_none());
-
-        // Removing invocation from a previously-persistent entry.
-        edit.invocation = NodeInvocation::Persistent;
-        let persistent = update_existing_node_contract(catalog, &definition, &edit).unwrap();
-        edit.invocation = NodeInvocation::Stateless;
-        let cleared = update_existing_node_contract(&persistent, &definition, &edit).unwrap();
-        let parsed: Value = serde_json::from_str(&cleared).unwrap();
-        assert!(parsed["nodes"]["increment"].get("invocation").is_none());
-
-        // Persistent requires exec 1/1 and accepts no input named inbox.
-        let mut bad_exec = edit.clone();
-        bad_exec.invocation = NodeInvocation::Persistent;
-        bad_exec.exec_in = 0;
-        let errors = validate_node_contract_edit(&project, &definition, &bad_exec).join("\n");
+        let mut bad_names = edit.clone();
+        bad_names.exec_in_names = vec!["start".into()];
+        let errors = validate_node_contract_edit(&project, &definition, &bad_names).join("\n");
         assert!(
-            errors.contains("Invocation") && errors.contains("exec"),
+            errors.contains("execIn") && errors.contains("exec"),
             "{errors}"
         );
-        assert!(update_existing_node_contract(catalog, &definition, &bad_exec).is_err());
+        assert!(update_existing_node_contract(catalog, &definition, &bad_names).is_err());
 
-        let mut inbox_pin = edit.clone();
-        inbox_pin.invocation = NodeInvocation::Persistent;
-        inbox_pin.inputs[0].name = "inbox".into();
-        let errors = validate_node_contract_edit(&project, &definition, &inbox_pin).join("\n");
-        assert!(errors.contains("reserved"), "{errors}");
-
-        // Graph nodes cannot opt into persistent invocation.
-        let mut graph = definition.clone();
-        graph.kind = NodeKind::Graph;
-        graph.graph = Some("scripts/graph.excalidraw".into());
-        let mut graph_edit = edit.clone();
-        graph_edit.invocation = NodeInvocation::Persistent;
-        let errors = validate_node_contract_edit(&project, &graph, &graph_edit).join("\n");
-        assert!(errors.contains("script nodes"), "{errors}");
+        let mut bad_emits = edit.clone();
+        bad_emits.outputs[0].emits_on = Some(crate::model::EmitsOn::Name("missing".into()));
+        let errors = validate_node_contract_edit(&project, &definition, &bad_emits).join("\n");
+        assert!(
+            errors.contains("emitsOn") && errors.contains("missing"),
+            "{errors}"
+        );
     }
 
     #[test]
@@ -1106,7 +1201,7 @@ mod tests {
         graph_def.kind = NodeKind::Graph;
         graph_def.graph = Some("scripts/graph.excalidraw".into());
         let mut graph_edit = input();
-        graph_edit.invocation = NodeInvocation::Persistent;
+        graph_edit.exec_in = 2;
         assert!(update_existing_node_contract(catalog, &graph_def, &graph_edit).is_err());
 
         // Pure graph nodes cannot declare effects either.

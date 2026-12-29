@@ -1,11 +1,11 @@
 //! Node metadata and value-class parsing for `.saber` schema v1.
 //!
-//! Covers `typeParams`, `effects`, `invocation`, `typeConstraints`, and
+//! Covers `typeParams`, `effects`, `typeConstraints`, and
 //! `valueClass` validation. These checks are intentionally lightweight and
 //! local to the IDE; the Saber compiler still performs authoritative
 //! validation when a project is checked or run.
 
-use crate::model::{ExecSpec, NodeInvocation, NominalTypeDecl};
+use crate::model::{ExecSpec, NominalTypeDecl};
 use crate::schema::{is_reserved_type_name, type_system};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -80,52 +80,6 @@ pub fn normalize_effects_for_exec(
         return Err("pure nodes (exec 0/0) must not declare effects".into());
     }
     Ok(normalized)
-}
-
-/// Parse a textual invocation value (`stateless` or `persistent`).
-pub fn parse_invocation(text: &str) -> Result<NodeInvocation, String> {
-    match text {
-        "stateless" => Ok(NodeInvocation::Stateless),
-        "persistent" => Ok(NodeInvocation::Persistent),
-        _ => Err(format!(
-            "invocation must be 'stateless' or 'persistent', got '{text}'"
-        )),
-    }
-}
-
-/// Normalize an optional invocation field; absent defaults to stateless.
-pub fn normalize_invocation(raw: Option<&str>) -> Result<NodeInvocation, String> {
-    match raw {
-        None => Ok(NodeInvocation::Stateless),
-        Some(text) => parse_invocation(text),
-    }
-}
-
-/// Validate an invocation choice against a node's kind, abstract modifier, and
-/// exec contract. Persistent invocation is script-only, cannot be abstract,
-/// and requires `exec { in: 1, out: 1 }`.
-pub fn validate_invocation_for_node(
-    invocation: NodeInvocation,
-    kind: crate::model::NodeKind,
-    is_abstract: bool,
-    exec: ExecSpec,
-) -> Result<(), String> {
-    if invocation == NodeInvocation::Stateless {
-        return Ok(());
-    }
-    if kind != crate::model::NodeKind::Script {
-        return Err("persistent invocation is supported only for script nodes".into());
-    }
-    if is_abstract {
-        return Err("persistent invocation is not allowed on abstract nodes".into());
-    }
-    if exec.exec_in != 1 || exec.exec_out != 1 {
-        return Err(format!(
-            "persistent invocation requires an exec interface of exec {{in: 1, out: 1}} (got {}/{})",
-            exec.exec_in, exec.exec_out
-        ));
-    }
-    Ok(())
 }
 
 /// Validate a value-class vocabulary name (`copy`, `immutable`, `shared`,
@@ -221,28 +175,6 @@ pub(super) fn parse_effects_value(
     normalize_effects(&labels).map_err(|error| format!("{context}.{error}"))
 }
 
-pub(super) fn parse_invocation_value(
-    raw: Option<&Value>,
-    context: &str,
-    exec: ExecSpec,
-    kind: crate::model::NodeKind,
-    is_abstract: bool,
-) -> Result<NodeInvocation, String> {
-    let invocation = match raw {
-        None => NodeInvocation::Stateless,
-        Some(Value::String(text)) => normalize_invocation(Some(text.as_str()))
-            .map_err(|error| format!("{context}.{error}"))?,
-        Some(_) => {
-            return Err(format!(
-                "{context}.invocation must be 'stateless' or 'persistent'"
-            ));
-        }
-    };
-    validate_invocation_for_node(invocation, kind, is_abstract, exec)
-        .map_err(|error| format!("{context}.invocation: {error}"))?;
-    Ok(invocation)
-}
-
 pub(super) fn parse_type_constraints_value(
     raw: Option<&Value>,
     context: &str,
@@ -324,6 +256,16 @@ pub(super) fn validate_pin_value_class(
             "{context}.valueClass: dynamic pins have fixed valueClass 'immutable' and cannot declare valueClass '{text}'"
         ));
     }
+    let schema = type_system();
+    if let CType::Queue(_) = parsed_type {
+        let expected = schema.value_class("queue").unwrap_or("shared");
+        if class != expected {
+            return Err(format!(
+                "{context}.valueClass: resource type 'queue<T>' has fixed valueClass '{expected}', got '{text}'"
+            ));
+        }
+        return Ok(());
+    }
     if !matches!(parsed_type, CType::List(_) | CType::Map(_))
         && parsed_type.contains_type_param(type_params)
     {
@@ -331,20 +273,6 @@ pub(super) fn validate_pin_value_class(
             return Err(format!(
                 "{context}.valueClass: generic/type-parameter pin '{}' supports 'immutable' or 'copy', got '{text}'",
                 parsed_type.format()
-            ));
-        }
-        return Ok(());
-    }
-    let schema = type_system();
-    if let CType::Resource(name) = parsed_type {
-        let Some(expected) = schema.value_class(name) else {
-            return Err(format!(
-                "{context}: unknown resource type '{name}' has no value class"
-            ));
-        };
-        if class != expected {
-            return Err(format!(
-                "{context}.valueClass: resource type '{name}' has fixed valueClass '{expected}', got '{text}'"
             ));
         }
         return Ok(());

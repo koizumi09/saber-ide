@@ -6,7 +6,7 @@
 //! entry from the script. All operations are pure text transforms so the app
 //! layer can validate, write both files, and reload the project model.
 
-use crate::model::{NodeDefinition, NodeInvocation, NodeKind, PinSpec, ProjectModel};
+use crate::model::{NodeDefinition, NodeKind, PinSpec, ProjectModel};
 use crate::node_contract::{
     NodeContractEditInput, script_relative_name, update_existing_node_contract,
     validate_node_contract_edit,
@@ -51,6 +51,7 @@ fn pin_input(pin: &PinSpec) -> PinInput {
         data_type: pin.data_type.clone(),
         mock: None,
         value_class: pin.value_class.clone(),
+        emits_on: pin.emits_on.clone(),
     }
 }
 
@@ -60,6 +61,7 @@ fn pin_input_with_type(name: String, data_type: String, existing: Option<&PinSpe
         data_type,
         mock: None,
         value_class: existing.and_then(|pin| pin.value_class.clone()),
+        emits_on: existing.and_then(|pin| pin.emits_on.clone()),
     }
 }
 
@@ -92,7 +94,8 @@ pub fn contract_input_from_definition(definition: &NodeDefinition) -> NodeContra
             .as_ref()
             .map(|pin| pin.data_type.clone())
             .unwrap_or_else(|| "Error".into()),
-        invocation: definition.invocation,
+        exec_in_names: definition.exec_in_names.clone(),
+        exec_out_names: definition.exec_out_names.clone(),
         effects: definition.effects.clone(),
         type_params: definition.type_params.clone(),
     }
@@ -121,7 +124,6 @@ pub fn signature_from_contract(input: &NodeContractEditInput) -> ScriptSignature
         name: String::new(),
         params,
         output,
-        persistent: input.invocation == NodeInvocation::Persistent,
     }
 }
 
@@ -268,23 +270,11 @@ pub fn contract_from_script_signature(
         })
         .collect();
 
-    let invocation = if signature.persistent {
-        NodeInvocation::Persistent
-    } else {
-        NodeInvocation::Stateless
-    };
     let exec_in = definition.exec.exec_in.min(255) as u8;
     let exec_out = definition.exec.exec_out.min(255) as u8;
-    let (exec_in, exec_out) = if signature.persistent && exec_in == 0 && exec_out == 0 {
-        warnings.push("Persistent script invocation requires exec 1/1; updated exec pins.".into());
-        (1u8, 1u8)
-    } else {
-        (exec_in, exec_out)
-    };
     let mut input = contract_input_from_definition(definition);
     input.inputs = inputs;
     input.outputs = outputs;
-    input.invocation = invocation;
     input.exec_in = exec_in;
     input.exec_out = exec_out;
     input.error_enabled = definition.error.is_some() && (exec_in > 0 || exec_out > 0);
@@ -386,7 +376,6 @@ pub fn annotate_script_from_contract(
         name: function.to_string(),
         params,
         output,
-        persistent: definition.invocation == NodeInvocation::Persistent,
     };
     apply_signature(language, script_source, function, &target).map_err(|error| error.to_string())
 }
@@ -494,12 +483,14 @@ mod tests {
             data_type: "float".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         input.outputs = vec![PinInput {
             name: "result".into(),
             data_type: "dynamic".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         }];
         let result =
             apply_contract_edit_texts(&project, &definition, &catalog, Some(script), &input)

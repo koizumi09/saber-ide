@@ -103,6 +103,7 @@ fn normalize_pins(pins: &[PinInput]) -> Vec<PinInput> {
             data_type: pin.data_type.trim().to_string(),
             mock: pin.mock.clone(),
             value_class: pin.value_class.clone(),
+            emits_on: None,
         })
         .collect()
 }
@@ -149,6 +150,7 @@ pub fn extract_graph_node_interface(graph: &CanvasGraph) -> GraphNodeInterface {
                     data_type: pin.data_type.as_deref().unwrap_or("").trim().to_string(),
                     mock: None,
                     value_class: None,
+                    emits_on: None,
                 })
                 .collect()
         })
@@ -171,6 +173,7 @@ pub fn extract_graph_node_interface(graph: &CanvasGraph) -> GraphNodeInterface {
                     data_type: pin.data_type.as_deref().unwrap_or("").trim().to_string(),
                     mock: None,
                     value_class: None,
+                    emits_on: None,
                 })
                 .collect()
         })
@@ -501,8 +504,6 @@ fn stub_node(
         event_name: None,
         signal_id: None,
         event_mode: None,
-        expose_reference: None,
-        callable_frozen: None,
         variable_name,
     }
 }
@@ -840,12 +841,14 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             outputs: vec![PinInput {
                 name: "result".into(),
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }],
             error_enabled: false,
             error_name: "error".into(),
@@ -881,8 +884,6 @@ mod tests {
                     event_name: None,
                     signal_id: None,
                     event_mode: None,
-                    expose_reference: None,
-                    callable_frozen: None,
                     variable_name: None,
                 },
                 CanvasNode {
@@ -907,8 +908,6 @@ mod tests {
                     event_name: None,
                     signal_id: None,
                     event_mode: None,
-                    expose_reference: None,
-                    callable_frozen: None,
                     variable_name: None,
                 },
             ],
@@ -923,6 +922,7 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }]
         );
         assert_eq!(
@@ -932,6 +932,7 @@ mod tests {
                 data_type: "int".into(),
                 mock: None,
                 value_class: None,
+                emits_on: None,
             }]
         );
         assert!(interface.warnings.is_empty());
@@ -969,6 +970,7 @@ mod tests {
             data_type: "int".into(),
             mock: None,
             value_class: None,
+            emits_on: None,
         });
         broken.error_enabled = true;
         broken.error_name = "result".into();
@@ -1020,7 +1022,8 @@ mod tests {
             intrinsic: None,
             type_params: Vec::new(),
             effects: Vec::new(),
-            invocation: crate::model::NodeInvocation::Stateless,
+            exec_in_names: Vec::new(),
+            exec_out_names: Vec::new(),
             type_constraints: std::collections::BTreeMap::new(),
             types: Vec::new(),
             catalog_path: Some("graphs/.saber".into()),

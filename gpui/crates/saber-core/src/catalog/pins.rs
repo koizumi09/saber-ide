@@ -4,7 +4,7 @@
 //! primitive types. Nominal/generic defaults and mocks are preserved for IDE
 //! editing and left to the compiler for full validation.
 
-use crate::model::{ExecSpec, IssueSeverity, NodeIssue, PinSpec};
+use crate::model::{EmitsOn, ExecSpec, IssueSeverity, NodeIssue, PinSpec};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -84,7 +84,7 @@ fn is_canonical_coercible_type(ty: &CType) -> bool {
             true
         }
         CType::List(item) | CType::Map(item) => is_canonical_coercible_type(item),
-        CType::Resource(_) | CType::Nominal { .. } | CType::Dynamic => false,
+        CType::Queue(_) | CType::Nominal { .. } | CType::Dynamic => false,
     }
 }
 
@@ -94,6 +94,8 @@ pub(super) fn parse_pins(
     issues: &mut Vec<NodeIssue>,
     allow_defaults: bool,
     allow_mocks: bool,
+    exec: &ExecSpec,
+    exec_out_names: &[String],
     registry: &CatalogTypeRegistry,
     type_params: &[String],
 ) -> Vec<PinSpec> {
@@ -125,6 +127,7 @@ pub(super) fn parse_pins(
                 && key != "default"
                 && key != "mock"
                 && key != "valueClass"
+                && key != "emitsOn"
             {
                 add_issue(
                     issues,
@@ -197,6 +200,82 @@ pub(super) fn parse_pins(
         };
         let mut pin = PinSpec::new(&name, &data_type);
         pin.value_class = value_class;
+        if let Some(raw_emits) = obj.get("emitsOn") {
+            if allow_defaults {
+                add_issue(
+                    issues,
+                    IssueSeverity::Error,
+                    "invalid-emits-on",
+                    format!("{context}.emitsOn: emitsOn is only allowed on output pins"),
+                );
+            } else {
+                match raw_emits {
+                    Value::String(name_text) => {
+                        let trimmed = name_text.trim();
+                        if trimmed.is_empty() {
+                            add_issue(
+                                issues,
+                                IssueSeverity::Error,
+                                "invalid-emits-on",
+                                format!("{context}.emitsOn must not be empty"),
+                            );
+                        } else if exec_out_names.iter().any(|item| item == trimmed) {
+                            pin.emits_on = Some(EmitsOn::Name(trimmed.to_string()));
+                        } else if exec_out_names.is_empty() {
+                            add_issue(
+                                issues,
+                                IssueSeverity::Error,
+                                "invalid-emits-on",
+                                format!(
+                                    "{context}.emitsOn: '{trimmed}' requires an execOut name array on the node"
+                                ),
+                            );
+                        } else {
+                            add_issue(
+                                issues,
+                                IssueSeverity::Error,
+                                "invalid-emits-on",
+                                format!(
+                                    "{context}.emitsOn: unknown execOut name '{trimmed}' (declared: {})",
+                                    exec_out_names.join(", ")
+                                ),
+                            );
+                        }
+                    }
+                    Value::Number(number) => {
+                        let index = number.as_u64().and_then(|v| usize::try_from(v).ok());
+                        match index {
+                            Some(index) if index < exec.exec_out => {
+                                pin.emits_on = Some(EmitsOn::Index(index));
+                            }
+                            Some(index) => add_issue(
+                                issues,
+                                IssueSeverity::Error,
+                                "invalid-emits-on",
+                                format!(
+                                    "{context}.emitsOn: exec output index {index} is out of range (node declares {} exec output(s))",
+                                    exec.exec_out
+                                ),
+                            ),
+                            None => add_issue(
+                                issues,
+                                IssueSeverity::Error,
+                                "invalid-emits-on",
+                                format!(
+                                    "{context}.emitsOn must be an execOut name or exec output index"
+                                ),
+                            ),
+                        }
+                    }
+                    _ => add_issue(
+                        issues,
+                        IssueSeverity::Error,
+                        "invalid-emits-on",
+                        format!("{context}.emitsOn must be an execOut name or exec output index"),
+                    ),
+                }
+            }
+        }
         if let Some(default) = obj.get("default") {
             if !allow_defaults {
                 add_issue(
