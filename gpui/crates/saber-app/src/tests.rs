@@ -1362,16 +1362,21 @@ fn new_node_exec_names_emits_on_and_event_component_scaffold() {
     assert_eq!(prepared.metadata["outputs"][0]["emitsOn"], "button_clicked");
     assert_eq!(prepared.metadata["error"]["type"], "Error");
     assert_eq!(prepared.metadata["error"]["name"], "failure");
-    // Event components scaffold the ctx/emit ABI.
+    // Event components scaffold the ctx component ABI.
     assert!(
         prepared
             .script_content
-            .contains("def add_one(ctx, emit) -> None:"),
+            .contains("def add_one(ctx) -> None:"),
         "{}",
         prepared.script_content
     );
     assert!(prepared.script_content.contains("Event component ABI"));
-    assert!(prepared.script_content.contains("button_clicked"));
+    assert!(
+        prepared
+            .script_content
+            .contains("ctx.emit(\"button_clicked\"")
+    );
+    assert!(!prepared.script_content.contains("ctx.drain"));
     assert!(!prepared.script_content.contains("inbox"));
 
     // Mismatched exec name counts surface validation errors.
@@ -1393,7 +1398,7 @@ fn new_node_exec_names_emits_on_and_event_component_scaffold() {
     state.set_exec_out_count(1);
     assert_eq!(state.outputs[0].emits_on.value, "");
 
-    // Rust event component scaffold uses structured Error pin and ctx/emit.
+    // Rust event component scaffold uses structured Error pin and the ctx ABI.
     let mut rust = NewNodeState::new(String::new(), None);
     rust.agent_enabled = false;
     rust.name = TextField::new("server");
@@ -1415,10 +1420,11 @@ fn new_node_exec_names_emits_on_and_event_component_scaffold() {
     assert!(
         prepared
             .script_content
-            .contains("pub fn server(ctx: &mut ComponentContext, emit: &mut EventEmitter) -> ()"),
+            .contains("pub fn server(ctx: &mut ComponentContext) -> SaberValue"),
         "{}",
         prepared.script_content
     );
+    assert!(!prepared.script_content.contains("EventEmitter"));
 }
 
 #[test]

@@ -177,6 +177,22 @@ fn language_constraints(language: &str) -> Vec<&'static str> {
     ]
 }
 
+fn component_abi_constraints(language: &str) -> Vec<&'static str> {
+    if language == "rust" {
+        vec![
+            "- Event component signature is `pub fn <name>(ctx: &mut ComponentContext) -> <exec-out-0 data outputs>`; there is no separate emit/EventEmitter parameter.",
+            "- Receive commands with `ctx.recv()` / `ctx.try_recv()`; optionally register `ctx.set_wakeup(callback)`. Read drained queue batches with `cmd.typed_queue::<T>(\"pin\")` or `cmd.queue(\"pin\")`.",
+            "- Emit non-default exec outputs with `ctx.emit(\"<execOutName>\", value)` / `ctx.emit_at(ordinal, value)`; the function return value populates exec output 0's owned data outputs.",
+        ]
+    } else {
+        vec![
+            "- Event component signature is `def <name>(ctx):` (single ctx parameter; there is no separate emit parameter).",
+            "- Receive commands with `cmd = ctx.recv()` / `ctx.try_recv()`; optionally install `ctx.set_wakeup(callback)`. Drained queue batches are `cmd.queue(\"pin\").items` and `.closed`.",
+            "- Emit non-default exec outputs with `ctx.emit(\"<execOutName>\", values...)` / `ctx.emit_at(ordinal, values...)`; the function return value populates exec output 0's owned data outputs.",
+        ]
+    }
+}
+
 fn test_format_lines(input: &AgentNodeInput, language: &str) -> Vec<String> {
     let contract = contract_for(input);
     let node_name = contract.name.trim();
@@ -403,9 +419,10 @@ fn compose_expanded_prompt(
         || !contract.exec_in_names.is_empty()
         || !contract.exec_out_names.is_empty()
     {
-        lines.push(
-            "- This event component keeps the generated `ctx`/`emit` signature: drain queue inputs through `ctx` and emit named exec outputs through `emit`."
-                .into(),
+        lines.extend(
+            component_abi_constraints(language)
+                .into_iter()
+                .map(str::to_string),
         );
     }
     lines.extend(
@@ -619,7 +636,14 @@ mod tests {
         };
         let prepared = prepare_agent_node(&project, "nodes", &expanded, None, None).unwrap();
         let prompt = compose_agent_prompt("/project", "nodes", &expanded, &prepared);
-        assert!(prompt.contains("ctx`/`emit`"), "{prompt}");
+        assert!(
+            prompt.contains("Event component signature is `def <name>(ctx):`"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("cmd = ctx.recv()"), "{prompt}");
+        assert!(prompt.contains("ctx.emit("), "{prompt}");
+        assert!(!prompt.contains("ctx.drain"), "{prompt}");
+        assert!(!prompt.contains("EventEmitter"), "{prompt}");
         assert!(!prompt.contains("inbox.recv()"), "{prompt}");
         assert!(!prompt.contains("persistent invocation"), "{prompt}");
     }

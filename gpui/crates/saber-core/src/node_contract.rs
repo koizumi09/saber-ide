@@ -5,6 +5,7 @@ use crate::catalog::{
     normalize_relative_path, resolve_relative, validate_pin_value_class_for_type,
 };
 use crate::graph_node::{GraphNodeInput, GraphNodeMode, validate_graph_node_edit_input};
+use crate::graph_vars::is_queue_type_name;
 use crate::model::{EmitsOn, ExecSpec, NodeDefinition, NodeKind, NominalTypeDecl, ProjectModel};
 use crate::scaffold::{
     PinInput, is_language_keyword, is_node_identifier, script_extension, validate_exec_names,
@@ -162,11 +163,6 @@ fn filtered_type_constraints(existing: Option<&Value>, type_params: &[String]) -
     } else {
         Some(Value::Object(filtered))
     }
-}
-
-fn is_queue_pin_type(data_type: &str) -> bool {
-    let trimmed = data_type.trim();
-    trimmed == "queue" || trimmed.starts_with("queue<")
 }
 
 fn validate_pin_emits_on(
@@ -359,7 +355,7 @@ fn validate_script_contract(
         ) {
             errors.push(format!("{prefix} type: {error}"));
         }
-        if is_queue_pin_type(data_type) {
+        if is_queue_type_name(data_type) {
             errors.push(format!(
                 "{prefix} type: queue capability pins are only allowed on script node inputs"
             ));
@@ -497,7 +493,7 @@ pub fn validate_node_contract_edit(
                 {
                     errors.push(error);
                 }
-                if is_queue_pin_type(&pin.data_type) {
+                if is_queue_type_name(&pin.data_type) {
                     errors.push(format!(
                         "Input {} type: queue capability pins are only allowed on script node inputs",
                         index + 1
@@ -510,7 +506,7 @@ pub fn validate_node_contract_edit(
                 {
                     errors.push(error);
                 }
-                if is_queue_pin_type(&pin.data_type) {
+                if is_queue_type_name(&pin.data_type) {
                     errors.push(format!(
                         "Output {} type: queue capability pins are only allowed on script node inputs",
                         index + 1

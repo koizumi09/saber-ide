@@ -6,7 +6,7 @@ use crate::catalog::{
     resolve_relative,
 };
 use crate::graph_vars::{
-    coerce_value_for_type, default_value_for_type, parse_canonical_value_type,
+    coerce_value_for_type, default_value_for_type, is_queue_type_name, parse_canonical_value_type,
 };
 use crate::model::{EmitsOn, ExecSpec, FileKind, NominalTypeDecl, ProjectModel};
 use crate::tests_file::{ensure_tests_node_entry, tests_path_for_catalog};
@@ -518,11 +518,6 @@ fn python_return_annotation(outputs: &[PinInput]) -> String {
     }
 }
 
-fn is_queue_pin_type(data_type: &str) -> bool {
-    let trimmed = data_type.trim();
-    trimmed == "queue" || trimmed.starts_with("queue<")
-}
-
 fn is_event_component(input: &CreateBaseNodeInput) -> bool {
     input.exec_in > 1
         || input.exec_out > 1
@@ -531,20 +526,35 @@ fn is_event_component(input: &CreateBaseNodeInput) -> bool {
         || input
             .inputs
             .iter()
-            .any(|pin| is_queue_pin_type(&pin.data_type))
+            .any(|pin| is_queue_type_name(&pin.data_type))
         || input.outputs.iter().any(|pin| pin.emits_on.is_some())
+}
+
+fn component_group_zero_outputs(input: &CreateBaseNodeInput) -> Vec<&PinInput> {
+    let zero_name = input.exec_out_names.first().map(String::as_str);
+    input
+        .outputs
+        .iter()
+        .filter(|pin| match &pin.emits_on {
+            None => true,
+            Some(EmitsOn::Index(0)) => true,
+            Some(EmitsOn::Name(name)) => zero_name.is_some_and(|zero| zero == name),
+            Some(EmitsOn::Index(_)) => false,
+        })
+        .collect()
 }
 
 fn component_abi_lines(input: &CreateBaseNodeInput) -> Vec<String> {
     let mut lines = vec![
-        "- Event component ABI: `ctx` carries exec-in wake signals and drains configured queue inputs; `emit` emits named exec outputs with their owned data outputs.".to_string(),
+        "- Event component ABI: the function takes a single `ctx` capability. Call `ctx.recv()` to receive exec-in `Command`s (or register `ctx.set_wakeup(callback)` and poll `ctx.try_recv()`); emit named exec outputs with `ctx.emit(event, values...)` / `ctx.emit_at(ordinal, values...)`.".to_string(),
     ];
     for pin in &input.inputs {
-        if is_queue_pin_type(&pin.data_type) {
+        if is_queue_type_name(&pin.data_type) {
             lines.push(format!(
-                "- Queue input `{}` ({}): drain items with `ctx.drain(\"{}\")` (Python) or `ctx.drain::<T>(\"{}\")` (Rust).",
+                "- Queue input `{}` ({}): read `cmd.queue(\"{}\").items` / `.closed` in Python, or `cmd.typed_queue::<T>(\"{}\")` / `cmd.queue(\"{}\")` in Rust.",
                 pin.name.trim(),
                 pin.data_type.trim(),
+                pin.name.trim(),
                 pin.name.trim(),
                 pin.name.trim()
             ));
@@ -562,23 +572,28 @@ fn component_abi_lines(input: &CreateBaseNodeInput) -> Vec<String> {
                 .get(*index)
                 .cloned()
                 .unwrap_or_else(|| index.to_string()),
-            None => "0".to_string(),
+            None => exec_outs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "0".to_string()),
         };
         lines.push(format!(
-            "- Output `{}` ({}) is owned by exec output `{}`; emit it with that event.",
+            "- Output `{}` ({}) is owned by exec output `{}`; emit it with `ctx.emit(\"{}\", ...)` or return it for exec output 0.",
             pin.name.trim(),
             pin.data_type.trim(),
+            owner,
             owner
         ));
     }
     if input.exec_out > 1 || !input.exec_out_names.is_empty() {
         lines.push(format!(
-            "- Exec outputs: {}; emit named events with `emit.event(\"<name>\", ...)` and payloads for that exec output's owned data pins.",
+            "- Exec outputs: {}; return values populate exec output 0 (`{}`) data pins; emit other exec outputs with `ctx.emit(\"<name>\", ...)`.",
             if input.exec_out_names.is_empty() {
                 format!("{} output pin(s)", input.exec_out)
             } else {
                 input.exec_out_names.join(", ")
-            }
+            },
+            exec_outs.first().map(String::as_str).unwrap_or("0")
         ));
     }
     lines
@@ -592,8 +607,26 @@ fn generate_python_script_stub(input: &CreateBaseNodeInput) -> String {
             doc.push_str(&format!("    {line}\n"));
         }
         doc.push_str("    \"\"\"\n");
+        let default_outputs = component_group_zero_outputs(input);
+        let return_annotation = if default_outputs.is_empty() {
+            "None".to_string()
+        } else if default_outputs.len() == 1 {
+            python_type_annotation(&default_outputs[0].data_type)
+                .unwrap_or("object")
+                .to_string()
+        } else {
+            let annotations = default_outputs
+                .iter()
+                .map(|pin| {
+                    python_type_annotation(&pin.data_type)
+                        .unwrap_or("object")
+                        .to_string()
+                })
+                .collect::<Vec<_>>();
+            format!("tuple[{}]", annotations.join(", "))
+        };
         return format!(
-            "def {name}(ctx, emit) -> None:\n{doc}    raise NotImplementedError(\"{name} is not implemented yet\")\n"
+            "def {name}(ctx) -> {return_annotation}:\n{doc}    raise NotImplementedError(\"{name} is not implemented yet\")\n"
         );
     }
     let params = input
@@ -621,8 +654,21 @@ fn generate_rust_script_stub(input: &CreateBaseNodeInput) -> String {
         for line in component_abi_lines(input) {
             lines.push(format!("/// {}", line.trim_start_matches("- ")));
         }
+        let default_outputs = component_group_zero_outputs(input);
+        let return_type = if default_outputs.is_empty() {
+            "()".to_string()
+        } else if default_outputs.len() == 1 {
+            rust_type_for_pin_type(&default_outputs[0].data_type)
+                .unwrap_or_else(|| "()".to_string())
+        } else {
+            let types = default_outputs
+                .iter()
+                .map(|pin| rust_type_for_pin_type(&pin.data_type).unwrap_or_else(|| "()".into()))
+                .collect::<Vec<_>>();
+            format!("({})", types.join(", "))
+        };
         lines.push(format!(
-            "pub fn {name}(ctx: &mut ComponentContext, emit: &mut EventEmitter) -> () {{"
+            "pub fn {name}(ctx: &mut ComponentContext) -> {return_type} {{"
         ));
         lines.push(format!("    panic!(\"{name} is not implemented yet\")"));
         lines.push("}".to_string());
@@ -1347,7 +1393,7 @@ pub fn validate_base_node_input(
                 errors.push(format!("{prefix}: dynamic pins cannot have mock values"));
             }
         }
-        if is_queue_pin_type(pin_type) {
+        if is_queue_type_name(pin_type) {
             errors.push(format!(
                 "{prefix} type: queue capability pins are only allowed on script node inputs"
             ));
@@ -2005,8 +2051,11 @@ mod tests {
         );
         let prepared = prepare_base_node(&model, "nodes", &component, None, None).unwrap();
         let stub = &prepared.script_content;
-        assert!(stub.contains("def ui(ctx, emit) -> None:"), "{stub}");
-        assert!(stub.contains("ctx.drain"), "{stub}");
+        assert!(stub.contains("def ui(ctx) -> None:"), "{stub}");
+        assert!(stub.contains("cmd.queue(\"commands\")"), "{stub}");
+        assert!(stub.contains("ctx.emit(\"button_clicked\""), "{stub}");
+        assert!(!stub.contains("ctx.drain"), "{stub}");
+        assert!(!stub.contains("EventEmitter"), "{stub}");
         assert!(stub.contains("button_clicked"), "{stub}");
         assert!(!stub.contains("inbox"), "{stub}");
         assert_eq!(prepared.metadata["execIn"][1], "wake");
@@ -2089,12 +2138,16 @@ mod tests {
         }];
         let stub = generate_base_script_stub(&component);
         assert!(
-            stub.contains(
-                "pub fn server(ctx: &mut ComponentContext, emit: &mut EventEmitter) -> ()"
-            ),
+            stub.contains("pub fn server(ctx: &mut ComponentContext) -> ()"),
             "{stub}"
         );
-        assert!(stub.contains("ctx.drain"), "{stub}");
+        assert!(
+            stub.contains("cmd.typed_queue::<T>(\"commands\")"),
+            "{stub}"
+        );
+        assert!(stub.contains("ctx.emit(\"button_clicked\""), "{stub}");
+        assert!(!stub.contains("ctx.drain"), "{stub}");
+        assert!(!stub.contains("EventEmitter"), "{stub}");
         assert!(!stub.contains("inbox"), "{stub}");
 
         let mut unit = plain.clone();

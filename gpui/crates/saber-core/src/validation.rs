@@ -6,19 +6,15 @@ use crate::canvas::{
     dynamic_exec_side_for_builtin,
 };
 use crate::graph_signals::{find_signal_by_id, find_signal_by_name};
+use crate::graph_vars::is_queue_type_name;
 use crate::literals::infer_literal_type;
 use crate::model::{GraphSignalDef, GraphVariableDef, NodeDefinition, Severity};
 use crate::order::reachable_node_ids;
 use std::collections::{HashMap, HashSet};
 
-fn is_queue_type(type_name: &str) -> bool {
-    let trimmed = type_name.trim();
-    trimmed == "queue" || trimmed.starts_with("queue<")
-}
-
 fn is_resource_type(type_name: &str) -> bool {
     let trimmed = type_name.trim();
-    is_queue_type(trimmed) || matches!(trimmed, "callable" | "job")
+    is_queue_type_name(trimmed) || matches!(trimmed, "callable" | "job")
 }
 
 fn queue_element_type(type_name: &str) -> Option<&str> {
@@ -1073,7 +1069,7 @@ pub fn validate_canvas_graph(
             }
             let source_is_resource = is_resource_type(&source_type);
             let target_is_resource = is_resource_type(&target_type);
-            let target_is_queue = is_queue_type(&target_type);
+            let target_is_queue = is_queue_type_name(&target_type);
             let source_script = source_node
                 .definition
                 .as_ref()

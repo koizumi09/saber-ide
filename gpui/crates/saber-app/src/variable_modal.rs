@@ -427,13 +427,12 @@ impl NewVariableState {
             trimmed.to_string()
         };
         let raw_type = format!("queue<{element}>");
-        let (canonical_element, data_type) = parse_queue_variable_type(&raw_type, language)?;
+        let (_, data_type) = parse_queue_variable_type(&raw_type, language)?;
         let declared_type = if language == Some("rust") {
             Some(element)
         } else {
             None
         };
-        let _ = canonical_element;
         Ok((data_type, raw_type, declared_type))
     }
 
