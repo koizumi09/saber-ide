@@ -126,10 +126,9 @@ pub(crate) fn check_wire_data_type(
         if let (Some(source_element), Some(target_element)) = (
             queue_element_type(source_type),
             queue_element_type(target_type),
-        ) {
-            if source_element == "T" || target_element == "T" || source_element == target_element {
-                return WireDataTypeCheck::Ok;
-            }
+        ) && (source_element == "T" || target_element == "T" || source_element == target_element)
+        {
+            return WireDataTypeCheck::Ok;
         }
         return WireDataTypeCheck::Mismatch {
             source_type: source_type.to_string(),

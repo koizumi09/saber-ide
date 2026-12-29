@@ -7982,7 +7982,7 @@ fn queue_variable_state_round_trips_neutral_python_and_rust() {
     python.set_kind_queue(true);
     python.capacity = TextField::new("16");
     let py = python
-        .build_variable(&[variable.clone()], "v-py".into())
+        .build_variable(std::slice::from_ref(&variable), "v-py".into())
         .unwrap();
     assert_eq!(py.data_type, "queue<Value>");
     assert_eq!(py.language.as_deref(), Some("python"));

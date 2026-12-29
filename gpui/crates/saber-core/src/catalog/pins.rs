@@ -88,6 +88,7 @@ fn is_canonical_coercible_type(ty: &CType) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn parse_pins(
     raw: Option<&Value>,
     field: &str,

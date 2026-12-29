@@ -200,10 +200,10 @@ impl NewVariableState {
                 VariableCategory::Rust => "i32",
             });
             self.capacity = TextField::new(DEFAULT_QUEUE_CAPACITY.to_string());
-        } else if self.category == VariableCategory::General {
-            if let Ok(default_text) = variable_default_text(self.general_type()) {
-                self.value = TextField::new(default_text);
-            }
+        } else if self.category == VariableCategory::General
+            && let Ok(default_text) = variable_default_text(self.general_type())
+        {
+            self.value = TextField::new(default_text);
         }
         self.error = None;
     }
@@ -757,12 +757,12 @@ impl SaberApp {
             .as_deref()
             .filter(|old| *old != variable.name.as_str())
             .map(str::to_string);
-        if let Some(old_name) = renamed.as_deref() {
-            if let Some(graph) = self.active_graph_mut() {
-                for node in &mut graph.graph.nodes {
-                    if node.variable_name.as_deref() == Some(old_name) {
-                        node.variable_name = Some(variable.name.clone());
-                    }
+        if let Some(old_name) = renamed.as_deref()
+            && let Some(graph) = self.active_graph_mut()
+        {
+            for node in &mut graph.graph.nodes {
+                if node.variable_name.as_deref() == Some(old_name) {
+                    node.variable_name = Some(variable.name.clone());
                 }
             }
         }
