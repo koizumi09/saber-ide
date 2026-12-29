@@ -1,7 +1,8 @@
 use super::*;
 use crate::input::apply_text_field_key;
+use crate::new_node::{MAX_EXEC_PINS, format_emits_on, parse_emits_on_text};
 use saber_core::graph_node::GraphNodeMode;
-use saber_core::model::{NodeInvocation, NodeKind};
+use saber_core::model::{EmitsOn, NodeKind};
 use saber_core::node_contract::{
     NodeContractEditInput, script_relative_name, validate_node_contract_edit,
 };
@@ -11,6 +12,7 @@ pub(crate) struct ContractPinField {
     pub(crate) name: TextField,
     pub(crate) data_type: TextField,
     pub(crate) value_class: Option<String>,
+    pub(crate) emits_on: TextField,
 }
 
 impl ContractPinField {
@@ -39,9 +41,12 @@ pub(crate) enum EditContractFocus {
     InputName(usize),
     InputType(usize),
     InputValueClass(usize),
+    ExecInName(usize),
+    ExecOutName(usize),
     OutputName(usize),
     OutputType(usize),
     OutputValueClass(usize),
+    OutputEmitsOn(usize),
     ErrorName,
 }
 
@@ -55,14 +60,15 @@ pub(crate) struct EditNodeContractState {
     pub(crate) script_file: TextField,
     pub(crate) function: TextField,
     pub(crate) comment: TextField,
-    pub(crate) exec_in: bool,
-    pub(crate) exec_out: bool,
+    pub(crate) exec_in: u8,
+    pub(crate) exec_out: u8,
+    pub(crate) exec_in_names: Vec<TextField>,
+    pub(crate) exec_out_names: Vec<TextField>,
     pub(crate) graph_mode: GraphNodeMode,
     pub(crate) inputs: Vec<ContractPinField>,
     pub(crate) outputs: Vec<ContractPinField>,
     pub(crate) error_enabled: bool,
     pub(crate) error_name: TextField,
-    pub(crate) invocation: NodeInvocation,
     pub(crate) effects: TextField,
     pub(crate) type_params: TextField,
     pub(crate) agent_enabled: bool,
@@ -103,8 +109,18 @@ impl EditNodeContractState {
                 String::new()
             }),
             comment: TextField::new(definition.comment.clone().unwrap_or_default()),
-            exec_in: definition.exec.exec_in > 0,
-            exec_out: definition.exec.exec_out > 0,
+            exec_in: definition.exec.exec_in.min(MAX_EXEC_PINS as usize) as u8,
+            exec_out: definition.exec.exec_out.min(MAX_EXEC_PINS as usize) as u8,
+            exec_in_names: definition
+                .exec_in_names
+                .iter()
+                .map(|name| TextField::new(name.clone()))
+                .collect(),
+            exec_out_names: definition
+                .exec_out_names
+                .iter()
+                .map(|name| TextField::new(name.clone()))
+                .collect(),
             graph_mode,
             inputs: definition
                 .inputs
@@ -113,6 +129,7 @@ impl EditNodeContractState {
                     name: TextField::new(pin.name.clone()),
                     data_type: TextField::new(pin.data_type.clone()),
                     value_class: pin.value_class.clone(),
+                    emits_on: TextField::new(format_emits_on(pin.emits_on.as_ref())),
                 })
                 .collect(),
             outputs: definition
@@ -122,6 +139,7 @@ impl EditNodeContractState {
                     name: TextField::new(pin.name.clone()),
                     data_type: TextField::new(pin.data_type.clone()),
                     value_class: pin.value_class.clone(),
+                    emits_on: TextField::new(format_emits_on(pin.emits_on.as_ref())),
                 })
                 .collect(),
             error_enabled: definition.error.is_some()
@@ -133,11 +151,6 @@ impl EditNodeContractState {
                     .map(|pin| pin.name.clone())
                     .unwrap_or_else(|| "error".into()),
             ),
-            invocation: if graph {
-                NodeInvocation::Stateless
-            } else {
-                definition.invocation
-            },
             effects: TextField::new(definition.effects.join(", ")),
             type_params: TextField::new(definition.type_params.join(", ")),
             agent_enabled: false,
@@ -202,7 +215,6 @@ impl EditNodeContractState {
                 }
             ),
             format!("Exec: in {}, out {}", contract.exec_in, contract.exec_out),
-            format!("Invocation: {}", contract.invocation.as_str()),
         ];
         if !contract.effects.is_empty() {
             lines.push(format!("Effects: {}", contract.effects.join(", ")));
@@ -221,11 +233,19 @@ impl EditNodeContractState {
                             .as_deref()
                             .map(str::trim)
                             .filter(|class| !class.is_empty());
+                        let emits = pin
+                            .emits_on
+                            .as_ref()
+                            .map(|owner| match owner {
+                                EmitsOn::Name(name) => format!(" emitsOn {name}"),
+                                EmitsOn::Index(index) => format!(" emitsOn #{index}"),
+                            })
+                            .unwrap_or_default();
                         match class {
                             Some(class) => {
-                                format!("{}: {} (class {class})", pin.name, pin.data_type)
+                                format!("{}: {} (class {class}){emits}", pin.name, pin.data_type)
                             }
-                            None => format!("{}: {}", pin.name, pin.data_type),
+                            None => format!("{}: {}{emits}", pin.name, pin.data_type),
                         }
                     })
                     .collect::<Vec<_>>()
@@ -250,7 +270,7 @@ impl EditNodeContractState {
         if self.is_graph() {
             self.graph_mode == GraphNodeMode::Pure
         } else {
-            !self.exec_in && !self.exec_out
+            self.exec_in == 0 && self.exec_out == 0
         }
     }
 
@@ -261,7 +281,7 @@ impl EditNodeContractState {
                 GraphNodeMode::Control => (1, 1),
             }
         } else {
-            (u8::from(self.exec_in), u8::from(self.exec_out))
+            (self.exec_in, self.exec_out)
         };
         NodeContractEditInput {
             name: self.name.value.clone(),
@@ -277,6 +297,16 @@ impl EditNodeContractState {
             comment: self.comment.value.clone(),
             exec_in,
             exec_out,
+            exec_in_names: if self.is_graph() {
+                Vec::new()
+            } else {
+                Self::exec_names_for_contract(&self.exec_in_names)
+            },
+            exec_out_names: if self.is_graph() {
+                Vec::new()
+            } else {
+                Self::exec_names_for_contract(&self.exec_out_names)
+            },
             inputs: self
                 .inputs
                 .iter()
@@ -290,6 +320,7 @@ impl EditNodeContractState {
                         .map(str::trim)
                         .filter(|class| !class.is_empty())
                         .map(str::to_string),
+                    emits_on: None,
                 })
                 .collect(),
             outputs: self
@@ -305,17 +336,17 @@ impl EditNodeContractState {
                         .map(str::trim)
                         .filter(|class| !class.is_empty())
                         .map(str::to_string),
+                    emits_on: if self.is_graph() {
+                        None
+                    } else {
+                        parse_emits_on_text(&pin.emits_on.value)
+                    },
                 })
                 .collect(),
             error_enabled: self.error_enabled
                 && (!self.is_graph() || self.graph_mode == GraphNodeMode::Control),
             error_name: self.error_name.value.clone(),
             error_type: "Error".into(),
-            invocation: if self.is_graph() {
-                NodeInvocation::Stateless
-            } else {
-                self.invocation
-            },
             effects: if self.is_pure() {
                 Vec::new()
             } else {
@@ -325,35 +356,77 @@ impl EditNodeContractState {
         }
     }
 
-    pub(crate) fn set_invocation(&mut self, invocation: NodeInvocation) {
+    fn exec_names_for_contract(names: &[TextField]) -> Vec<String> {
+        if names.iter().all(|name| name.value.trim().is_empty()) {
+            Vec::new()
+        } else {
+            names.iter().map(|name| name.value.clone()).collect()
+        }
+    }
+
+    pub(crate) fn set_exec_in_count(&mut self, count: u8) {
         if self.is_graph() {
-            self.invocation = NodeInvocation::Stateless;
             return;
         }
-        self.invocation = invocation;
-        if invocation == NodeInvocation::Persistent {
-            self.exec_in = true;
-            self.exec_out = true;
+        self.exec_in = count.min(MAX_EXEC_PINS);
+        self.exec_in_names
+            .resize_with(self.exec_in as usize, || TextField::new(""));
+        if self.exec_in == 0 && self.exec_out == 0 {
+            self.error_enabled = false;
+            self.effects = TextField::new("");
         }
         self.error = None;
+        self.clamp_focus();
+    }
+
+    pub(crate) fn set_exec_out_count(&mut self, count: u8) {
+        if self.is_graph() {
+            return;
+        }
+        let previous = self.exec_out;
+        self.exec_out = count.min(MAX_EXEC_PINS);
+        self.exec_out_names
+            .resize_with(self.exec_out as usize, || TextField::new(""));
+        if self.exec_out < previous {
+            self.clear_orphaned_emits_on();
+        }
+        if self.exec_in == 0 && self.exec_out == 0 {
+            self.error_enabled = false;
+            self.effects = TextField::new("");
+        }
+        self.error = None;
+        self.clamp_focus();
+    }
+
+    pub(crate) fn clear_orphaned_emits_on(&mut self) {
+        let names: Vec<String> = self
+            .exec_out_names
+            .iter()
+            .map(|name| name.value.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        for pin in &mut self.outputs {
+            let Some(parsed) = parse_emits_on_text(&pin.emits_on.value) else {
+                continue;
+            };
+            let keep = match &parsed {
+                EmitsOn::Name(name) => names.iter().any(|item| item == name),
+                EmitsOn::Index(index) => *index < self.exec_out as usize,
+            };
+            if !keep {
+                pin.emits_on = TextField::new("");
+            }
+        }
     }
 
     pub(crate) fn toggle_exec_in(&mut self) {
-        self.exec_in = !self.exec_in;
-        if !self.exec_in && !self.exec_out {
-            self.error_enabled = false;
-            self.effects = TextField::new("");
-        }
-        self.clamp_focus();
+        let current = self.exec_in > 0;
+        self.set_exec_in_count(if current { 0 } else { 1 });
     }
 
     pub(crate) fn toggle_exec_out(&mut self) {
-        self.exec_out = !self.exec_out;
-        if !self.exec_in && !self.exec_out {
-            self.error_enabled = false;
-            self.effects = TextField::new("");
-        }
-        self.clamp_focus();
+        let current = self.exec_out > 0;
+        self.set_exec_out_count(if current { 0 } else { 1 });
     }
 
     pub(crate) fn cycle_value_class(&mut self, outputs: bool, index: usize, backwards: bool) {
@@ -381,6 +454,14 @@ impl EditNodeContractState {
             fields.push(EditContractFocus::Function);
         }
         fields.push(EditContractFocus::Comment);
+        if !self.is_graph() {
+            for index in 0..self.exec_in_names.len() {
+                fields.push(EditContractFocus::ExecInName(index));
+            }
+            for index in 0..self.exec_out_names.len() {
+                fields.push(EditContractFocus::ExecOutName(index));
+            }
+        }
         if !self.is_pure() {
             fields.push(EditContractFocus::Effects);
         }
@@ -394,6 +475,9 @@ impl EditNodeContractState {
             fields.push(EditContractFocus::OutputName(index));
             fields.push(EditContractFocus::OutputType(index));
             fields.push(EditContractFocus::OutputValueClass(index));
+            if !self.is_graph() {
+                fields.push(EditContractFocus::OutputEmitsOn(index));
+            }
         }
         if self.error_enabled && (!self.is_graph() || self.graph_mode == GraphNodeMode::Control) {
             fields.push(EditContractFocus::ErrorName);
@@ -437,6 +521,7 @@ impl EditNodeContractState {
                 "int"
             }),
             value_class: None,
+            emits_on: TextField::new(""),
         };
         if outputs {
             self.outputs.push(pin);
@@ -556,6 +641,27 @@ impl EditNodeContractState {
                 }
                 _ => false,
             },
+            EditContractFocus::ExecInName(index) => {
+                if let Some(name) = self.exec_in_names.get_mut(index) {
+                    apply_text_field_key(name, key, key_char, ctrl, alt)
+                } else {
+                    false
+                }
+            }
+            EditContractFocus::ExecOutName(index) => {
+                if let Some(name) = self.exec_out_names.get_mut(index) {
+                    apply_text_field_key(name, key, key_char, ctrl, alt)
+                } else {
+                    false
+                }
+            }
+            EditContractFocus::OutputEmitsOn(index) => {
+                if let Some(pin) = self.outputs.get_mut(index) {
+                    apply_text_field_key(&mut pin.emits_on, key, key_char, ctrl, alt)
+                } else {
+                    false
+                }
+            }
             EditContractFocus::OutputName(index) => {
                 if let Some(pin) = self.outputs.get_mut(index) {
                     apply_text_field_key(&mut pin.name, key, key_char, ctrl, alt)

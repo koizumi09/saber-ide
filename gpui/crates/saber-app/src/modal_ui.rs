@@ -1,6 +1,5 @@
 use super::*;
 use crate::intrinsic_picker::INTRINSIC_PICKER_WINDOW;
-use saber_core::model::NodeInvocation;
 
 impl SaberApp {
     fn render_insert_search_popover(
@@ -710,7 +709,7 @@ impl SaberApp {
                     .child(self.new_node_checkbox(
                         "edit-contract-exec-in".into(),
                         "Exec input",
-                        state.exec_in,
+                        state.exec_in > 0,
                         true,
                         cx,
                         move |app, _cx| {
@@ -719,10 +718,41 @@ impl SaberApp {
                             });
                         },
                     ))
+                    .child(self.small_button(
+                        "edit-contract-exec-in-dec".into(),
+                        "−".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            app.edit_contract_with(context, |state| {
+                                state.set_exec_in_count(state.exec_in.saturating_sub(1));
+                            });
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .font_family(code_font_family())
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT))
+                            .child(format!("{} in", state.exec_in)),
+                    )
+                    .child(self.small_button(
+                        "edit-contract-exec-in-inc".into(),
+                        "+".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            app.edit_contract_with(context, |state| {
+                                state.set_exec_in_count(state.exec_in.saturating_add(1));
+                            });
+                            cx.notify();
+                        },
+                    ))
                     .child(self.new_node_checkbox(
                         "edit-contract-exec-out".into(),
                         "Exec output",
-                        state.exec_out,
+                        state.exec_out > 0,
                         true,
                         cx,
                         move |app, _cx| {
@@ -730,59 +760,91 @@ impl SaberApp {
                                 state.toggle_exec_out();
                             });
                         },
+                    ))
+                    .child(self.small_button(
+                        "edit-contract-exec-out-dec".into(),
+                        "−".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            app.edit_contract_with(context, |state| {
+                                state.set_exec_out_count(state.exec_out.saturating_sub(1));
+                            });
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .font_family(code_font_family())
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT))
+                            .child(format!("{} out", state.exec_out)),
+                    )
+                    .child(self.small_button(
+                        "edit-contract-exec-out-inc".into(),
+                        "+".into(),
+                        false,
+                        cx,
+                        move |app, _window, cx| {
+                            app.edit_contract_with(context, |state| {
+                                state.set_exec_out_count(state.exec_out.saturating_add(1));
+                            });
+                            cx.notify();
+                        },
                     )),
             );
         }
-
         if !is_graph {
-            let persistent = state.invocation == NodeInvocation::Persistent;
-            body = body.child(
+            let mut names_section = div().flex().flex_col().gap_1().child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(MUTED))
-                            .child("Invocation"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(self.small_button(
-                                "edit-contract-invocation-stateless".into(),
-                                "Stateless".into(),
-                                !persistent,
-                                cx,
-                                move |app, _window, cx| {
-                                    app.edit_contract_with(context, |state| {
-                                        state.set_invocation(NodeInvocation::Stateless);
-                                    });
-                                    cx.notify();
-                                },
-                            ))
-                            .child(self.small_button(
-                                "edit-contract-invocation-persistent".into(),
-                                "Persistent".into(),
-                                persistent,
-                                cx,
-                                move |app, _window, cx| {
-                                    app.edit_contract_with(context, |state| {
-                                        state.set_invocation(NodeInvocation::Persistent);
-                                    });
-                                    cx.notify();
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
-                            .child("Persistent invocation is script-only and requires exec 1/1; the scaffold adds a leading `inbox` parameter."),
-                    ),
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("Exec pin names (optional)"),
             );
+            for (label, is_out) in [("Exec in", false), ("Exec out", true)] {
+                let names = if is_out {
+                    &state.exec_out_names
+                } else {
+                    &state.exec_in_names
+                };
+                if names.is_empty() {
+                    continue;
+                }
+                let mut row = div().flex().items_center().gap_2().child(
+                    div()
+                        .w(px(64.0))
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .child(label),
+                );
+                for (index, name) in names.iter().enumerate() {
+                    let target = if is_out {
+                        EditContractFocus::ExecOutName(index)
+                    } else {
+                        EditContractFocus::ExecInName(index)
+                    };
+                    let field = self.edit_contract_text_field(
+                        format!(
+                            "edit-contract-{}-name-{index}",
+                            if is_out { "exec-out" } else { "exec-in" }
+                        ),
+                        name,
+                        active == target,
+                        if is_out {
+                            "exec_out_name"
+                        } else {
+                            "exec_in_name"
+                        },
+                        target,
+                        context,
+                        cx,
+                    );
+                    row = row.child(div().flex_1().min_w(px(0.0)).child(field));
+                }
+                names_section = names_section.child(row);
+            }
+            body = body.child(names_section);
         }
 
         let comment_input = self.edit_contract_text_field(
@@ -942,7 +1004,7 @@ impl SaberApp {
                         cx.notify();
                     },
                 );
-                section = section.child(
+                let mut pin_row = div().flex().flex_col().gap_1().child(
                     div()
                         .flex()
                         .items_center()
@@ -966,6 +1028,33 @@ impl SaberApp {
                             },
                         )),
                 );
+                if outputs && !is_graph {
+                    let emits_target = EditContractFocus::OutputEmitsOn(index);
+                    let emits_input = self.edit_contract_text_field(
+                        format!("edit-contract-output-emits-on-{index}"),
+                        &pin.emits_on,
+                        active == emits_target,
+                        "emitsOn execOut name or index (optional)",
+                        emits_target,
+                        context,
+                        cx,
+                    );
+                    pin_row = pin_row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(64.0))
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(MUTED))
+                                    .child("emitsOn"),
+                            )
+                            .child(div().flex_1().child(emits_input)),
+                    );
+                }
+                section = section.child(pin_row);
             }
             section = section.child(self.small_button(
                 if outputs {
@@ -2065,6 +2154,8 @@ impl SaberApp {
         let name_error = state.name_error(&existing);
         let can_submit = state.can_submit(&existing);
         let category = state.category;
+        let kind_queue = state.kind_queue;
+        let editing = state.editing_id.is_some();
 
         let name_field = input_box(
             "new-variable-name".to_string(),
@@ -2091,7 +2182,7 @@ impl SaberApp {
                     .text_size(px(14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
-                    .child(category.title()),
+                    .child(state.kind_title()),
             )
             .child(self.render_modal_filter_row(cx))
             .child(div().text_size(px(10.5)).text_color(rgb(MUTED)).child(
@@ -2101,6 +2192,42 @@ impl SaberApp {
                     format!("Graph: {graph_path} · stored in .vars")
                 },
             ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Kind"),
+                    )
+                    .child(self.small_button(
+                        "new-variable-kind-value".into(),
+                        "Value".into(),
+                        !kind_queue,
+                        cx,
+                        |app, _window, cx| {
+                            if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                                state.set_kind_queue(false);
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(self.small_button(
+                        "new-variable-kind-queue".into(),
+                        "Queue".into(),
+                        kind_queue,
+                        cx,
+                        |app, _window, cx| {
+                            if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                                state.set_kind_queue(true);
+                                cx.notify();
+                            }
+                        },
+                    )),
+            )
             .child(
                 div()
                     .flex()
@@ -2115,7 +2242,130 @@ impl SaberApp {
                     .child(name_field),
             );
 
-        if category == VariableCategory::General {
+        if kind_queue {
+            let element_is_python = category == VariableCategory::Python;
+            let element_section = if element_is_python {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("Queue type"),
+                    )
+                    .child(self.readonly_value_field("queue<Value>"))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child("Python queues always use queue<Value>."),
+                    )
+            } else {
+                let element_field = input_box(
+                    "new-variable-queue-element".to_string(),
+                    &state.queue_element.value,
+                    state.queue_element.cursor,
+                    active == VariableField::Type,
+                    if category == VariableCategory::Rust {
+                        "i32, String, Vec<String>"
+                    } else {
+                        "Value, int, JobRequest"
+                    },
+                )
+                .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                    if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                        state.focus = VariableField::Type;
+                        state.type_picker_open = false;
+                        cx.notify();
+                    }
+                    app.begin_modal_field_editing();
+                }));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child(if category == VariableCategory::Rust {
+                                "Rust element type (inside queue<...>)"
+                            } else {
+                                "Queue element type (canonical or nominal)"
+                            }),
+                    )
+                    .child(element_field)
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED))
+                            .child(match category {
+                                VariableCategory::Rust => {
+                                    "Rust element types map to canonical storage; e.g. i32 -> queue<int>, Vec<String> -> queue<list<string>>."
+                                }
+                                _ => {
+                                    "Use queue<T> with a canonical or catalog nominal T (e.g. Value, int, JobRequest)."
+                                }
+                            }),
+                    )
+            };
+            let capacity_field = input_box(
+                "new-variable-capacity".to_string(),
+                &state.capacity.value,
+                state.capacity.cursor,
+                active == VariableField::Capacity,
+                "64",
+            )
+            .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                    state.focus = VariableField::Capacity;
+                    state.type_picker_open = false;
+                    cx.notify();
+                }
+                app.begin_modal_field_editing();
+            }));
+            body = body
+                .child(element_section)
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5)).text_color(rgb(MUTED)).child("Capacity"),
+                                )
+                                .child(capacity_field),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(MUTED))
+                                        .child("Full behavior (onFull)"),
+                                )
+                                .child(self.readonly_value_field("error")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(MUTED))
+                        .child("Queue full behavior is error-only in v1 (onFull: error); wait/blocking behavior was removed."),
+                );
+        } else if category == VariableCategory::General {
             let type_open = state.type_picker_open;
             let combo = div()
                 .id("new-variable-general-type")
@@ -2259,33 +2509,33 @@ impl SaberApp {
             );
         }
 
-        let value_placeholder = match category {
-            VariableCategory::General => "0, true, \"text\", [1, 2]",
-            VariableCategory::Python => "None, True, 3, \"text\", [1, 2]",
-            VariableCategory::Rust => "0, true, \"text\", [1, 2]",
-        };
-        let value_label = match category {
-            VariableCategory::General => "Initial value (JSON)",
-            VariableCategory::Python => "Initial value (Python literal)",
-            VariableCategory::Rust => "Initial value (JSON)",
-        };
-        let value_field = input_box(
-            "new-variable-value".to_string(),
-            &state.value.value,
-            state.value.cursor,
-            active == VariableField::Value,
-            value_placeholder,
-        )
-        .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-            if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
-                state.focus = VariableField::Value;
-                state.type_picker_open = false;
-                cx.notify();
-            }
-            app.begin_modal_field_editing();
-        }));
-        body = body
-            .child(
+        if !kind_queue {
+            let value_placeholder = match category {
+                VariableCategory::General => "0, true, \"text\", [1, 2]",
+                VariableCategory::Python => "None, True, 3, \"text\", [1, 2]",
+                VariableCategory::Rust => "0, true, \"text\", [1, 2]",
+            };
+            let value_label = match category {
+                VariableCategory::General => "Initial value (JSON)",
+                VariableCategory::Python => "Initial value (Python literal)",
+                VariableCategory::Rust => "Initial value (JSON)",
+            };
+            let value_field = input_box(
+                "new-variable-value".to_string(),
+                &state.value.value,
+                state.value.cursor,
+                active == VariableField::Value,
+                value_placeholder,
+            )
+            .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
+                if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+                    state.focus = VariableField::Value;
+                    state.type_picker_open = false;
+                    cx.notify();
+                }
+                app.begin_modal_field_editing();
+            }));
+            body = body.child(
                 div()
                     .flex()
                     .flex_col()
@@ -2297,19 +2547,20 @@ impl SaberApp {
                             .child(value_label),
                     )
                     .child(value_field),
-            )
-            .child(match validation {
-                Ok(message) => div()
-                    .text_size(px(10.0))
-                    .text_color(rgb(OK))
-                    .child(format!("✓ {message}"))
-                    .into_any_element(),
-                Err(message) => div()
-                    .text_size(px(10.0))
-                    .text_color(rgb(ERROR))
-                    .child(message)
-                    .into_any_element(),
-            });
+            );
+        }
+        body = body.child(match validation {
+            Ok(message) => div()
+                .text_size(px(10.0))
+                .text_color(rgb(OK))
+                .child(format!("✓ {message}"))
+                .into_any_element(),
+            Err(message) => div()
+                .text_size(px(10.0))
+                .text_color(rgb(ERROR))
+                .child(message)
+                .into_any_element(),
+        });
         if let Some(error) = name_error.clone().or_else(|| state.error.clone()) {
             body = body.child(
                 div()
@@ -2329,15 +2580,19 @@ impl SaberApp {
             div()
                 .text_size(px(10.0))
                 .text_color(rgb(MUTED))
-                .child(match category {
-                    VariableCategory::General => {
-                        "Type selects a canonical Saber type. Value is validated as JSON for that type."
-                    }
-                    VariableCategory::Python => {
-                        "Python variables infer their type from the initializer literal."
-                    }
-                    VariableCategory::Rust => {
-                        "Enter a Rust type (e.g. i32, String, Vec<i64>). Value is JSON."
+                .child(if kind_queue {
+                    "Queue variables serialize as type: \"queue<T>\" with optional language and initializer { kind: \"queue\", capacity, onFull: \"error\" }."
+                } else {
+                    match category {
+                        VariableCategory::General => {
+                            "Type selects a canonical Saber type. Value is validated as JSON for that type."
+                        }
+                        VariableCategory::Python => {
+                            "Python variables infer their type from the initializer literal."
+                        }
+                        VariableCategory::Rust => {
+                            "Enter a Rust type (e.g. i32, String, Vec<i64>). Value is JSON."
+                        }
                     }
                 }),
         );
@@ -2356,7 +2611,11 @@ impl SaberApp {
         );
         let submit = self.new_node_action_button(
             "new-variable-submit",
-            "Create Variable",
+            if editing {
+                "Save Variable"
+            } else {
+                "Create Variable"
+            },
             true,
             can_submit,
             cx,
@@ -3685,7 +3944,6 @@ impl SaberApp {
                             if state.is_abstract {
                                 state.agent_enabled = false;
                                 state.contract_expanded = false;
-                                state.invocation = NodeInvocation::Stateless;
                             }
                             state.error = None;
                         }
@@ -4054,97 +4312,162 @@ impl SaberApp {
                                 .child(
                                     div()
                                         .flex()
-                                        .gap_4()
+                                        .items_center()
+                                        .gap_2()
                                         .child(self.new_node_checkbox(
                                             "new-node-exec-in".into(),
                                             "Exec input",
-                                            state.exec_in,
+                                            state.exec_in > 0,
                                             !submitting,
                                             cx,
                                             |app, _cx| {
                                                 if let Some(Modal::NewNode(state)) =
                                                     app.modal.as_mut()
                                                 {
-                                                    let value = !state.exec_in;
+                                                    let value = state.exec_in == 0;
                                                     state.set_exec_in(value);
+                                                }
+                                            },
+                                        ))
+                                        .child(self.small_button(
+                                            "new-node-exec-in-dec".into(),
+                                            "−".into(),
+                                            false,
+                                            cx,
+                                            |app, _window, cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    state.set_exec_in_count(
+                                                        state.exec_in.saturating_sub(1),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .font_family(code_font_family())
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(TEXT))
+                                                .child(format!("{} in", state.exec_in)),
+                                        )
+                                        .child(self.small_button(
+                                            "new-node-exec-in-inc".into(),
+                                            "+".into(),
+                                            false,
+                                            cx,
+                                            |app, _window, cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    state.set_exec_in_count(
+                                                        state.exec_in.saturating_add(1),
+                                                    );
+                                                    cx.notify();
                                                 }
                                             },
                                         ))
                                         .child(self.new_node_checkbox(
                                             "new-node-exec-out".into(),
                                             "Exec output",
-                                            state.exec_out,
+                                            state.exec_out > 0,
                                             !submitting,
                                             cx,
                                             |app, _cx| {
                                                 if let Some(Modal::NewNode(state)) =
                                                     app.modal.as_mut()
                                                 {
-                                                    let value = !state.exec_out;
+                                                    let value = state.exec_out == 0;
                                                     state.set_exec_out(value);
+                                                }
+                                            },
+                                        ))
+                                        .child(self.small_button(
+                                            "new-node-exec-out-dec".into(),
+                                            "−".into(),
+                                            false,
+                                            cx,
+                                            |app, _window, cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    state.set_exec_out_count(
+                                                        state.exec_out.saturating_sub(1),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .font_family(code_font_family())
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(TEXT))
+                                                .child(format!("{} out", state.exec_out)),
+                                        )
+                                        .child(self.small_button(
+                                            "new-node-exec-out-inc".into(),
+                                            "+".into(),
+                                            false,
+                                            cx,
+                                            |app, _window, cx| {
+                                                if let Some(Modal::NewNode(state)) =
+                                                    app.modal.as_mut()
+                                                {
+                                                    state.set_exec_out_count(
+                                                        state.exec_out.saturating_add(1),
+                                                    );
+                                                    cx.notify();
                                                 }
                                             },
                                         )),
                                 ),
                         );
                         if !state.is_abstract {
-                            let persistent = state.invocation == NodeInvocation::Persistent;
-                            contract = contract.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(rgb(MUTED))
-                                            .child("Invocation"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap_2()
-                                            .child(self.small_button(
-                                                "new-node-invocation-stateless".into(),
-                                                "Stateless".into(),
-                                                !persistent,
-                                                cx,
-                                                |app, _window, cx| {
-                                                    if let Some(Modal::NewNode(state)) =
-                                                        app.modal.as_mut()
-                                                    {
-                                                        state.set_invocation(
-                                                            NodeInvocation::Stateless,
-                                                        );
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            ))
-                                            .child(self.small_button(
-                                                "new-node-invocation-persistent".into(),
-                                                "Persistent".into(),
-                                                persistent,
-                                                cx,
-                                                |app, _window, cx| {
-                                                    if let Some(Modal::NewNode(state)) =
-                                                        app.modal.as_mut()
-                                                    {
-                                                        state.set_invocation(
-                                                            NodeInvocation::Persistent,
-                                                        );
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(rgb(MUTED))
-                                            .child("Persistent invocation is script-only, requires exec 1/1, and adds a leading `inbox` parameter to the generated function."),
-                                    ),
-                            );
+                            for (label, is_out) in
+                                [("Exec in names", false), ("Exec out names", true)]
+                            {
+                                let names = if is_out {
+                                    &state.exec_out_names
+                                } else {
+                                    &state.exec_in_names
+                                };
+                                if names.is_empty() {
+                                    continue;
+                                }
+                                let mut row = div().flex().items_center().gap_2().child(
+                                    div()
+                                        .w(px(92.0))
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(MUTED))
+                                        .child(label),
+                                );
+                                for (index, name) in names.iter().enumerate() {
+                                    let target = if is_out {
+                                        NewNodeFocus::ExecOutName(index)
+                                    } else {
+                                        NewNodeFocus::ExecInName(index)
+                                    };
+                                    let field = self.new_node_text_field(
+                                        format!(
+                                            "new-node-{}-name-{index}",
+                                            if is_out { "exec-out" } else { "exec-in" }
+                                        ),
+                                        name,
+                                        active == target,
+                                        if is_out {
+                                            "exec_out_name"
+                                        } else {
+                                            "exec_in_name"
+                                        },
+                                        target,
+                                        cx,
+                                    );
+                                    row = row.child(div().flex_1().min_w(px(0.0)).child(field));
+                                }
+                                contract = contract.child(row);
+                            }
                         }
                     }
                     for (label, outputs) in [("Inputs", false), ("Outputs", true)] {
@@ -4223,6 +4546,21 @@ impl SaberApp {
                                     cx,
                                 );
                                 row = row.child(div().w(px(170.0)).child(mock_input));
+                            }
+                            if outputs
+                                && !state.is_abstract
+                                && state.language != NewNodeLanguage::Graph
+                            {
+                                let emits_target = NewNodeFocus::OutputEmitsOn(index);
+                                let emits_input = self.new_node_text_field(
+                                    format!("new-node-output-emits-on-{index}"),
+                                    &pin.emits_on,
+                                    active == emits_target,
+                                    "emitsOn (optional)",
+                                    emits_target,
+                                    cx,
+                                );
+                                row = row.child(div().w(px(150.0)).child(emits_input));
                             }
                             if !submitting {
                                 row = row.child(self.small_button(

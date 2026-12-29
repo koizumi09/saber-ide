@@ -4,11 +4,11 @@ use saber_core::diagnostics::{
     format_diagnostic_code, format_diagnostic_detail_lines, format_diagnostic_inline_detail,
 };
 use saber_core::format::{
-    format_effects_line, format_invocation_label, format_pin_spec_line, format_pin_spec_text,
+    format_effects_line, format_pin_spec_line, format_pin_spec_text,
     format_primitive_contract_summary, format_type_constraints_line, format_type_names_line,
     format_type_params_line,
 };
-use saber_core::model::{NodeInvocation, PinSpec};
+use saber_core::model::{EmitsOn, PinSpec};
 
 fn inspector_meta_row(label: &'static str, value: String) -> AnyElement {
     div()
@@ -32,6 +32,21 @@ fn inspector_meta_row(label: &'static str, value: String) -> AnyElement {
                 .child(value),
         )
         .into_any_element()
+}
+
+fn format_emits_on_label(emits_on: &EmitsOn) -> String {
+    match emits_on {
+        EmitsOn::Name(name) => name.clone(),
+        EmitsOn::Index(index) => format!("#{index}"),
+    }
+}
+
+fn exec_pin_summary(count: usize, names: &[String]) -> String {
+    if names.is_empty() {
+        format!("{count}")
+    } else {
+        format!("{count} ({})", names.join(", "))
+    }
 }
 
 fn inspector_pin_row(side: &'static str, pin: &PinSpec) -> AnyElement {
@@ -60,6 +75,17 @@ fn inspector_pin_row(side: &'static str, pin: &PinSpec) -> AnyElement {
                 .text_color(rgb(0xc9d2e3))
                 .child(format!("{}: {}", pin.name, pin.data_type)),
         )
+        .when_some(pin.emits_on.as_ref(), |row, owner| {
+            row.child(
+                div()
+                    .px_1()
+                    .rounded(px(2.0))
+                    .bg(rgb(0x1f2f2a))
+                    .text_size(px(8.5))
+                    .text_color(rgb(OK))
+                    .child(format!("emitsOn: {}", format_emits_on_label(owner))),
+            )
+        })
         .when_some(class, |row, class| {
             row.child(
                 div()
@@ -77,10 +103,10 @@ fn inspector_pin_row(side: &'static str, pin: &PinSpec) -> AnyElement {
 fn inspector_contract_summary(definition: &NodeDefinition) -> String {
     let mut parts = vec![
         format!(
-            "exec {}/{}",
-            definition.exec.exec_in, definition.exec.exec_out
+            "exec {} in / {} out",
+            exec_pin_summary(definition.exec.exec_in, &definition.exec_in_names),
+            exec_pin_summary(definition.exec.exec_out, &definition.exec_out_names)
         ),
-        format_invocation_label(definition.invocation).to_string(),
         format!(
             "{} → {}",
             format_pin_spec_text(&definition.inputs),
@@ -1170,12 +1196,9 @@ impl SaberApp {
                 "Exec",
                 format!(
                     "{} in / {} out",
-                    definition.exec.exec_in, definition.exec.exec_out
+                    exec_pin_summary(definition.exec.exec_in, &definition.exec_in_names),
+                    exec_pin_summary(definition.exec.exec_out, &definition.exec_out_names)
                 ),
-            ));
-            rows.push(detail(
-                "Invocation",
-                format_invocation_label(definition.invocation).to_string(),
             ));
             if !definition.effects.is_empty() {
                 rows.push(detail("Effects", format_effects_line(&definition.effects)));
@@ -1502,12 +1525,29 @@ impl SaberApp {
 
                     if let Some(definition) = node.definition.as_ref() {
                         let mut meta_rows: Vec<AnyElement> = Vec::new();
+                        if !definition.exec_in_names.is_empty() {
+                            meta_rows.push(inspector_meta_row(
+                                "Exec in",
+                                definition.exec_in_names.join(", "),
+                            ));
+                        }
+                        if !definition.exec_out_names.is_empty() {
+                            meta_rows.push(inspector_meta_row(
+                                "Exec out",
+                                definition.exec_out_names.join(", "),
+                            ));
+                        }
                         if definition.kind == NodeKind::Script
-                            || definition.invocation == NodeInvocation::Persistent
+                            && (definition.exec.exec_in > 1
+                                || definition.exec.exec_out > 1
+                                || definition
+                                    .inputs
+                                    .iter()
+                                    .any(|pin| pin.data_type.trim().starts_with("queue<")))
                         {
                             meta_rows.push(inspector_meta_row(
-                                "Invocation",
-                                format_invocation_label(definition.invocation).to_string(),
+                                "Component",
+                                "event component (queue/drain + emit)".into(),
                             ));
                         }
                         if definition.kind != NodeKind::Primitive && !definition.effects.is_empty()
@@ -1929,11 +1969,21 @@ impl SaberApp {
                                     },
                                 ),
                             );
+                            let allow_queue = node.title == "var";
                             for variable in &graph.variables {
-                                let label = if variable.kind.as_deref() == Some("queue") {
+                                if variable.is_queue() && !allow_queue {
+                                    continue;
+                                }
+                                let label = if variable.is_queue() {
                                     format!(
-                                        "{} (queue, cap {})",
+                                        "{} ({}{} · cap {})",
                                         variable.name,
+                                        crate::variable_modal::variable_type_display(variable),
+                                        variable
+                                            .language
+                                            .as_deref()
+                                            .map(|language| format!(" · {language}"))
+                                            .unwrap_or_default(),
                                         variable.capacity.unwrap_or(64)
                                     )
                                 } else if variable.language.as_deref() == Some("python") {
@@ -1994,7 +2044,16 @@ impl SaberApp {
                                     .mt_1()
                                     .text_size(px(9.5))
                                     .text_color(rgb(MUTED))
-                                    .child("Sets the selected value variable when this exec node runs.")
+                                    .child("Sets the selected value variable when this exec node runs. Queue variables cannot be var_set; use add_to_queue/close_queue instead.")
+                                    .into_any_element(),
+                            );
+                        } else if node.title == "var" {
+                            rows.push(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(9.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("Reads the selected variable; queue variables yield the live queue handle.")
                                     .into_any_element(),
                             );
                         }
@@ -2260,67 +2319,6 @@ impl SaberApp {
                                     .into_any_element(),
                             );
                         }
-                    }
-
-                    let is_callable = node.definition.as_ref().is_some_and(|definition| {
-                        definition.kind != saber_core::model::NodeKind::Builtin
-                    }) && node.kind != CanvasNodeKind::Builtin;
-                    if is_callable {
-                        let expose = node.expose_reference.unwrap_or(false);
-                        let frozen = node.callable_frozen.unwrap_or(true);
-                        rows.push(
-                            div()
-                                .mt_2()
-                                .text_size(px(10.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(MUTED))
-                                .child("CALLABLE")
-                                .into_any_element(),
-                        );
-                        rows.push(
-                            div()
-                                .mt_1()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(self.small_button(
-                                    format!("callable-ref-{node_id}"),
-                                    format!(
-                                        "Expose callable reference: {}",
-                                        if expose { "on" } else { "off" }
-                                    ),
-                                    expose,
-                                    cx,
-                                    {
-                                        let node_id = node_id.clone();
-                                        move |app, _window, cx| {
-                                            app.toggle_node_callable_reference(
-                                                &node_id, !expose, cx,
-                                            );
-                                        }
-                                    },
-                                ))
-                                .when(expose, |column| {
-                                    column.child(self.small_button(
-                                        format!("callable-frozen-{node_id}"),
-                                        format!(
-                                            "Frozen inputs: {}",
-                                            if frozen { "on" } else { "off" }
-                                        ),
-                                        frozen,
-                                        cx,
-                                        {
-                                            let node_id = node_id.clone();
-                                            move |app, _window, cx| {
-                                                app.toggle_node_callable_frozen(
-                                                    &node_id, !frozen, cx,
-                                                );
-                                            }
-                                        },
-                                    ))
-                                })
-                                .into_any_element(),
-                        );
                     }
 
                     if let Some(definition) = node

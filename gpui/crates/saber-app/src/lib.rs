@@ -119,9 +119,9 @@ use saber_core::navigation::{DirectionKey, find_directional_node};
 use saber_core::node_contract::validate_node_contract_edit;
 use saber_core::node_edit::{
     add_break_tuple_output, add_exec_pin, add_return_output, add_start_input,
-    remove_break_tuple_output, remove_exec_pin, remove_pin, select_event_signal,
-    set_callable_frozen, set_event_mode, set_event_name, set_pin_label, set_pin_type,
-    sync_callable_reference, sync_event_node, sync_variable_node, update_literal_value,
+    remove_break_tuple_output, remove_exec_pin, remove_pin, select_event_signal, set_event_mode,
+    set_event_name, set_pin_label, set_pin_type, sync_event_node, sync_variable_node,
+    update_literal_value,
 };
 use saber_core::order::{default_node_order, effective_order_numbers, orphan_node_ids};
 use saber_core::report::{format_test_case_io, parse_test_report};

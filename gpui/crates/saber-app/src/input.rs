@@ -699,19 +699,22 @@ impl SaberApp {
                     "enter" => submit_modal = true,
                     "tab" => state.cycle_focus(keystroke.modifiers.shift),
                     "up" | "arrowup"
-                        if state.category == VariableCategory::General
+                        if !state.kind_queue
+                            && state.category == VariableCategory::General
                             && state.focus == VariableField::Type =>
                     {
                         state.cycle_general_type(-1);
                     }
                     "down" | "arrowdown"
-                        if state.category == VariableCategory::General
+                        if !state.kind_queue
+                            && state.category == VariableCategory::General
                             && state.focus == VariableField::Type =>
                     {
                         state.cycle_general_type(1);
                     }
                     "space"
-                        if state.category == VariableCategory::General
+                        if !state.kind_queue
+                            && state.category == VariableCategory::General
                             && state.focus == VariableField::Type =>
                     {
                         state.type_picker_open = !state.type_picker_open;

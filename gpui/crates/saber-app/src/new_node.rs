@@ -1,7 +1,30 @@
 use super::*;
 use crate::graph_node_modal::write_new_graph_node_files;
 use crate::input::apply_text_field_key;
-use saber_core::model::NodeInvocation;
+use saber_core::model::EmitsOn;
+
+pub(crate) const MAX_EXEC_PINS: u8 = 8;
+
+pub(crate) fn parse_emits_on_text(text: &str) -> Option<EmitsOn> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().all(|ch| ch.is_ascii_digit())
+        && let Ok(index) = trimmed.parse::<usize>()
+    {
+        return Some(EmitsOn::Index(index));
+    }
+    Some(EmitsOn::Name(trimmed.to_string()))
+}
+
+pub(crate) fn format_emits_on(emits_on: Option<&EmitsOn>) -> String {
+    match emits_on {
+        Some(EmitsOn::Name(name)) => name.clone(),
+        Some(EmitsOn::Index(index)) => index.to_string(),
+        None => String::new(),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NewNodeLanguage {
@@ -55,6 +78,9 @@ pub(crate) enum NewNodeFocus {
     OutputName(usize),
     OutputType(usize),
     OutputMock(usize),
+    OutputEmitsOn(usize),
+    ExecInName(usize),
+    ExecOutName(usize),
     Comment,
     ErrorName,
 }
@@ -64,6 +90,7 @@ pub(crate) struct NewNodePinField {
     pub(crate) name: TextField,
     pub(crate) data_type: TextField,
     pub(crate) mock: TextField,
+    pub(crate) emits_on: TextField,
 }
 
 #[derive(Clone, Debug)]
@@ -81,13 +108,14 @@ pub(crate) struct NewNodeState {
     pub(crate) language_picker_open: bool,
     pub(crate) graph_mode: GraphNodeMode,
     pub(crate) language_version: TextField,
-    pub(crate) exec_in: bool,
-    pub(crate) exec_out: bool,
+    pub(crate) exec_in: u8,
+    pub(crate) exec_out: u8,
+    pub(crate) exec_in_names: Vec<TextField>,
+    pub(crate) exec_out_names: Vec<TextField>,
     pub(crate) inputs: Vec<NewNodePinField>,
     pub(crate) outputs: Vec<NewNodePinField>,
     pub(crate) error_enabled: bool,
     pub(crate) error_name: TextField,
-    pub(crate) invocation: NodeInvocation,
     pub(crate) prompt: TextField,
     pub(crate) autonomous: bool,
     pub(crate) focus: NewNodeFocus,
@@ -110,21 +138,24 @@ impl NewNodeState {
             language_picker_open: false,
             graph_mode: GraphNodeMode::Control,
             language_version: TextField::new(default_language_version("python")),
-            exec_in: true,
-            exec_out: true,
+            exec_in: 1,
+            exec_out: 1,
+            exec_in_names: vec![TextField::new("")],
+            exec_out_names: vec![TextField::new("")],
             inputs: vec![NewNodePinField {
                 name: TextField::new("x"),
                 data_type: TextField::new("dynamic"),
                 mock: TextField::new(""),
+                emits_on: TextField::new(""),
             }],
             outputs: vec![NewNodePinField {
                 name: TextField::new("result"),
                 data_type: TextField::new("dynamic"),
                 mock: TextField::new(""),
+                emits_on: TextField::new(""),
             }],
             error_enabled: false,
             error_name: TextField::new("error"),
-            invocation: NodeInvocation::Stateless,
             prompt: TextField::new(""),
             autonomous: false,
             focus: NewNodeFocus::Name,
@@ -143,41 +174,69 @@ impl NewNodeState {
         if self.language == NewNodeLanguage::Graph {
             self.graph_mode == GraphNodeMode::Control
         } else {
-            self.exec_in || self.exec_out
+            self.exec_in > 0 || self.exec_out > 0
         }
     }
 
-    pub(crate) fn can_be_persistent(&self) -> bool {
-        self.language != NewNodeLanguage::Graph && !self.is_abstract
+    pub(crate) fn set_exec_in(&mut self, value: bool) {
+        self.set_exec_in_count(if value { 1 } else { 0 });
     }
 
-    pub(crate) fn effective_invocation(&self) -> NodeInvocation {
-        if self.can_be_persistent() {
-            self.invocation
-        } else {
-            NodeInvocation::Stateless
-        }
+    pub(crate) fn set_exec_out(&mut self, value: bool) {
+        self.set_exec_out_count(if value { 1 } else { 0 });
     }
 
-    pub(crate) fn set_invocation(&mut self, invocation: NodeInvocation) {
-        if invocation == NodeInvocation::Persistent && !self.can_be_persistent() {
-            return;
-        }
-        self.invocation = invocation;
-        if invocation == NodeInvocation::Persistent {
-            self.exec_in = true;
-            self.exec_out = true;
+    pub(crate) fn set_exec_in_count(&mut self, count: u8) {
+        self.exec_in = count.min(MAX_EXEC_PINS);
+        self.exec_in_names
+            .resize_with(self.exec_in as usize, || TextField::new(""));
+        if !self.error_pins_available() {
+            self.error_enabled = false;
         }
         self.error = None;
     }
 
-    pub(crate) fn toggle_invocation(&mut self) {
-        let next = if self.invocation == NodeInvocation::Persistent {
-            NodeInvocation::Stateless
+    pub(crate) fn set_exec_out_count(&mut self, count: u8) {
+        let previous = self.exec_out;
+        self.exec_out = count.min(MAX_EXEC_PINS);
+        self.exec_out_names
+            .resize_with(self.exec_out as usize, || TextField::new(""));
+        if self.exec_out < previous {
+            self.clear_orphaned_emits_on();
+        }
+        if !self.error_pins_available() {
+            self.error_enabled = false;
+        }
+        self.error = None;
+    }
+
+    pub(crate) fn clear_orphaned_emits_on(&mut self) {
+        let names: Vec<String> = self
+            .exec_out_names
+            .iter()
+            .map(|name| name.value.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        for pin in &mut self.outputs {
+            let Some(parsed) = parse_emits_on_text(&pin.emits_on.value) else {
+                continue;
+            };
+            let keep = match &parsed {
+                EmitsOn::Name(name) => names.iter().any(|item| item == name),
+                EmitsOn::Index(index) => *index < self.exec_out as usize,
+            };
+            if !keep {
+                pin.emits_on = TextField::new("");
+            }
+        }
+    }
+
+    fn exec_names_for_contract(names: &[TextField]) -> Vec<String> {
+        if names.iter().all(|name| name.value.trim().is_empty()) {
+            Vec::new()
         } else {
-            NodeInvocation::Persistent
-        };
-        self.set_invocation(next);
+            names.iter().map(|name| name.value.clone()).collect()
+        }
     }
 
     pub(crate) fn graph_node_input(&self) -> GraphNodeInput {
@@ -192,6 +251,7 @@ impl NewNodeState {
                     data_type: pin.data_type.value.clone(),
                     mock: None,
                     value_class: None,
+                    emits_on: None,
                 })
                 .collect(),
             outputs: self
@@ -208,6 +268,11 @@ impl NewNodeState {
                         None
                     },
                     value_class: None,
+                    emits_on: if self.language == NewNodeLanguage::Graph {
+                        None
+                    } else {
+                        parse_emits_on_text(&pin.emits_on.value)
+                    },
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.error_pins_available(),
@@ -224,8 +289,10 @@ impl NewNodeState {
             language: self.language.as_str().to_string(),
             script_file: self.script_file.value.clone(),
             language_version: self.language_version.value.clone(),
-            exec_in: u8::from(self.exec_in),
-            exec_out: u8::from(self.exec_out),
+            exec_in: self.exec_in,
+            exec_out: self.exec_out,
+            exec_in_names: Self::exec_names_for_contract(&self.exec_in_names),
+            exec_out_names: Self::exec_names_for_contract(&self.exec_out_names),
             inputs: self
                 .inputs
                 .iter()
@@ -234,6 +301,7 @@ impl NewNodeState {
                     data_type: pin.data_type.value.clone(),
                     mock: None,
                     value_class: None,
+                    emits_on: None,
                 })
                 .collect(),
             outputs: self
@@ -250,6 +318,11 @@ impl NewNodeState {
                         None
                     },
                     value_class: None,
+                    emits_on: if self.language == NewNodeLanguage::Graph {
+                        None
+                    } else {
+                        parse_emits_on_text(&pin.emits_on.value)
+                    },
                 })
                 .collect(),
             error_enabled: self.error_enabled && self.error_pins_available(),
@@ -257,7 +330,6 @@ impl NewNodeState {
             error_type: "Error".into(),
             is_abstract: self.is_abstract,
             comment: self.comment.value.clone(),
-            invocation: self.effective_invocation(),
         }
     }
 
@@ -347,7 +419,6 @@ impl NewNodeState {
             self.agent_enabled = false;
             self.contract_expanded = false;
             self.graph_mode = GraphNodeMode::Control;
-            self.invocation = NodeInvocation::Stateless;
         } else {
             if was_graph {
                 self.agent_enabled = true;
@@ -393,6 +464,7 @@ impl NewNodeState {
                 "int"
             }),
             mock: TextField::new(""),
+            emits_on: TextField::new(""),
         };
         if outputs {
             self.outputs.push(pin);
@@ -415,20 +487,6 @@ impl NewNodeState {
         }
     }
 
-    pub(crate) fn set_exec_in(&mut self, value: bool) {
-        self.exec_in = value;
-        if !self.error_pins_available() {
-            self.error_enabled = false;
-        }
-    }
-
-    pub(crate) fn set_exec_out(&mut self, value: bool) {
-        self.exec_out = value;
-        if !self.error_pins_available() {
-            self.error_enabled = false;
-        }
-    }
-
     pub(crate) fn fields(&self) -> Vec<NewNodeFocus> {
         let mut fields = vec![NewNodeFocus::Name];
         if self.language != NewNodeLanguage::Graph && self.agent_enabled {
@@ -440,6 +498,12 @@ impl NewNodeState {
                 fields.push(NewNodeFocus::LanguageVersion);
             }
             fields.push(NewNodeFocus::Comment);
+            for index in 0..self.exec_in_names.len() {
+                fields.push(NewNodeFocus::ExecInName(index));
+            }
+            for index in 0..self.exec_out_names.len() {
+                fields.push(NewNodeFocus::ExecOutName(index));
+            }
             for index in 0..self.inputs.len() {
                 fields.push(NewNodeFocus::InputName(index));
                 fields.push(NewNodeFocus::InputType(index));
@@ -449,6 +513,9 @@ impl NewNodeState {
                 fields.push(NewNodeFocus::OutputType(index));
                 if self.is_abstract {
                     fields.push(NewNodeFocus::OutputMock(index));
+                }
+                if self.language != NewNodeLanguage::Graph && !self.is_abstract {
+                    fields.push(NewNodeFocus::OutputEmitsOn(index));
                 }
             }
             if self.error_enabled && self.error_pins_available() {
@@ -521,6 +588,17 @@ impl NewNodeState {
                 .outputs
                 .get_mut(*index)
                 .is_some_and(|pin| apply_text_field_key(&mut pin.mock, key, key_char, ctrl, alt)),
+            NewNodeFocus::OutputEmitsOn(index) => self.outputs.get_mut(*index).is_some_and(|pin| {
+                apply_text_field_key(&mut pin.emits_on, key, key_char, ctrl, alt)
+            }),
+            NewNodeFocus::ExecInName(index) => self
+                .exec_in_names
+                .get_mut(*index)
+                .is_some_and(|name| apply_text_field_key(name, key, key_char, ctrl, alt)),
+            NewNodeFocus::ExecOutName(index) => self
+                .exec_out_names
+                .get_mut(*index)
+                .is_some_and(|name| apply_text_field_key(name, key, key_char, ctrl, alt)),
             NewNodeFocus::Comment => {
                 apply_text_field_key(&mut self.comment, key, key_char, ctrl, alt)
             }

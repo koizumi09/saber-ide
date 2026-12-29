@@ -1564,54 +1564,75 @@ impl SaberApp {
                     ),
             );
 
-            // Invocation
-            let invocation = catalog_editor::node_invocation(entry);
-            let persistent = invocation == saber_core::model::NodeInvocation::Persistent;
-            let invocation_focus = state.focus
-                == Some(CatalogFocus::Node {
-                    index,
-                    field: CatalogNodeField::Invocation,
-                });
-            let mut invocation_row = div().flex().items_center().gap_2().child(
-                div()
-                    .w(px(74.0))
-                    .text_size(px(10.0))
-                    .text_color(rgb(MUTED))
-                    .child("Invocation"),
-            );
-            if is_script && !abstract_node {
-                invocation_row = invocation_row
-                    .child(self.small_button(
-                        format!("catalog-invocation-{name}"),
-                        format!(
-                            "Invocation: {}",
-                            if persistent { "Persistent" } else { "Stateless" }
-                        ),
-                        persistent || invocation_focus,
-                        cx,
-                        move |app, _window, cx| {
-                            app.catalog_toggle_invocation(index, cx);
-                        },
-                    ))
-                    .child(muted_hint(
-                        "Persistent scripts validate exec 1/1 (auto-set on toggle) and receive an inbox session parameter.",
-                    ));
-            } else {
-                let reason = if abstract_node {
-                    "Stateless (abstract nodes cannot be persistent)"
-                } else if is_graph {
-                    "Stateless (graph nodes do not support persistent invocation)"
-                } else {
-                    "Stateless"
-                };
-                invocation_row = invocation_row.child(
+            // Exec pin names (optional)
+            let mut exec_names_row = div()
+                .flex()
+                .items_end()
+                .gap_2()
+                .child(
                     div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(MUTED))
-                        .child(reason),
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(MUTED))
+                                .child("Exec in names"),
+                        )
+                        .child(self.catalog_input(
+                            state,
+                            index,
+                            CatalogNodeField::ExecInNames,
+                            format!("catalog-exec-in-names-{name}"),
+                            "start, wake (optional)",
+                            cx,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgb(MUTED))
+                                .child("Exec out names"),
+                        )
+                        .child(self.catalog_input(
+                            state,
+                            index,
+                            CatalogNodeField::ExecOutNames,
+                            format!("catalog-exec-out-names-{name}"),
+                            "end, button_clicked (optional)",
+                            cx,
+                        )),
                 );
+            exec_names_row = exec_names_row.child(muted_hint(
+                "Optional unique names matching exec counts; referenced by output emitsOn.",
+            ));
+            contract = contract.child(exec_names_row);
+            let exec_in_names = catalog_editor::node_exec_in_names(entry);
+            let exec_out_names = catalog_editor::node_exec_out_names(entry);
+            if !exec_in_names.is_empty() || !exec_out_names.is_empty() {
+                contract = contract.child(muted_hint(format!(
+                    "event groups: execIn [{}] · execOut [{}] · owned outputs: {}",
+                    exec_in_names.join(", "),
+                    exec_out_names.join(", "),
+                    catalog_editor::node_pins(entry, true)
+                        .iter()
+                        .filter_map(|pin| {
+                            let owner = catalog_editor::pin_emits_on_text(pin);
+                            (!owner.is_empty())
+                                .then(|| format!("{}→{}", catalog_editor::pin_name(pin), owner))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
             }
-            contract = contract.child(invocation_row);
 
             // Effects
             let pure = catalog_editor::node_is_pure(entry);
@@ -1880,6 +1901,31 @@ impl SaberApp {
                     } else {
                         None
                     };
+                    let emits_row = if outputs {
+                        Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w(px(52.0))
+                                        .text_size(px(9.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("emitsOn"),
+                                )
+                                .child(div().flex_1().child(self.catalog_input(
+                                    state,
+                                    index,
+                                    CatalogNodeField::OutputEmitsOn(pin_index),
+                                    format!("catalog-output-emits-on-{name}-{pin_index}"),
+                                    "execOut name or index (optional)",
+                                    cx,
+                                ))),
+                        )
+                    } else {
+                        None
+                    };
                     let mut inner = div()
                         .flex_1()
                         .min_w(px(0.0))
@@ -1889,6 +1935,9 @@ impl SaberApp {
                         .child(top_row);
                     if let Some(extra_row) = extra_row {
                         inner = inner.child(extra_row);
+                    }
+                    if let Some(emits_row) = emits_row {
+                        inner = inner.child(emits_row);
                     }
                     let row = div()
                         .flex()

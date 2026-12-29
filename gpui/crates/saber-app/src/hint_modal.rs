@@ -395,21 +395,6 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 contract_fields,
             ));
             let mut options = Vec::new();
-            if state.language != NewNodeLanguage::Graph && !state.is_abstract {
-                options.push(HintSubEntry {
-                    key: "new-node-invocation".into(),
-                    label: format!(
-                        "Persistent invocation: {}",
-                        if state.invocation == saber_core::model::NodeInvocation::Persistent {
-                            "on"
-                        } else {
-                            "off"
-                        }
-                    ),
-                    detail: None,
-                    action: HintAction::Modal("new-node-toggle-invocation".into()),
-                });
-            }
             options.extend([
                 HintSubEntry {
                     key: "new-node-abstract".into(),
@@ -712,34 +697,15 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
                 ));
                 entries.push(action_entry(
                     "edit-contract-exec-in",
-                    format!("Exec input: {}", if state.exec_in { "on" } else { "off" }),
+                    format!("Exec inputs: {}", state.exec_in),
                     None,
                     "edit-contract-toggle-exec-in",
                 ));
                 entries.push(action_entry(
                     "edit-contract-exec-out",
-                    format!("Exec output: {}", if state.exec_out { "on" } else { "off" }),
+                    format!("Exec outputs: {}", state.exec_out),
                     None,
                     "edit-contract-toggle-exec-out",
-                ));
-                entries.push(HintEntry::group(
-                    "group:invocation",
-                    "Invocation",
-                    Some(format!("current: {}", state.invocation.as_str())),
-                    vec![
-                        HintSubEntry {
-                            key: "edit-contract-invocation-stateless".into(),
-                            label: "Stateless".into(),
-                            detail: None,
-                            action: HintAction::Modal("edit-contract-invocation:stateless".into()),
-                        },
-                        HintSubEntry {
-                            key: "edit-contract-invocation-persistent".into(),
-                            label: "Persistent".into(),
-                            detail: None,
-                            action: HintAction::Modal("edit-contract-invocation:persistent".into()),
-                        },
-                    ],
                 ));
             }
             if state.can_use_agent() {
@@ -843,13 +809,13 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
             } else {
                 entries.push(action_entry(
                     "abstract-exec-in",
-                    format!("Exec input: {}", if state.exec_in { "on" } else { "off" }),
+                    format!("Exec inputs: {}", state.exec_in),
                     None,
                     "abstract-toggle-exec-in",
                 ));
                 entries.push(action_entry(
                     "abstract-exec-out",
-                    format!("Exec output: {}", if state.exec_out { "on" } else { "off" }),
+                    format!("Exec outputs: {}", state.exec_out),
                     None,
                     "abstract-toggle-exec-out",
                 ));
@@ -897,53 +863,106 @@ pub(crate) fn modal_hint_entries(app: &SaberApp) -> Vec<HintEntry> {
             entries
         }
         Modal::NewVariable(state) => {
+            let editing = state.editing_id.is_some();
             let mut entries = vec![
-                submit_entry("new-variable-submit", "Create Variable"),
+                submit_entry(
+                    "new-variable-submit",
+                    if editing {
+                        "Save Variable"
+                    } else {
+                        "Create Variable"
+                    },
+                ),
                 field_entry(
                     "new-variable-name",
                     "Variable name",
                     "name",
                     Some(state.name.value.clone()),
                 ),
-            ];
-            match state.category {
-                VariableCategory::General => {
-                    let mut type_items = Vec::new();
-                    for (index, label) in GENERAL_VARIABLE_TYPES.iter().enumerate() {
-                        type_items.push(HintSubEntry {
-                            key: format!("new-variable-type-option-{index}"),
-                            label: label.to_string(),
+                HintEntry::group(
+                    "group:variable-kind",
+                    "Kind",
+                    Some(format!(
+                        "current: {}",
+                        if state.kind_queue { "queue" } else { "value" }
+                    )),
+                    vec![
+                        HintSubEntry {
+                            key: "new-variable-kind-value".into(),
+                            label: "Value".into(),
                             detail: None,
-                            action: HintAction::Modal(format!("variable-type:{index}")),
-                        });
-                    }
-                    let current = GENERAL_VARIABLE_TYPES
-                        .get(state.general_type_index)
-                        .copied()
-                        .unwrap_or("int");
-                    entries.push(HintEntry::group(
-                        "group:type",
-                        "Type",
-                        Some(format!("current: {current}")),
-                        type_items,
-                    ));
-                }
-                VariableCategory::Rust => {
+                            action: HintAction::Modal("variable-kind:value".into()),
+                        },
+                        HintSubEntry {
+                            key: "new-variable-kind-queue".into(),
+                            label: "Queue".into(),
+                            detail: None,
+                            action: HintAction::Modal("variable-kind:queue".into()),
+                        },
+                    ],
+                ),
+            ];
+            if state.kind_queue {
+                if state.category != VariableCategory::Python {
                     entries.push(field_entry(
-                        "new-variable-rust-type",
-                        "Rust type",
-                        "rust-type",
-                        Some(state.rust_type.value.clone()),
+                        "new-variable-queue-element",
+                        "Queue element type",
+                        "type",
+                        Some(state.queue_element.value.clone()),
                     ));
                 }
-                VariableCategory::Python => {}
+                entries.push(field_entry(
+                    "new-variable-capacity",
+                    "Capacity",
+                    "capacity",
+                    Some(state.capacity.value.clone()),
+                ));
+                entries.push(action_entry(
+                    "new-variable-on-full",
+                    "Full behavior: error (error-only)",
+                    None,
+                    "noop",
+                ));
+            } else {
+                match state.category {
+                    VariableCategory::General => {
+                        let mut type_items = Vec::new();
+                        for (index, label) in GENERAL_VARIABLE_TYPES.iter().enumerate() {
+                            type_items.push(HintSubEntry {
+                                key: format!("new-variable-type-option-{index}"),
+                                label: label.to_string(),
+                                detail: None,
+                                action: HintAction::Modal(format!("variable-type:{index}")),
+                            });
+                        }
+                        let current = GENERAL_VARIABLE_TYPES
+                            .get(state.general_type_index)
+                            .copied()
+                            .unwrap_or("int");
+                        entries.push(HintEntry::group(
+                            "group:type",
+                            "Type",
+                            Some(format!("current: {current}")),
+                            type_items,
+                        ));
+                    }
+                    VariableCategory::Rust => {
+                        entries.push(field_entry(
+                            "new-variable-rust-type",
+                            "Rust type",
+                            "rust-type",
+                            Some(state.rust_type.value.clone()),
+                        ));
+                    }
+                    VariableCategory::Python => {}
+                }
+                entries.push(field_entry(
+                    "new-variable-value",
+                    "Initial value",
+                    "value",
+                    Some(state.value.value.clone()),
+                ));
             }
-            entries.push(field_entry(
-                "new-variable-value",
-                "Initial value",
-                "value",
-                Some(state.value.value.clone()),
-            ));
             entries.push(action_entry(
                 "new-variable-cancel",
                 "Cancel",
@@ -1684,16 +1703,6 @@ pub(crate) fn dispatch_modal_hint(
         }
         return;
     }
-    if let Some(rest) = action.strip_prefix("edit-contract-invocation:") {
-        if let Some(Modal::EditContract(state)) = app.modal.as_mut() {
-            state.set_invocation(if rest == "persistent" {
-                saber_core::model::NodeInvocation::Persistent
-            } else {
-                saber_core::model::NodeInvocation::Stateless
-            });
-        }
-        return;
-    }
     if let Some(rest) = action.strip_prefix("edit-contract-cycle-value-class:") {
         if let Some((side, index)) = rest.split_once(':')
             && let Some(index) = parse_index(index)
@@ -1718,6 +1727,12 @@ pub(crate) fn dispatch_modal_hint(
             state.exec_in = control;
             state.exec_out = control;
             state.error = None;
+        }
+        return;
+    }
+    if let Some(rest) = action.strip_prefix("variable-kind:") {
+        if let Some(Modal::NewVariable(state)) = app.modal.as_mut() {
+            state.set_kind_queue(rest == "queue");
         }
         return;
     }
@@ -1784,14 +1799,8 @@ pub(crate) fn dispatch_modal_hint(
                 if state.is_abstract {
                     state.agent_enabled = false;
                     state.contract_expanded = false;
-                    state.invocation = saber_core::model::NodeInvocation::Stateless;
                 }
                 state.error = None;
-            }
-        }
-        "new-node-toggle-invocation" => {
-            if let Some(Modal::NewNode(state)) = app.modal.as_mut() {
-                state.toggle_invocation();
             }
         }
         "new-node-toggle-agent" => {
@@ -1988,6 +1997,7 @@ fn focus_modal_field(app: &mut SaberApp, token: &str) {
             state.focus = match token {
                 "value" => VariableField::Value,
                 "rust-type" | "type" => VariableField::Type,
+                "capacity" => VariableField::Capacity,
                 _ => VariableField::Name,
             };
         }

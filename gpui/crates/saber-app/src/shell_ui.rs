@@ -968,9 +968,11 @@ impl SaberApp {
         variable: &saber_core::model::GraphVariableDef,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let type_label = if variable.kind.as_deref() == Some("queue") {
+        let type_label = if variable.is_queue() {
             format!(
-                "queue · cap {}",
+                "{} · {} · cap {}",
+                crate::variable_modal::variable_type_display(variable),
+                variable.language.as_deref().unwrap_or("neutral"),
                 variable
                     .capacity
                     .unwrap_or(saber_core::graph_vars::DEFAULT_QUEUE_CAPACITY)
@@ -985,6 +987,7 @@ impl SaberApp {
         };
         let general = variable.language.is_none();
         let row_id = format!("graph-variable-{}", variable.name);
+        let edit_name = variable.name.clone();
         let filtering = self.section_filter_is_filtering(HintSurface::Variables);
         let badge = filtering
             .then(|| self.section_filter_gutter_badge(HintSurface::Variables, &row_id))
@@ -1006,8 +1009,8 @@ impl SaberApp {
             .rounded(px(2.0))
             .cursor_pointer()
             .hover(|style| style.bg(rgb(0x1d2331)))
-            .on_click(cx.listener(|app, _: &gpui::ClickEvent, _window, cx| {
-                app.open_sidecar(".vars", cx);
+            .on_click(cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                app.open_edit_variable_modal(&edit_name, window, cx);
             }))
             .child(
                 div()

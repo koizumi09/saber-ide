@@ -6,7 +6,7 @@ use gpui::{
     Modifiers, MouseButton, PinchEvent, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext,
     TouchPhase,
 };
-use saber_core::model::{NodeInvocation, TypeDeclKind};
+use saber_core::model::{EmitsOn, ExecSpec, NominalTypeDecl, PinSpec, TypeDeclKind, TypeField};
 
 fn manual_new_node_state(name: &str) -> NewNodeState {
     let mut state = NewNodeState::new(String::new(), None);
@@ -1311,7 +1311,7 @@ fn new_node_modal_state_tracks_contract_defaults_and_validation() {
 }
 
 #[test]
-fn new_node_persistent_invocation_and_fixed_error_type_contract() {
+fn new_node_exec_names_emits_on_and_event_component_scaffold() {
     let mut state = NewNodeState::new(String::new(), None);
     state.agent_enabled = false;
     state.name = TextField::new("add_one");
@@ -1319,26 +1319,29 @@ fn new_node_persistent_invocation_and_fixed_error_type_contract() {
     state.inputs[0].data_type = TextField::new("int");
     state.outputs[0].data_type = TextField::new("int");
     let contract = state.contract();
-    assert_eq!(
-        contract.invocation,
-        saber_core::model::NodeInvocation::Stateless
-    );
     assert_eq!(contract.error_type, "Error");
+    assert!(contract.exec_in_names.is_empty());
+    assert!(contract.exec_out_names.is_empty());
 
     state.error_enabled = true;
     state.error_name = TextField::new("failure");
     assert_eq!(state.contract().error_type, "Error");
     assert_eq!(state.graph_node_input().error_type, "Error");
 
-    state.set_invocation(saber_core::model::NodeInvocation::Persistent);
-    assert!(state.exec_in);
-    assert!(state.exec_out);
+    // Multi exec pins, optional names, and emitsOn ownership.
+    state.set_exec_in_count(2);
+    state.set_exec_out_count(2);
+    state.exec_in_names = vec![TextField::new("start"), TextField::new("wake")];
+    state.exec_out_names = vec![TextField::new("end"), TextField::new("button_clicked")];
+    state.outputs[0].emits_on = TextField::new("button_clicked");
     let contract = state.contract();
+    assert_eq!((contract.exec_in, contract.exec_out), (2, 2));
+    assert_eq!(contract.exec_in_names, vec!["start", "wake"]);
+    assert_eq!(contract.exec_out_names, vec!["end", "button_clicked"]);
     assert_eq!(
-        contract.invocation,
-        saber_core::model::NodeInvocation::Persistent
+        contract.outputs[0].emits_on,
+        Some(EmitsOn::Name("button_clicked".into()))
     );
-    assert_eq!((contract.exec_in, contract.exec_out), (1, 1));
 
     let project = ProjectModel::default();
     assert!(
@@ -1347,50 +1350,50 @@ fn new_node_persistent_invocation_and_fixed_error_type_contract() {
         state.validation_errors(&project)
     );
     let prepared = prepare_base_node(&project, "", &contract, None, None).unwrap();
-    assert_eq!(prepared.metadata["invocation"], "persistent");
+    assert!(prepared.metadata.get("invocation").is_none());
+    assert_eq!(
+        prepared.metadata["execIn"],
+        serde_json::json!(["start", "wake"])
+    );
+    assert_eq!(
+        prepared.metadata["execOut"],
+        serde_json::json!(["end", "button_clicked"])
+    );
+    assert_eq!(prepared.metadata["outputs"][0]["emitsOn"], "button_clicked");
     assert_eq!(prepared.metadata["error"]["type"], "Error");
     assert_eq!(prepared.metadata["error"]["name"], "failure");
+    // Event components scaffold the ctx/emit ABI.
     assert!(
         prepared
             .script_content
-            .contains("def add_one(inbox, x: int) -> int:"),
+            .contains("def add_one(ctx, emit) -> None:"),
         "{}",
         prepared.script_content
     );
-    assert!(
-        prepared.script_content.contains("inbox.recv()"),
-        "{}",
-        prepared.script_content
-    );
+    assert!(prepared.script_content.contains("Event component ABI"));
+    assert!(prepared.script_content.contains("button_clicked"));
+    assert!(!prepared.script_content.contains("inbox"));
 
-    // Persistent requires 1/1; unchecking exec surfaces the validation error.
-    state.set_exec_in(false);
+    // Mismatched exec name counts surface validation errors.
+    state.exec_in_names = vec![TextField::new("start")];
     let errors = state.validation_errors(&project).join("\n");
     assert!(
-        errors.contains("Invocation") && errors.contains("exec"),
+        errors.contains("execIn") && errors.contains("2"),
         "{errors}"
     );
-    state.set_exec_in(true);
+    state.exec_in_names = vec![TextField::new("start"), TextField::new("wake")];
 
-    // Abstract and graph nodes never persist; switching language resets it.
-    state.is_abstract = true;
-    assert_eq!(
-        state.contract().invocation,
-        saber_core::model::NodeInvocation::Stateless
-    );
-    state.is_abstract = false;
-    state.set_language(NewNodeLanguage::Graph);
-    assert_eq!(
-        state.contract().invocation,
-        saber_core::model::NodeInvocation::Stateless
-    );
-    state.set_invocation(saber_core::model::NodeInvocation::Persistent);
-    assert_eq!(
-        state.contract().invocation,
-        saber_core::model::NodeInvocation::Stateless
-    );
+    // Removing an exec output clears orphaned index/name emitsOn ownership.
+    state.outputs[0].emits_on = TextField::new("1");
+    state.set_exec_out_count(1);
+    assert_eq!(state.outputs[0].emits_on.value, "");
+    state.set_exec_out_count(2);
+    state.exec_out_names = vec![TextField::new("end"), TextField::new("button_clicked")];
+    state.outputs[0].emits_on = TextField::new("button_clicked");
+    state.set_exec_out_count(1);
+    assert_eq!(state.outputs[0].emits_on.value, "");
 
-    // Rust persistent scaffold uses the inbox ABI and structured Error pin.
+    // Rust event component scaffold uses structured Error pin and ctx/emit.
     let mut rust = NewNodeState::new(String::new(), None);
     rust.agent_enabled = false;
     rust.name = TextField::new("server");
@@ -1398,15 +1401,21 @@ fn new_node_persistent_invocation_and_fixed_error_type_contract() {
     rust.sync_script_from_name();
     rust.inputs[0].data_type = TextField::new("Value");
     rust.outputs[0].data_type = TextField::new("Result<Value>");
-    rust.set_invocation(saber_core::model::NodeInvocation::Persistent);
+    rust.set_exec_in_count(2);
+    rust.set_exec_out_count(1);
+    rust.exec_in_names = vec![TextField::new("start"), TextField::new("wake")];
     let rust_contract = rust.contract();
     assert!(rust.validation_errors(&project).is_empty());
     let prepared = prepare_base_node(&project, "", &rust_contract, None, None).unwrap();
-    assert_eq!(prepared.metadata["invocation"], "persistent");
+    assert!(prepared.metadata.get("invocation").is_none());
+    assert_eq!(
+        prepared.metadata["execIn"],
+        serde_json::json!(["start", "wake"])
+    );
     assert!(
         prepared
             .script_content
-            .contains("pub fn server(inbox: &mut Inbox, x: SaberValue) -> SaberValue"),
+            .contains("pub fn server(ctx: &mut ComponentContext, emit: &mut EventEmitter) -> ()"),
         "{}",
         prepared.script_content
     );
@@ -1414,9 +1423,6 @@ fn new_node_persistent_invocation_and_fixed_error_type_contract() {
 
 #[test]
 fn edit_contract_state_builds_metadata_inputs_and_validates() {
-    use saber_core::model::{
-        ExecSpec, NodeInvocation, NominalTypeDecl, PinSpec, TypeDeclKind, TypeField,
-    };
     let definition = NodeDefinition {
         name: "work".into(),
         display_name: None,
@@ -1433,6 +1439,8 @@ fn edit_contract_state_builds_metadata_inputs_and_validates() {
             exec_in: 1,
             exec_out: 1,
         },
+        exec_in_names: Vec::new(),
+        exec_out_names: Vec::new(),
         inputs: vec![PinSpec {
             name: "point".into(),
             data_type: "Point".into(),
@@ -1440,13 +1448,13 @@ fn edit_contract_state_builds_metadata_inputs_and_validates() {
             default: None,
             mock: None,
             value_class: Some("immutable".into()),
+            emits_on: None,
         }],
         outputs: vec![PinSpec::new("result", "T")],
         error: Some(PinSpec::new("failure", "string")),
         intrinsic: None,
         type_params: vec!["T".into()],
         effects: vec!["fs.read".into()],
-        invocation: NodeInvocation::Stateless,
         type_constraints: std::collections::BTreeMap::new(),
         types: vec![NominalTypeDecl {
             name: "Point".into(),
@@ -1471,7 +1479,8 @@ fn edit_contract_state_builds_metadata_inputs_and_validates() {
     assert_eq!(input.type_params, vec!["T"]);
     assert_eq!(input.inputs[0].value_class.as_deref(), Some("immutable"));
     assert_eq!(input.outputs[0].value_class, None);
-    assert_eq!(input.invocation, NodeInvocation::Stateless);
+    assert!(input.exec_in_names.is_empty());
+    assert!(input.exec_out_names.is_empty());
 
     // Edit text fields as comma/space separated lists and cycle value classes.
     state.effects = TextField::new("fs.read, net time");
@@ -1491,15 +1500,29 @@ fn edit_contract_state_builds_metadata_inputs_and_validates() {
     );
     state.inputs[0].value_class = Some("immutable".into());
 
-    // Toggling persistent forces exec 1/1.
+    // Exec counts can go pure and multi, with names and emitsOn ownership.
     state.toggle_exec_in();
     state.toggle_exec_out();
     assert!(state.is_pure());
     assert_eq!(state.contract().effects, Vec::<String>::new());
-    state.set_invocation(NodeInvocation::Persistent);
-    assert!(state.exec_in && state.exec_out);
-    assert!(!state.is_pure());
-    assert_eq!(state.contract().invocation, NodeInvocation::Persistent);
+    state.set_exec_in_count(2);
+    state.set_exec_out_count(2);
+    state.exec_in_names = vec![TextField::new("start"), TextField::new("wake")];
+    state.exec_out_names = vec![TextField::new("end"), TextField::new("button_clicked")];
+    state.outputs[0].emits_on = TextField::new("button_clicked");
+    let input = state.contract();
+    assert_eq!((input.exec_in, input.exec_out), (2, 2));
+    assert_eq!(input.exec_in_names, vec!["start", "wake"]);
+    assert_eq!(input.exec_out_names, vec!["end", "button_clicked"]);
+    assert_eq!(
+        input.outputs[0].emits_on,
+        Some(EmitsOn::Name("button_clicked".into()))
+    );
+    state.set_exec_out_count(1);
+    assert_eq!(state.outputs[0].emits_on.value, "");
+    state.set_exec_out_count(2);
+    state.exec_out_names = vec![TextField::new("end"), TextField::new("button_clicked")];
+    state.outputs[0].emits_on = TextField::new("button_clicked");
 
     let project = ProjectModel {
         root: "/project".into(),
@@ -1519,6 +1542,17 @@ fn edit_contract_state_builds_metadata_inputs_and_validates() {
     };
     let errors = validate_node_contract_edit(&project, &definition, &state.contract());
     assert!(errors.is_empty(), "{errors:?}");
+
+    // Unknown emitsOn names are rejected against execOut names.
+    state.outputs[0].emits_on = TextField::new("missing");
+    let errors = validate_node_contract_edit(&project, &definition, &state.contract());
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("emitsOn") && error.contains("missing")),
+        "{errors:?}"
+    );
+    state.outputs[0].emits_on = TextField::new("button_clicked");
 
     // Changing a pin type revalidates its value class through the current context.
     state.inputs[0].data_type = TextField::new("int");
@@ -3653,8 +3687,6 @@ fn canvas_node_for_definition(
         event_name: None,
         signal_id: None,
         event_mode: None,
-        expose_reference: None,
-        callable_frozen: None,
         variable_name: None,
     }
 }
@@ -6164,61 +6196,151 @@ fn catalog_editor_metadata_fields_normalize_and_preserve_document() {
         state.validation
     );
 
-    // Invocation toggles only for non-abstract script nodes; persistent forces exec 1/1.
+    // Exec pin names, count edits, and emitsOn ownership round-trip without invocation metadata.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecIn,
+        },
+        "2",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOut,
+        },
+        "2",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecInNames,
+        },
+        "start, wake",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOutNames,
+        },
+        "end, button_clicked",
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::OutputEmitsOn(0),
+        },
+        "button_clicked",
+    );
+    let work = state.node_value("work").unwrap();
+    assert!(work.get("invocation").is_none());
+    assert_eq!(work["exec"], serde_json::json!({ "in": 2, "out": 2 }));
+    assert_eq!(work["execIn"], serde_json::json!(["start", "wake"]));
+    assert_eq!(
+        work["execOut"],
+        serde_json::json!(["end", "button_clicked"])
+    );
+    assert_eq!(work["outputs"][0]["emitsOn"], "button_clicked");
+    assert_eq!(
+        state.field_value(&CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOutNames,
+        }),
+        "end, button_clicked"
+    );
+    assert_eq!(
+        state.field_value(&CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::OutputEmitsOn(0),
+        }),
+        "button_clicked"
+    );
+    // Reordering names preserves name-based ownership; removing the referenced name clears it.
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOutNames,
+        },
+        "button_clicked, end",
+    );
+    assert_eq!(
+        state.node_value("work").unwrap()["outputs"][0]["emitsOn"],
+        "button_clicked"
+    );
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOutNames,
+        },
+        "end",
+    );
+    assert!(
+        state.node_value("work").unwrap()["outputs"][0]
+            .get("emitsOn")
+            .is_none()
+    );
+    // Numeric emitsOn indices survive save but clear when exec output count shrinks.
     state
         .node_entry_mut(0)
         .unwrap()
         .as_object_mut()
         .unwrap()
-        .insert("exec".into(), serde_json::json!({ "in": 0, "out": 0 }));
-    assert!(
-        state
-            .set_node_invocation(0, NodeInvocation::Persistent)
-            .is_ok()
+        .remove("execOut");
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::OutputEmitsOn(0),
+        },
+        "1",
     );
     assert_eq!(
-        state.node_value("work").unwrap()["invocation"],
-        "persistent"
+        state.node_value("work").unwrap()["outputs"][0]["emitsOn"],
+        serde_json::json!(1)
     );
-    assert_eq!(
-        state.node_value("work").unwrap()["exec"],
-        serde_json::json!({ "in": 1, "out": 1 })
+    apply_catalog_text(
+        &mut state,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::ExecOut,
+        },
+        "1",
     );
-    assert!(state.toggle_node_invocation(0).is_ok());
     assert!(
-        state
-            .node_value("work")
-            .unwrap()
-            .get("invocation")
+        state.node_value("work").unwrap()["outputs"][0]
+            .get("emitsOn")
             .is_none()
     );
-    assert!(state.toggle_node_invocation(0).is_ok());
-    assert_eq!(
-        state.node_value("work").unwrap()["invocation"],
-        "persistent"
-    );
-    // Marking abstract clears persistent invocation.
-    state.set_abstract(0, true);
+    // A mismatched exec name count is validated by core.
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("execIn".into(), serde_json::json!(["only_one"]));
+    state.revalidate(&catalog_test_entries());
     assert!(
         state
-            .node_value("work")
-            .unwrap()
-            .get("invocation")
-            .is_none()
+            .validation
+            .node_issues
+            .get("work")
+            .is_some_and(|issues| issues.iter().any(|issue| issue.contains("execIn"))),
+        "{:?}",
+        state.validation.node_issues
     );
-    state.set_abstract(0, false);
-    assert!(
-        state
-            .set_node_invocation(0, NodeInvocation::Persistent)
-            .is_ok()
-    );
-    state.set_abstract(0, true);
-    assert!(
-        state
-            .set_node_invocation(0, NodeInvocation::Persistent)
-            .is_err()
-    );
-    state.set_abstract(0, false);
+    state
+        .node_entry_mut(0)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("execIn");
 
     // Effects disabled/cleared for pure nodes.
     state
@@ -6253,12 +6375,6 @@ fn catalog_editor_metadata_fields_normalize_and_preserve_document() {
         "time",
     );
     assert!(state.node_value("work").unwrap().get("effects").is_none());
-    assert!(
-        state
-            .set_node_invocation(0, NodeInvocation::Persistent)
-            .is_ok()
-    );
-
     // Error pin toggle writes structured Error.
     state
         .node_entry_mut(0)
@@ -6282,7 +6398,7 @@ fn catalog_editor_metadata_fields_normalize_and_preserve_document() {
     state.set_mode(CatalogViewMode::Visual).unwrap();
     assert_eq!(state.type_names(), vec!["Point"]);
 
-    // Graph nodes cannot opt into persistent invocation or effects on pure graph.
+    // Graph nodes support exec names and emitsOn ownership but keep pure/control exec counts.
     let graph_doc = r#"{
       "nodes": {
         "flow": {
@@ -6295,25 +6411,26 @@ fn catalog_editor_metadata_fields_normalize_and_preserve_document() {
       }
     }"#;
     let mut graph = CatalogState::new(".saber", graph_doc);
-    assert!(
-        graph
-            .set_node_invocation(0, NodeInvocation::Persistent)
-            .is_err()
-    );
-    assert!(
-        graph
-            .node_value("flow")
-            .unwrap()
-            .get("invocation")
-            .is_none()
-    );
-    assert_eq!(
-        graph.field_value(&CatalogFocus::Node {
+    apply_catalog_text(
+        &mut graph,
+        CatalogFocus::Node {
             index: 0,
-            field: CatalogNodeField::Invocation,
-        }),
-        "Stateless"
+            field: CatalogNodeField::ExecOutNames,
+        },
+        "done",
     );
+    apply_catalog_text(
+        &mut graph,
+        CatalogFocus::Node {
+            index: 0,
+            field: CatalogNodeField::OutputEmitsOn(0),
+        },
+        "done",
+    );
+    let flow = graph.node_value("flow").unwrap();
+    assert!(flow.get("invocation").is_none());
+    assert_eq!(flow["execOut"], serde_json::json!(["done"]));
+    assert_eq!(flow["outputs"][0]["emitsOn"], "done");
 }
 
 #[test]
@@ -6341,12 +6458,6 @@ fn catalog_editor_primitive_nodes_reject_contract_and_kind_edits() {
 
     assert!(state.set_node_kind(0, true).is_err());
     assert!(state.set_node_kind(0, false).is_err());
-    assert!(
-        state
-            .set_node_invocation(0, NodeInvocation::Persistent)
-            .is_err()
-    );
-    assert!(state.toggle_node_invocation(0).is_err());
     state.set_node_language(0, "rust");
     state.set_abstract(0, true);
     state.set_error_enabled(0, true);
@@ -6362,6 +6473,8 @@ fn catalog_editor_primitive_nodes_reject_contract_and_kind_edits() {
         (CatalogNodeField::LanguageVersion, "9.9"),
         (CatalogNodeField::ExecIn, "1"),
         (CatalogNodeField::ExecOut, "1"),
+        (CatalogNodeField::ExecInNames, "start"),
+        (CatalogNodeField::ExecOutNames, "done"),
         (CatalogNodeField::Effects, "time"),
         (CatalogNodeField::TypeParams, "T"),
         (CatalogNodeField::InputName(0), "renamed"),
@@ -6370,6 +6483,7 @@ fn catalog_editor_primitive_nodes_reject_contract_and_kind_edits() {
         (CatalogNodeField::OutputName(0), "renamed"),
         (CatalogNodeField::OutputType(0), "string"),
         (CatalogNodeField::OutputMock(0), "1"),
+        (CatalogNodeField::OutputEmitsOn(0), "done"),
         (CatalogNodeField::ErrorName, "err"),
     ] {
         apply_catalog_text(&mut state, CatalogFocus::Node { index: 0, field }, value);
@@ -6392,7 +6506,8 @@ fn catalog_editor_primitive_nodes_reject_contract_and_kind_edits() {
         "error",
         "effects",
         "typeParams",
-        "invocation",
+        "execIn",
+        "execOut",
         "kind",
     ] {
         if key == "kind" {
@@ -7833,4 +7948,304 @@ async fn inspector_contract_starts_folded_expands_and_saves(cx: &mut TestAppCont
         assert!(!app.inspector_contract_focused);
     });
     let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn queue_variable_state_round_trips_neutral_python_and_rust() {
+    use saber_core::graph_vars::{parse_graph_vars_detailed, serialize_graph_vars};
+
+    // Neutral queue accepts canonical and nominal element types.
+    let mut neutral = NewVariableState::new(VariableCategory::General);
+    neutral.name = TextField::new("jobs");
+    neutral.set_kind_queue(true);
+    neutral.queue_element = TextField::new("JobRequest");
+    neutral.capacity = TextField::new("12");
+    assert!(
+        neutral
+            .value_status()
+            .unwrap()
+            .contains("queue<JobRequest>")
+    );
+    let variable = neutral.build_variable(&[], "v-jobs".into()).unwrap();
+    assert_eq!(variable.data_type, "queue<JobRequest>");
+    assert_eq!(variable.kind.as_deref(), Some("queue"));
+    assert_eq!(variable.language, None);
+    assert_eq!(variable.scope.as_deref(), Some("agnostic"));
+    assert_eq!(variable.declared_type, None);
+    assert_eq!(variable.capacity, Some(12));
+    assert_eq!(variable.on_full.as_deref(), Some("error"));
+    assert_eq!(variable.initial_value, Some(serde_json::Value::Null));
+
+    // Python queues always use queue<Value>.
+    let mut python = NewVariableState::new(VariableCategory::Python);
+    python.name = TextField::new("events");
+    python.set_kind_queue(true);
+    python.capacity = TextField::new("16");
+    let py = python
+        .build_variable(&[variable.clone()], "v-py".into())
+        .unwrap();
+    assert_eq!(py.data_type, "queue<Value>");
+    assert_eq!(py.language.as_deref(), Some("python"));
+    assert_eq!(py.scope.as_deref(), Some("language"));
+    assert_eq!(py.declared_type, None);
+
+    // Rust queue keeps the declared Rust element type and canonical mapping.
+    let mut rust = NewVariableState::new(VariableCategory::Rust);
+    rust.name = TextField::new("items");
+    rust.set_kind_queue(true);
+    rust.queue_element = TextField::new("Vec<String>");
+    rust.capacity = TextField::new("4");
+    assert!(rust.value_status().unwrap().contains("queue<list<string>>"));
+    let rs = rust
+        .build_variable(&[variable.clone(), py.clone()], "v-rs".into())
+        .unwrap();
+    assert_eq!(rs.data_type, "queue<list<string>>");
+    assert_eq!(rs.language.as_deref(), Some("rust"));
+    assert_eq!(rs.declared_type.as_deref(), Some("Vec<String>"));
+    assert_eq!(rs.capacity, Some(4));
+
+    let all = vec![variable.clone(), py.clone(), rs.clone()];
+    let serialized = serialize_graph_vars(&all);
+    let document: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(document["variables"][0]["type"], "queue<JobRequest>");
+    assert!(document["variables"][0].get("language").is_none());
+    assert_eq!(document["variables"][1]["type"], "queue<Value>");
+    assert_eq!(document["variables"][1]["language"], "python");
+    assert_eq!(document["variables"][2]["type"], "queue<Vec<String>>");
+    assert_eq!(document["variables"][2]["language"], "rust");
+    assert_eq!(document["variables"][0]["initializer"]["onFull"], "error");
+    let parsed = parse_graph_vars_detailed(Some(&serialized));
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    assert_eq!(parsed.variables, all);
+
+    // Editing loads the existing variable fields back into the modal state.
+    let edit = NewVariableState::from_existing(&rs);
+    assert_eq!(edit.category, VariableCategory::Rust);
+    assert!(edit.kind_queue);
+    assert_eq!(edit.editing_id.as_deref(), Some("v-rs"));
+    assert_eq!(edit.editing_name.as_deref(), Some("items"));
+    assert_eq!(edit.queue_element.value, "Vec<String>");
+    assert_eq!(edit.capacity.value, "4");
+    let renamed = {
+        let mut state = edit.clone();
+        state.name = TextField::new("payloads");
+        state.capacity = TextField::new("8");
+        state.build_variable(&all, "v-rs".into()).unwrap()
+    };
+    assert_eq!(renamed.name, "payloads");
+    assert_eq!(renamed.data_type, "queue<list<string>>");
+    assert_eq!(renamed.capacity, Some(8));
+    let edit_roundtrip = serialize_graph_vars(std::slice::from_ref(&renamed));
+    let reparsed = parse_graph_vars_detailed(Some(&edit_roundtrip));
+    assert!(reparsed.issues.is_empty(), "{:?}", reparsed.issues);
+    assert_eq!(reparsed.variables, vec![renamed]);
+
+    // Invalid queue fields reject with live validation errors.
+    let mut bad_capacity = neutral.clone();
+    bad_capacity.capacity = TextField::new("0");
+    assert!(bad_capacity.value_status().is_err());
+    let mut bad_element = neutral.clone();
+    bad_element.queue_element = TextField::new("callable");
+    assert!(bad_element.value_status().is_err());
+    let mut bad_rust = rust.clone();
+    bad_rust.queue_element = TextField::new("Nope");
+    assert!(bad_rust.value_status().is_err());
+}
+
+#[gpui::test]
+async fn queue_variable_modal_creates_edits_renames_and_has_no_invocation_toggle(
+    cx: &mut TestAppContext,
+) {
+    let temp_root = temp_fixture("queue-variable-modal");
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    open_temp_project(&app, cx, &temp_root);
+    app.update(cx, |app, cx| {
+        app.open_file("reference.excalidraw", cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_new_variable_modal(VariableCategory::General, window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected new variable modal");
+        };
+        state.set_kind_queue(true);
+        state.name = TextField::new("jobs");
+        state.queue_element = TextField::new("JobRequest");
+        state.capacity = TextField::new("8");
+        assert!(state.value_status().unwrap().contains("onFull error"));
+        assert!(state.can_submit(&[]));
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        assert!(app.modal.is_none());
+        let graph = app.active_graph().unwrap();
+        let variable = graph.variables.iter().find(|v| v.name == "jobs").unwrap();
+        assert_eq!(variable.data_type, "queue<JobRequest>");
+        assert_eq!(variable.kind.as_deref(), Some("queue"));
+        assert_eq!(variable.capacity, Some(8));
+        assert_eq!(variable.on_full.as_deref(), Some("error"));
+        assert_eq!(
+            crate::variable_modal::variable_type_display(variable),
+            "queue<JobRequest>"
+        );
+    });
+    let vars_path = temp_root.join("reference.vars");
+    let vars = std::fs::read_to_string(&vars_path).unwrap();
+    assert!(vars.contains("\"type\": \"queue<JobRequest>\""));
+    assert!(vars.contains("\"onFull\": \"error\""));
+    assert!(!vars.contains("wait"));
+
+    // Edit/rename the queue variable through the shared modal.
+    let original_id = app.read_with(cx, |app, _| {
+        app.active_graph()
+            .unwrap()
+            .variables
+            .iter()
+            .find(|v| v.name == "jobs")
+            .unwrap()
+            .id
+            .clone()
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.open_edit_variable_modal("jobs", window, cx);
+        });
+    });
+    app.update(cx, |app, _cx| {
+        let Some(Modal::NewVariable(state)) = app.modal.as_mut() else {
+            panic!("expected edit variable modal");
+        };
+        assert!(state.kind_queue);
+        assert_eq!(state.queue_element.value, "JobRequest");
+        assert_eq!(state.capacity.value, "8");
+        state.name = TextField::new("requests");
+        state.capacity = TextField::new("32");
+    });
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| app.submit_modal(window, cx));
+    });
+    app.read_with(cx, |app, _| {
+        let graph = app.active_graph().unwrap();
+        assert!(!graph.variables.iter().any(|v| v.name == "jobs"));
+        let variable = graph
+            .variables
+            .iter()
+            .find(|v| v.name == "requests")
+            .unwrap();
+        assert_eq!(variable.id, original_id);
+        assert_eq!(variable.data_type, "queue<JobRequest>");
+        assert_eq!(variable.capacity, Some(32));
+    });
+    let vars = std::fs::read_to_string(&vars_path).unwrap();
+    assert!(vars.contains("\"requests\""));
+    assert!(!vars.contains("\"jobs\""));
+
+    // Invocation/persistent toggle hints are gone from both node modals.
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::NewNode(manual_new_node_state("fresh_node")));
+    });
+    app.read_with(cx, |app, _| {
+        let debug = format!("{:?}", crate::hint_modal::modal_hint_entries(app)).to_lowercase();
+        assert!(!debug.contains("invocation"));
+        assert!(!debug.contains("persistent"));
+    });
+    app.update(cx, |app, _cx| {
+        app.modal = Some(Modal::EditContract(Box::new(
+            EditNodeContractState::from_definition(
+                &app.project
+                    .as_ref()
+                    .unwrap()
+                    .model
+                    .nodes
+                    .iter()
+                    .find(|node| node.name == "increment")
+                    .cloned()
+                    .unwrap(),
+            ),
+        )));
+    });
+    app.read_with(cx, |app, _| {
+        let debug = format!("{:?}", crate::hint_modal::modal_hint_entries(app)).to_lowercase();
+        assert!(!debug.contains("invocation"));
+        assert!(!debug.contains("stateless"));
+        assert!(!debug.contains("persistent"));
+    });
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[gpui::test]
+async fn palette_and_catalog_expose_new_queue_builtins_only(cx: &mut TestAppContext) {
+    let builtins = saber_core::catalog::builtin_nodes();
+    let names: Vec<&str> = builtins.iter().map(|node| node.name.as_str()).collect();
+    assert!(names.contains(&"add_to_queue"));
+    assert!(names.contains(&"close_queue"));
+    for removed in [
+        "queue_add",
+        "queue_pop",
+        "queue_wait",
+        "queue_close",
+        "activation",
+        "callable_runner",
+        "await",
+    ] {
+        assert!(!names.contains(&removed), "{removed} should be removed");
+    }
+    let add = builtins
+        .iter()
+        .find(|node| node.name == "add_to_queue")
+        .unwrap();
+    assert_eq!(add.type_params, vec!["T"]);
+    assert!(
+        add.inputs
+            .iter()
+            .any(|pin| pin.name == "queue" && pin.data_type == "queue<T>")
+    );
+    assert!(
+        add.inputs
+            .iter()
+            .any(|pin| pin.name == "item" && pin.data_type == "T")
+    );
+    assert!(add.error.is_some());
+    let close = builtins
+        .iter()
+        .find(|node| node.name == "close_queue")
+        .unwrap();
+    assert_eq!(close.type_params, vec!["T"]);
+    assert!(
+        close
+            .inputs
+            .iter()
+            .any(|pin| pin.name == "queue" && pin.data_type == "queue<T>")
+    );
+
+    let (app, cx) = cx.add_window_view(|_window, cx| SaberApp::new(cx));
+    focus_app(&app, cx);
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        let palette: Vec<String> = app
+            .palette_definitions("queue")
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect();
+        assert!(
+            palette.iter().any(|name| name == "add_to_queue"),
+            "{palette:?}"
+        );
+        assert!(
+            palette.iter().any(|name| name == "close_queue"),
+            "{palette:?}"
+        );
+        assert!(!palette.iter().any(|name| name == "queue_add"
+            || name == "queue_pop"
+            || name == "queue_wait"
+            || name == "queue_close"));
+    });
 }

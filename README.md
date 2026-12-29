@@ -66,11 +66,11 @@ App config is stored at `$SABER_IDE_CONFIG_DIR/config.json` if set, else `$XDG_C
 - Canvas authoring: palette insert/search, pin-drag and best-effort wiring, multi-select/marquee, node drag/move/navigation, Delete/Backspace, node/wire/comment context actions, clipboard copy/cut/paste/duplicate, wire waypoints, straight/curved/orthogonal wire styles with rounded elbows, grid snapping, Alt/middle-drag panning, scroll/two-finger touchpad panning, Ctrl+scroll and pinch zooming, per-node order badges (addition order, or selection order for wiring)
 - Nested graph overlays with breadcrumb/back/close, mounted levels, cycle/duplicate-editor guards
 - Comments (`C` free note, `Shift+C` area note): inline edit, drag/resize, sticky nodes, color/background styling
-- Node contract editing: literal values, event names/signals/mode, `.vars` bindings, start/return/break_tuple pins, dynamic exec pins, callable reference/frozen, abstract-node contracts and output mocks
+- Node contract editing: literal values, event names/signals/mode, `.vars` bindings, start/return/break_tuple pins, multi exec pins with optional `execIn`/`execOut` names, output `emitsOn` ownership for event components, abstract-node contracts and output mocks
 - Node identity editing: rename nodes (alias-preserving script function via `function`), optional `displayName` labels, and automatic best-effort canvas pin/wire refresh after contract changes plus a selected-node Regenerate Node action
 - Visual `.saber` catalog editor: canvas-style node cards with editable contract/source/pin fields, drag reorder, collapse/all, search filter, inline validation, Visual/JSON toggle, and node rename with previewed reference updates across `.tests`, graphs, scripts, and fragment/script files
 - Visual `.signals` and `.tests` sidecar editors with card-based editing, add/remove flows, inline validation, and Visual/JSON toggles
-- Signal definitions, graph variables, and raw `.vars`/`.signals` sidecar editing with save/reload diagnostics
+- Signal definitions, value/queue graph variables (`queue<T>` with optional language, capacity, error-only `onFull`), and raw `.vars`/`.signals` sidecar editing with save/reload diagnostics; `add_to_queue`/`close_queue` builtins replace the retired callable/job queue nodes
 - Graph nodes: create from graph, use-as-node, remove-as-node flows
 - Node creation modals for Python/Rust/abstract script nodes and graph nodes, with scaffolding, `.tests` initialization, and docstring/doc-comment display
 - Check action runs `saber check --json` and reports per-node compile status, artifact cache keys, diagnostics, and errors in the inspector/bottom panel

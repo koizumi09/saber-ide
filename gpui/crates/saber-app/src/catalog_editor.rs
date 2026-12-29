@@ -2,11 +2,11 @@ use super::*;
 use crate::input::apply_text_field_key;
 use saber_core::catalog::{
     CatalogDocumentParse, normalize_effects_for_exec, normalize_error_pin_type,
-    parse_catalog_document, validate_invocation_for_node, validate_node_kind_conversion,
+    parse_catalog_document, validate_node_kind_conversion,
 };
 use saber_core::intrinsics::IntrinsicEntry;
-use saber_core::model::{ExecSpec, NodeInvocation};
-use saber_core::node_authoring::{normalize_invocation, validate_abstract_for_kind};
+use saber_core::model::ExecSpec;
+use saber_core::node_authoring::validate_abstract_for_kind;
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +23,9 @@ pub(crate) enum CatalogNodeField {
     Comment,
     ExecIn,
     ExecOut,
+    ExecInNames,
+    ExecOutNames,
     File(usize),
-    Invocation,
     Effects,
     TypeParams,
     InputName(usize),
@@ -35,6 +36,7 @@ pub(crate) enum CatalogNodeField {
     OutputType(usize),
     OutputMock(usize),
     OutputValueClass(usize),
+    OutputEmitsOn(usize),
     ErrorName,
 }
 
@@ -454,9 +456,8 @@ impl CatalogState {
                         .and_then(Value::as_u64)
                         .unwrap_or(0)
                         .to_string(),
-                    CatalogNodeField::Invocation => {
-                        node_invocation_label_raw(entry.get("invocation")).to_string()
-                    }
+                    CatalogNodeField::ExecInNames => string_array(entry.get("execIn")).join(", "),
+                    CatalogNodeField::ExecOutNames => string_array(entry.get("execOut")).join(", "),
                     CatalogNodeField::Effects => string_array(entry.get("effects")).join(", "),
                     CatalogNodeField::TypeParams => {
                         string_array(entry.get("typeParams")).join(", ")
@@ -481,7 +482,8 @@ impl CatalogState {
                     CatalogNodeField::OutputName(pin_index)
                     | CatalogNodeField::OutputType(pin_index)
                     | CatalogNodeField::OutputMock(pin_index)
-                    | CatalogNodeField::OutputValueClass(pin_index) => {
+                    | CatalogNodeField::OutputValueClass(pin_index)
+                    | CatalogNodeField::OutputEmitsOn(pin_index) => {
                         let pin = entry
                             .get("outputs")
                             .and_then(Value::as_array)
@@ -541,6 +543,7 @@ impl CatalogState {
                         | CatalogNodeField::OutputType(_)
                         | CatalogNodeField::OutputMock(_)
                         | CatalogNodeField::OutputValueClass(_)
+                        | CatalogNodeField::OutputEmitsOn(_)
                 ) && matches!(entry_kind, NodeKind::Primitive | NodeKind::Builtin)
                 {
                     return;
@@ -592,14 +595,36 @@ impl CatalogState {
                                 };
                                 exec_obj.insert(key.into(), json!(parsed));
                             }
+                            let (_, exec_out) = exec_from_raw(entry.get("exec"));
+                            if exec_out == 0 {
+                                entry.remove("execOut");
+                            }
+                            clear_out_of_range_emits_on(entry, exec_out);
                             if exec_from_raw(entry.get("exec")) == (0, 0) {
                                 // Pure nodes have no effects; clear stale metadata.
                                 entry.remove("effects");
                             }
                         }
                     }
-                    CatalogNodeField::Invocation
-                    | CatalogNodeField::InputValueClass(_)
+                    CatalogNodeField::ExecInNames => {
+                        let names = split_list(&value);
+                        if names.is_empty() {
+                            entry.remove("execIn");
+                        } else {
+                            entry.insert("execIn".into(), json!(names));
+                        }
+                    }
+                    CatalogNodeField::ExecOutNames => {
+                        let names = split_list(&value);
+                        if names.is_empty() {
+                            entry.remove("execOut");
+                            clear_named_emits_on(entry, &[]);
+                        } else {
+                            clear_named_emits_on(entry, &names);
+                            entry.insert("execOut".into(), json!(names));
+                        }
+                    }
+                    CatalogNodeField::InputValueClass(_)
                     | CatalogNodeField::OutputValueClass(_) => {}
                     CatalogNodeField::Effects => {
                         let exec = exec_from_raw(entry.get("exec"));
@@ -719,6 +744,26 @@ impl CatalogState {
                             commit_json_value(pin, "mock", &value);
                         }
                     }
+                    CatalogNodeField::OutputEmitsOn(pin_index) => {
+                        if let Some(pin) = entry
+                            .entry("outputs")
+                            .or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut()
+                            .and_then(|pins| pins.get_mut(pin_index))
+                            .and_then(Value::as_object_mut)
+                        {
+                            let trimmed = value.trim();
+                            if trimmed.is_empty() {
+                                pin.remove("emitsOn");
+                            } else if trimmed.chars().all(|ch| ch.is_ascii_digit())
+                                && let Ok(index) = trimmed.parse::<u64>()
+                            {
+                                pin.insert("emitsOn".into(), json!(index));
+                            } else {
+                                pin.insert("emitsOn".into(), Value::String(trimmed.to_string()));
+                            }
+                        }
+                    }
                     CatalogNodeField::ErrorName => {
                         let error = entry
                             .entry("error")
@@ -759,13 +804,7 @@ impl CatalogState {
         };
         if graph_kind {
             entry.insert("kind".into(), Value::String("graph".into()));
-            for key in [
-                "language",
-                "languageVersion",
-                "script",
-                "files",
-                "invocation",
-            ] {
+            for key in ["language", "languageVersion", "script", "files"] {
                 entry.remove(key);
             }
             entry
@@ -871,8 +910,6 @@ impl CatalogState {
         };
         if abstract_node {
             entry.insert("abstract".into(), Value::Bool(true));
-            // Abstract contracts stay stateless.
-            entry.remove("invocation");
         } else {
             entry.remove("abstract");
             if let Some(outputs) = entry.get_mut("outputs").and_then(Value::as_array_mut) {
@@ -885,71 +922,6 @@ impl CatalogState {
         }
         normalize_node_error_type(entry);
         self.focus = None;
-    }
-
-    pub(crate) fn set_node_invocation(
-        &mut self,
-        index: usize,
-        invocation: NodeInvocation,
-    ) -> Result<(), String> {
-        let Some(name) = self.node_names().get(index).cloned() else {
-            return Ok(());
-        };
-        let Some(snapshot) = self.node_value(&name).cloned() else {
-            return Ok(());
-        };
-        let kind = node_kind_from_entry(&snapshot);
-        if matches!(kind, NodeKind::Primitive | NodeKind::Builtin) {
-            return Err("Primitive and built-in nodes have fixed contracts.".into());
-        }
-        if kind != NodeKind::Script {
-            return Err("Persistent invocation is supported only for script nodes.".into());
-        }
-        let is_abstract = snapshot
-            .get("abstract")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if invocation == NodeInvocation::Persistent {
-            validate_invocation_for_node(
-                invocation,
-                NodeKind::Script,
-                is_abstract,
-                ExecSpec {
-                    exec_in: 1,
-                    exec_out: 1,
-                },
-            )?;
-        }
-        let Some(entry) = self.node_entry_mut(index) else {
-            return Ok(());
-        };
-        let Some(entry) = entry.as_object_mut() else {
-            return Ok(());
-        };
-        if invocation == NodeInvocation::Persistent {
-            // Mirror the contract modal: selecting persistent pins exec to 1/1.
-            entry.insert("exec".into(), json!({ "in": 1, "out": 1 }));
-            entry.insert("invocation".into(), Value::String("persistent".into()));
-        } else {
-            entry.remove("invocation");
-        }
-        normalize_node_error_type(entry);
-        Ok(())
-    }
-
-    pub(crate) fn toggle_node_invocation(&mut self, index: usize) -> Result<(), String> {
-        let Some(name) = self.node_names().get(index).cloned() else {
-            return Ok(());
-        };
-        let current = self
-            .node_value(&name)
-            .map(node_invocation)
-            .unwrap_or(NodeInvocation::Stateless);
-        let next = match current {
-            NodeInvocation::Stateless => NodeInvocation::Persistent,
-            NodeInvocation::Persistent => NodeInvocation::Stateless,
-        };
-        self.set_node_invocation(index, next)
     }
 
     pub(crate) fn set_error_enabled(&mut self, index: usize, enabled: bool) {
@@ -1356,17 +1328,21 @@ impl CatalogState {
                 index,
                 field: CatalogNodeField::ExecOut,
             });
+            if kind == NodeKind::Graph || !node_is_abstract(entry) {
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::ExecInNames,
+                });
+                targets.push(CatalogFocus::Node {
+                    index,
+                    field: CatalogNodeField::ExecOutNames,
+                });
+            }
             targets.push(CatalogFocus::Node {
                 index,
                 field: CatalogNodeField::Comment,
             });
             let abstract_node = node_is_abstract(entry);
-            if kind == NodeKind::Script && !abstract_node {
-                targets.push(CatalogFocus::Node {
-                    index,
-                    field: CatalogNodeField::Invocation,
-                });
-            }
             if !node_is_pure(entry) {
                 targets.push(CatalogFocus::Node {
                     index,
@@ -1408,6 +1384,12 @@ impl CatalogState {
                     index,
                     field: CatalogNodeField::OutputValueClass(pin_index),
                 });
+                if kind == NodeKind::Script {
+                    targets.push(CatalogFocus::Node {
+                        index,
+                        field: CatalogNodeField::OutputEmitsOn(pin_index),
+                    });
+                }
                 if abstract_node {
                     targets.push(CatalogFocus::Node {
                         index,
@@ -1485,24 +1467,6 @@ fn conversion_definition(name: &str, entry: &Value) -> NodeDefinition {
     definition
 }
 
-fn invocation_from_raw(raw: Option<&Value>) -> NodeInvocation {
-    match raw {
-        Some(Value::String(text)) => normalize_invocation(Some(text.as_str())).unwrap_or_default(),
-        _ => NodeInvocation::Stateless,
-    }
-}
-
-pub(crate) fn node_invocation(entry: &Value) -> NodeInvocation {
-    invocation_from_raw(entry.get("invocation"))
-}
-
-fn node_invocation_label_raw(raw: Option<&Value>) -> &'static str {
-    match invocation_from_raw(raw) {
-        NodeInvocation::Persistent => "Persistent",
-        NodeInvocation::Stateless => "Stateless",
-    }
-}
-
 fn string_array(raw: Option<&Value>) -> Vec<String> {
     raw.and_then(Value::as_array)
         .map(|items| {
@@ -1513,6 +1477,58 @@ fn string_array(raw: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+pub(crate) fn node_exec_in_names(entry: &Value) -> Vec<String> {
+    string_array(entry.get("execIn"))
+}
+
+pub(crate) fn node_exec_out_names(entry: &Value) -> Vec<String> {
+    string_array(entry.get("execOut"))
+}
+
+pub(crate) fn pin_emits_on_text(pin: &Value) -> String {
+    match pin.get("emitsOn") {
+        Some(Value::String(name)) => name.clone(),
+        Some(Value::Number(index)) => index.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn clear_out_of_range_emits_on(entry: &mut Map<String, Value>, exec_out: u64) {
+    let Some(outputs) = entry.get_mut("outputs").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for pin in outputs {
+        let Some(pin) = pin.as_object_mut() else {
+            continue;
+        };
+        let out_of_range = pin
+            .get("emitsOn")
+            .and_then(Value::as_u64)
+            .is_some_and(|index| index >= exec_out);
+        if out_of_range {
+            pin.remove("emitsOn");
+        }
+    }
+}
+
+fn clear_named_emits_on(entry: &mut Map<String, Value>, names: &[String]) {
+    let Some(outputs) = entry.get_mut("outputs").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for pin in outputs {
+        let Some(pin) = pin.as_object_mut() else {
+            continue;
+        };
+        let orphaned = pin
+            .get("emitsOn")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !names.iter().any(|item| item == name));
+        if orphaned {
+            pin.remove("emitsOn");
+        }
+    }
 }
 
 pub(crate) fn node_effects(entry: &Value) -> Vec<String> {
@@ -1614,6 +1630,10 @@ fn pin_field_value(pin: Option<&Value>, field: &CatalogNodeField) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("Auto")
                 .to_string()
+        }
+        CatalogNodeField::OutputEmitsOn(pin_index) => {
+            let _ = pin_index;
+            pin_emits_on_text(pin)
         }
         _ => String::new(),
     }
@@ -1829,9 +1849,7 @@ impl SaberApp {
         let selector_field = matches!(
             &focus,
             CatalogFocus::Node {
-                field: CatalogNodeField::Invocation
-                    | CatalogNodeField::InputValueClass(_)
-                    | CatalogNodeField::OutputValueClass(_),
+                field: CatalogNodeField::InputValueClass(_) | CatalogNodeField::OutputValueClass(_),
                 ..
             } | CatalogFocus::Type {
                 field: CatalogTypeField::Kind,
@@ -1845,20 +1863,6 @@ impl SaberApp {
                 false
             } else {
                 match &focus {
-                    CatalogFocus::Node {
-                        index,
-                        field: CatalogNodeField::Invocation,
-                    } => match state.toggle_node_invocation(*index) {
-                        Ok(()) => {
-                            revalidate = true;
-                            status_override = Some("Updated node invocation".to_string());
-                            true
-                        }
-                        Err(error) => {
-                            status_override = Some(error);
-                            false
-                        }
-                    },
                     CatalogFocus::Node {
                         index,
                         field: CatalogNodeField::InputValueClass(pin_index),
@@ -1942,19 +1946,6 @@ impl SaberApp {
         }) {
             match result {
                 Ok(()) => self.status = "Updated node kind".into(),
-                Err(error) => self.status = error,
-            }
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn catalog_toggle_invocation(&mut self, index: usize, cx: &mut Context<Self>) {
-        let mut result = Ok(());
-        if self.with_active_catalog(|state| {
-            result = state.toggle_node_invocation(index);
-        }) {
-            match result {
-                Ok(()) => self.status = "Updated node invocation".into(),
                 Err(error) => self.status = error,
             }
             cx.notify();

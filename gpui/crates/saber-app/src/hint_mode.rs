@@ -253,9 +253,20 @@ fn node_hint_entry(definition: &NodeDefinition) -> HintEntry {
 
 fn variable_hint_entry(variable: &saber_core::model::GraphVariableDef) -> HintEntry {
     let key = format!("graph-variable-{}", variable.name);
-    let detail = match variable.language.as_deref() {
-        Some(language) => format!("variable · {language} · {}", variable.data_type),
-        None => format!("variable · {}", variable.data_type),
+    let type_label = crate::variable_modal::variable_type_display(variable);
+    let detail = if variable.is_queue() {
+        format!(
+            "queue variable · {} · {type_label} · cap {}",
+            variable.language.as_deref().unwrap_or("neutral"),
+            variable
+                .capacity
+                .unwrap_or(saber_core::graph_vars::DEFAULT_QUEUE_CAPACITY)
+        )
+    } else {
+        match variable.language.as_deref() {
+            Some(language) => format!("variable · {language} · {type_label}"),
+            None => format!("variable · {type_label}"),
+        }
     };
     HintEntry::action(
         key,
