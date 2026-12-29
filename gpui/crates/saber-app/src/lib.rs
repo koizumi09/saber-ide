@@ -2053,16 +2053,23 @@ impl Render for SaberApp {
             .child(workspace)
             .child(self.render_inspector(cx));
 
-        let client_tiling = match window.window_decorations() {
+        // Always draw our own chrome. We requested client-side decorations at
+        // window creation, but some display sessions (e.g. X11 without a
+        // compositor) make GPUI report `Server` even when no server-side
+        // titlebar will actually be provided. Drawing the titlebar and resize
+        // frame ourselves keeps the window usable there too.
+        let decorations = window.window_decorations();
+        let client_tiling = match decorations {
             Decorations::Client { tiling } => Some(tiling),
             Decorations::Server => None,
         };
+        let tiling = client_tiling.unwrap_or_default();
         window.set_client_inset(px(if client_tiling.is_some() {
             window_chrome::CLIENT_FRAME_BORDER
         } else {
             0.0
         }));
-        let titlebar = client_tiling.map(|tiling| self.render_window_titlebar(window, tiling, cx));
+        let titlebar = self.render_window_titlebar(window, tiling, cx);
 
         let shell = div()
             .relative()
@@ -2114,7 +2121,7 @@ impl Render for SaberApp {
             )
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_root_mouse_up))
-            .when_some(titlebar, |root, titlebar| root.child(titlebar))
+            .child(titlebar)
             .child(self.render_top_bar(cx))
             .child(body)
             .child(self.render_terminal_dock(window, cx))
@@ -2124,10 +2131,7 @@ impl Render for SaberApp {
             .child(self.render_modal(cx))
             .child(self.render_section_hint_overlay(cx));
 
-        match client_tiling {
-            Some(tiling) => self.render_client_frame(shell.into_any_element(), tiling, cx),
-            None => shell.into_any_element(),
-        }
+        self.render_client_frame(shell.into_any_element(), tiling, cx)
     }
 }
 

@@ -4689,7 +4689,7 @@ async fn file_menu_closes_on_escape_and_outside_click(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.simulate_mouse_down(
-        point(px(24.0), px(24.0)),
+        point(px(24.0), px(100.0)),
         MouseButton::Left,
         Modifiers::default(),
     );
@@ -5675,7 +5675,7 @@ async fn persistent_top_bar_finder_opens_section_palette(cx: &mut TestAppContext
     cx.run_until_parked();
 
     app.read_with(cx, |app, _| assert!(app.section_palette.is_none()));
-    let target = point(px(960.0), px(21.0));
+    let target = point(px(960.0), px(57.0));
     cx.simulate_mouse_move(target, None, Modifiers::default());
     cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
@@ -5706,7 +5706,7 @@ async fn clicking_a_section_auto_arms_hints(cx: &mut TestAppContext) {
     focus_app(&app, cx);
     open_temp_project(&app, cx, &temp_root);
     cx.run_until_parked();
-    let target = point(px(720.0), px(58.0));
+    let target = point(px(720.0), px(94.0));
     cx.simulate_mouse_move(target, None, Modifiers::default());
     cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
